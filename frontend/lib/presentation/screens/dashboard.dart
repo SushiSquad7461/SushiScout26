@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/animations.dart';
 import '../../data/local/preferences.dart';
 import '../../data/repositories/providers.dart';
+import '../../data/repositories/rejected_writes.dart';
 import '../../data/models/match_report.dart';
 import '../../data/models/event.dart';
 import 'match_details.dart';
@@ -37,14 +38,26 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   }
 
   Future<void> _confirmAndSignOut(BuildContext context, WidgetRef ref) async {
+    // On a shared tablet the next scout inherits the rejected-write banner and
+    // can discard the only copy of these reports.
+    final rejected = ref.read(rejectedWritesProvider).length;
+    final (lost, them) = rejected == 1
+        ? ('1 change was', 'it')
+        : ('$rejected changes were', 'them');
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         // '?' has no glyph in Sushi Sans and the dialog title
         // is the display face, so it would render as a gap.
         title: const Text('sign out'),
-        content: const Text(
-          'You will need to sign in again to access your team data.',
+        content: Text(
+          [
+            if (rejected > 0)
+              '$lost not saved. If you sign out, the next scout on this device '
+                  'can discard $them. Cancel and tap "Try again" first, or '
+                  'tell your scouting lead.',
+            'You will need to sign in again to access your team data.',
+          ].join('\n\n'),
         ),
         actions: [
           TextButton(
@@ -441,6 +454,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
     if (matches.isEmpty) {
       return SliverFillRemaining(
+        // Scroll instead of overflow when a banner takes part of the screen.
+        hasScrollBody: false,
         child: Center(
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,

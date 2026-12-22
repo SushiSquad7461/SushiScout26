@@ -9,8 +9,10 @@ import 'data/repositories/firestore_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'data/local/preferences.dart';
 import 'data/repositories/providers.dart';
+import 'data/repositories/rejected_writes.dart';
 import 'presentation/providers/auth_provider.dart';
 import 'presentation/widgets/auth_wrapper.dart';
+import 'presentation/widgets/rejected_write_banner.dart';
 import 'presentation/theme/app_theme.dart';
 import 'presentation/theme/team_brand.dart';
 
@@ -45,7 +47,13 @@ Future<void> _startApp() async {
       ),
       firestoreRepositoryProvider.overrideWith((ref) {
         final teamId = ref.watch(activeTeamIdProvider);
-        return FirestoreRepository(FirebaseFirestore.instance, teamId: teamId);
+        final rejectedWrites = ref.read(rejectedWritesProvider.notifier);
+        return FirestoreRepository(
+          FirebaseFirestore.instance,
+          teamId: teamId,
+          onWriteRejected: rejectedWrites.add,
+          onMatchWrite: rejectedWrites.removeSuperseded,
+        );
       }),
     ],
   );
@@ -100,7 +108,10 @@ class SushiScoutApp extends ConsumerWidget {
       darkTheme: AppTheme.dark(brand),
       themeMode: mode,
       home: const AuthWrapper(),
-      builder: (context, child) => BrandScope(brand: brand, child: child!),
+      builder: (context, child) => BrandScope(
+        brand: brand,
+        child: RejectedWriteBanner(child: child!),
+      ),
     );
   }
 }

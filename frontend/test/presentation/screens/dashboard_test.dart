@@ -5,10 +5,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/data/local/preferences.dart';
 import 'package:frontend/data/repositories/firestore_repository.dart';
 import 'package:frontend/data/repositories/providers.dart';
+import 'package:frontend/data/repositories/rejected_writes.dart';
 import 'package:frontend/presentation/providers/auth_provider.dart';
 import 'package:frontend/presentation/providers/event_providers.dart';
 import 'package:frontend/presentation/screens/dashboard.dart';
 import 'package:frontend/presentation/widgets/connection_status.dart';
+import 'package:frontend/presentation/widgets/rejected_write_banner.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -41,5 +43,133 @@ void main() {
 
     expect(find.text('start scouting'), findsOneWidget);
     expect(find.text('scout match'), findsNothing);
+  });
+
+  // If a scout's first report is rejected, the dashboard is empty and the
+  // banner takes much of a small screen. The empty state must scroll then.
+  testWidgets('empty state fits under a rejected-write banner', (tester) async {
+    tester.view.physicalSize = const Size(412, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        firestoreRepositoryProvider.overrideWithValue(
+          FirestoreRepository(FakeFirebaseFirestore(), teamId: 'teamA'),
+        ),
+        currentTeamIdProvider.overrideWithValue('teamA'),
+        currentEventIdProvider.overrideWithValue('teamA_2026test'),
+        matchesViewProvider.overrideWith(
+          (ref) =>
+              Stream.value(const MatchesView(matches: [], isFromCache: false)),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          builder: (context, child) => RejectedWriteBanner(child: child!),
+          home: const DashboardScreen(),
+        ),
+      ),
+    );
+    await tester.pump();
+    container
+        .read(rejectedWritesProvider.notifier)
+        .add(
+          RejectedWrite(
+            matchId: 'teamA_2026test_qm1_7461',
+            kind: MatchWriteKind.create,
+            message: 'Match 1 · Team 7461 was not saved',
+            retry: () {},
+          ),
+        );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(find.text('Try again'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  group('sign out', () {
+    Future<ProviderContainer> openSignOutDialog(
+      WidgetTester tester, {
+      required int rejectedCount,
+    }) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final container = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          firestoreRepositoryProvider.overrideWithValue(
+            FirestoreRepository(FakeFirebaseFirestore(), teamId: 'teamA'),
+          ),
+          currentTeamIdProvider.overrideWithValue('teamA'),
+          currentEventIdProvider.overrideWithValue('teamA_2026test'),
+          matchesViewProvider.overrideWith(
+            (ref) => Stream.value(
+              const MatchesView(matches: [], isFromCache: false),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      for (var i = 1; i <= rejectedCount; i++) {
+        container
+            .read(rejectedWritesProvider.notifier)
+            .add(
+              RejectedWrite(
+                matchId: 'teamA_2026test_qm${i}_7461',
+                kind: MatchWriteKind.create,
+                message: 'Match $i · Team 7461 was not saved',
+                retry: () {},
+              ),
+            );
+      }
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: DashboardScreen()),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.menu));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('sign out'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      return container;
+    }
+
+    // On a shared tablet the next scout sees the banner and can discard the
+    // only copy of these reports.
+    testWidgets('warns while rejected saves are waiting', (tester) async {
+      await openSignOutDialog(tester, rejectedCount: 2);
+
+      expect(find.textContaining('2 changes were not saved'), findsOneWidget);
+    });
+
+    testWidgets('does not warn when nothing was rejected', (tester) async {
+      await openSignOutDialog(tester, rejectedCount: 0);
+
+      expect(find.textContaining('not saved'), findsNothing);
+    });
+
+    testWidgets('cancel keeps the rejected saves', (tester) async {
+      final container = await openSignOutDialog(tester, rejectedCount: 1);
+
+      expect(find.textContaining('1 change was not saved'), findsOneWidget);
+      await tester.tap(find.text('cancel'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(container.read(rejectedWritesProvider), hasLength(1));
+    });
   });
 }
