@@ -3,9 +3,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/models/event.dart';
 import '../../data/models/match_report.dart';
+import '../../data/repositories/providers.dart';
 import '../theme/app_theme.dart';
 import '../theme/team_brand.dart';
 import 'color_bar.dart';
+import 'connection_status.dart';
 import 'match_timer.dart';
 
 /// Fixed width for both sides of a wizard's bottom bar. Both
@@ -280,6 +282,17 @@ class DefenseCauseSelector extends StatelessWidget {
   }
 }
 
+/// The `matchId` stored in a report, for example `teamA_2026casj_qm7`.
+String matchIdFor(String eventId, int matchNumber) =>
+    '${eventId}_qm$matchNumber';
+
+/// The Firestore document id of a new report.
+///
+/// Takes numbers, not the typed text. "07" and "7" are the same match, and
+/// the Sheets export finds a row by this same number format.
+String reportIdFor(String eventId, int matchNumber, int teamNumber) =>
+    '${matchIdFor(eventId, matchNumber)}_$teamNumber';
+
 abstract class ScoutingFormWidget extends ConsumerStatefulWidget {
   final String eventId;
   final Event event;
@@ -314,6 +327,122 @@ mixin KeyboardDismissMixin<T extends ScoutingFormWidget> on ConsumerState<T> {
       onTap: () => FocusScope.of(context).unfocus(),
       behavior: HitTestBehavior.translucent,
       child: child,
+    );
+  }
+}
+
+/// Asks the scout before a new report replaces one the team already has.
+///
+/// A report's document id is its event, match and team. A second report for
+/// the same match and team therefore overwrites the first one.
+///
+/// Known bound: two scouts who are both offline cannot see each other's
+/// report. Neither gets a warning, and the report that uploads last stays.
+mixin DuplicateReportMixin<T extends ScoutingFormWidget> on ConsumerState<T> {
+  final _agreedToReplace = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.existingMatch == null) {
+      // Riverpod pauses the dashboard's subscription while this form covers
+      // it. Without this one, a report that arrives meanwhile stays unseen.
+      ref.listenManual(matchesViewProvider, (_, _) {});
+    }
+  }
+
+  /// Which version of a report the scout agreed to replace.
+  static String _versionOf(MatchReport report) =>
+      '${report.id}|${report.scouterName}|'
+      '${report.createdAt.microsecondsSinceEpoch}';
+
+  /// Live reports in this event for the same match and team.
+  ///
+  /// Reads the open matches stream, not the document. The rules deny a `get`
+  /// on a report that does not exist. With no list yet (loading or failed),
+  /// this is empty, so a save is never blocked.
+  List<MatchReport> _duplicatesOf(int matchNumber, int teamNumber) => [
+    for (final match
+        in ref.read(matchesViewProvider).value?.matches ??
+            const <MatchReport>[])
+      if (!match.isDeleted &&
+          match.eventId == widget.eventId &&
+          match.matchNumber == matchNumber &&
+          match.teamNumber == teamNumber)
+        match,
+  ];
+
+  /// Whether a new report for this match and team can go ahead. Asks once
+  /// for each report it would replace. Always true for an edit.
+  Future<bool> confirmReplacingDuplicate({
+    required int matchNumber,
+    required int teamNumber,
+  }) async {
+    if (widget.existingMatch != null) return true;
+    while (true) {
+      final unasked = _duplicatesOf(
+        matchNumber,
+        teamNumber,
+      ).where((match) => !_agreedToReplace.contains(_versionOf(match)));
+      if (unasked.isEmpty) return true;
+
+      final duplicate = unasked.first;
+      final replace = await showDialog<bool>(
+        context: context,
+        builder: (_) => _DuplicateReportDialog(existing: duplicate),
+      );
+      if (replace != true || !mounted) return false;
+      _agreedToReplace.add(_versionOf(duplicate));
+    }
+  }
+
+  /// Saves a new report over the ones the scout agreed to replace.
+  Future<void> createReplacingDuplicates(MatchReport report) async {
+    final repo = ref.read(firestoreRepositoryProvider);
+    // An older build put the typed text ("07") into the id. This report does
+    // not overwrite that document, so move it to the trash.
+    final oldIds = [
+      for (final match in _duplicatesOf(report.matchNumber, report.teamNumber))
+        if (match.id != report.id &&
+            _agreedToReplace.contains(_versionOf(match)))
+          match.id,
+    ];
+    await repo.createMatch(widget.eventId, report);
+    for (final id in oldIds) {
+      await repo.trashMatch(widget.eventId, id);
+    }
+  }
+}
+
+class _DuplicateReportDialog extends StatelessWidget {
+  final MatchReport existing;
+
+  const _DuplicateReportDialog({required this.existing});
+
+  @override
+  Widget build(BuildContext context) {
+    final name = existing.scouterName.trim();
+    return AlertDialog(
+      title: const Text('already scouted'),
+      scrollable: true,
+      content: Text(
+        '${name.isEmpty ? 'Another scout' : name} already saved a report for '
+        'match ${existing.matchNumber}, team ${existing.teamNumber}. If you '
+        'continue, your report replaces it.\n\n'
+        'Check the match and team numbers first.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('replace report'),
+        ),
+        // The filled button is the safe one.
+        FilledButton(
+          autofocus: true,
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('fix the numbers'),
+        ),
+      ],
     );
   }
 }

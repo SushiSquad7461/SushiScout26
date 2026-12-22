@@ -34,7 +34,7 @@ class FtcBioBuzzForm extends ScoutingFormWidget {
 }
 
 class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
-    with KeyboardDismissMixin {
+    with KeyboardDismissMixin, DuplicateReportMixin {
   final PageController _pageController = PageController();
   final MatchTimerController _timerController = MatchTimerController();
   final PhaseFlashController _phaseFlashController = PhaseFlashController();
@@ -75,6 +75,9 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
   final _commentsCtrl = TextEditingController();
 
   bool get _isEditing => widget.existingMatch != null;
+
+  int get _matchNumber => int.tryParse(_matchNumberCtrl.text) ?? 0;
+  int get _teamNumber => int.tryParse(_teamNumberCtrl.text) ?? 0;
 
   @override
   void initState() {
@@ -124,12 +127,14 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
 
   int get _pageCount => _isEditing ? 4 : 5;
 
-  void _nextPage() {
+  Future<void> _nextPage() async {
     if (_submitting) return;
     if (!_formKey.currentState!.validate()) {
       return;
     }
     if (_currentPage == 0 && !_isEditing) {
+      final canContinue = await _confirmNumbers();
+      if (!mounted || !canContinue) return;
       _timerController.start();
     }
 
@@ -142,6 +147,11 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
       _submit();
     }
   }
+
+  Future<bool> _confirmNumbers() => confirmReplacingDuplicate(
+    matchNumber: _matchNumber,
+    teamNumber: _teamNumber,
+  );
 
   void _prevPage() {
     if (_currentPage > 0) {
@@ -707,14 +717,14 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
             child: Column(
               children: [
                 Text(
-                  "Team ${_teamNumberCtrl.text}",
+                  "Team $_teamNumber",
                   style: theme.textTheme.headlineMedium?.copyWith(
                     color: allianceColor,
                     fontWeight: FontWeight.bold,
                   ),
                 ),
                 Text(
-                  "Match ${_matchNumberCtrl.text} • $_alliance Alliance",
+                  "Match $_matchNumber • $_alliance Alliance",
                   style: theme.textTheme.bodyLarge?.copyWith(
                     color: colorScheme.onSurfaceVariant,
                   ),
@@ -814,6 +824,18 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
   }
 
   Future<void> _submit() async {
+    // Again, because a teammate's report can arrive during the match.
+    final canSave = await _confirmNumbers();
+    if (!mounted) return;
+    if (!canSave) {
+      _pageController.animateToPage(
+        0,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeInOut,
+      );
+      return;
+    }
+
     setState(() => _submitting = true);
     final gameData = {
       'leave': _leave,
@@ -838,8 +860,8 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
     final existing = widget.existingMatch;
     final report = existing != null
         ? existing.copyWith(
-            matchNumber: int.tryParse(_matchNumberCtrl.text) ?? 0,
-            teamNumber: int.tryParse(_teamNumberCtrl.text) ?? 0,
+            matchNumber: _matchNumber,
+            teamNumber: _teamNumber,
             alliance: _alliance,
             scouterName: _scouterNameCtrl.text,
             // Merge onto the existing map rather than replacing it outright,
@@ -850,10 +872,10 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
             comments: _commentsCtrl.text,
           )
         : MatchReport(
-            id: "${widget.eventId}_qm${_matchNumberCtrl.text}_${_teamNumberCtrl.text}",
-            matchId: "${widget.eventId}_qm${_matchNumberCtrl.text}",
-            matchNumber: int.tryParse(_matchNumberCtrl.text) ?? 0,
-            teamNumber: int.tryParse(_teamNumberCtrl.text) ?? 0,
+            id: reportIdFor(widget.eventId, _matchNumber, _teamNumber),
+            matchId: matchIdFor(widget.eventId, _matchNumber),
+            matchNumber: _matchNumber,
+            teamNumber: _teamNumber,
             alliance: _alliance,
             scouterName: _scouterNameCtrl.text,
             // This wizard only ever produces FTC-shaped gameData. Without
@@ -867,11 +889,12 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
           );
 
     try {
-      final repo = ref.read(firestoreRepositoryProvider);
       if (existing != null) {
-        await repo.updateMatch(widget.eventId, report);
+        await ref
+            .read(firestoreRepositoryProvider)
+            .updateMatch(widget.eventId, report);
       } else {
-        await repo.createMatch(widget.eventId, report);
+        await createReplacingDuplicates(report);
       }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

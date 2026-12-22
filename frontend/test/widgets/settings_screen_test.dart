@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart';
@@ -8,6 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/data/local/preferences.dart';
 import 'package:frontend/data/models/event.dart';
 import 'package:frontend/data/models/team.dart';
+import 'package:frontend/data/repositories/firestore_repository.dart';
+import 'package:frontend/data/repositories/providers.dart';
 import 'package:frontend/data/repositories/team_repository.dart';
 import 'package:frontend/presentation/providers/auth_provider.dart';
 import 'package:frontend/presentation/providers/event_providers.dart';
@@ -28,6 +31,17 @@ class _FakeActiveTeam extends Notifier<String> {
   String build() => 'team1';
 
   void select(String teamId) => state = teamId;
+}
+
+/// Answers the event list only when the test says so.
+class _SlowEventListRepository extends FirestoreRepository {
+  final Future<List<Event>> events;
+
+  _SlowEventListRepository(this.events)
+    : super(FakeFirebaseFirestore(), teamId: 'team1');
+
+  @override
+  Future<List<Event>> getEvents() => events;
 }
 
 final _fakeActiveTeamProvider = NotifierProvider<_FakeActiveTeam, String>(
@@ -128,96 +142,90 @@ void main() {
     expect(find.text('sheets export'), findsNothing);
   });
 
-  testWidgets(
-    'surfaces the service-account address verbatim when save fails '
-    'with failed-precondition',
-    (tester) async {
-      await growViewport(tester);
-      const serviceAccountMessage =
-          "Can't open that sheet. Share it as Editor with "
-          "sushiscout-sync@sushiscout26.iam.gserviceaccount.com, then try again.";
-      when(
-        mockTeamRepository.setTeamSheet(
-          teamId: anyNamed('teamId'),
-          sheetId: anyNamed('sheetId'),
-        ),
-      ).thenThrow(
-        FirebaseFunctionsException(
-          code: 'failed-precondition',
-          message: serviceAccountMessage,
-        ),
-      );
+  testWidgets('surfaces the service-account address verbatim when save fails '
+      'with failed-precondition', (tester) async {
+    await growViewport(tester);
+    const serviceAccountMessage =
+        "Can't open that sheet. Share it as Editor with "
+        "sushiscout-sync@sushiscout26.iam.gserviceaccount.com, then try again.";
+    when(
+      mockTeamRepository.setTeamSheet(
+        teamId: anyNamed('teamId'),
+        sheetId: anyNamed('sheetId'),
+      ),
+    ).thenThrow(
+      FirebaseFunctionsException(
+        code: 'failed-precondition',
+        message: serviceAccountMessage,
+      ),
+    );
 
-      await tester.pumpWidget(wrap(await baseOverrides()));
-      await tester.pumpAndSettle();
+    await tester.pumpWidget(wrap(await baseOverrides()));
+    await tester.pumpAndSettle();
 
-      await tester.enterText(
-        find.widgetWithText(TextField, 'google sheet link or id'),
-        'https://docs.google.com/spreadsheets/d/abc123',
-      );
-      await tester.tap(find.widgetWithText(FilledButton, 'save'));
-      await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'google sheet link or id'),
+      'https://docs.google.com/spreadsheets/d/abc123',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'save'));
+    await tester.pumpAndSettle();
 
-      expect(
-        find.textContaining(
-          'sushiscout-sync@sushiscout26.iam.gserviceaccount.com',
-        ),
-        findsOneWidget,
-      );
-      // The technical FirebaseFunctionsException prefix must not leak.
-      expect(find.textContaining('[firebase_functions/'), findsNothing);
-    },
-  );
+    expect(
+      find.textContaining(
+        'sushiscout-sync@sushiscout26.iam.gserviceaccount.com',
+      ),
+      findsOneWidget,
+    );
+    // The technical FirebaseFunctionsException prefix must not leak.
+    expect(find.textContaining('[firebase_functions/'), findsNothing);
+  });
 
-  testWidgets(
-    'service-account address is rendered without a line/overflow limit '
-    'that would truncate it',
-    (tester) async {
-      // find.textContaining above passes even when the on-screen text is
-      // ellipsized, because it inspects widget data, not layout — it would NOT
-      // have caught the original bug. This pins the actual rendering
-      // constraint: the message must live in a widget that isn't configured to
-      // clip it, i.e. outside InputDecoration.errorText.
-      await growViewport(tester);
-      const serviceAccountMessage =
-          "Can't open that sheet. Share it as Editor with "
-          "sushiscout-sync@sushiscout26.iam.gserviceaccount.com, then try again.";
-      when(
-        mockTeamRepository.setTeamSheet(
-          teamId: anyNamed('teamId'),
-          sheetId: anyNamed('sheetId'),
-        ),
-      ).thenThrow(
-        FirebaseFunctionsException(
-          code: 'failed-precondition',
-          message: serviceAccountMessage,
-        ),
-      );
+  testWidgets('service-account address is rendered without a line/overflow limit '
+      'that would truncate it', (tester) async {
+    // find.textContaining above passes even when the on-screen text is
+    // ellipsized, because it inspects widget data, not layout — it would NOT
+    // have caught the original bug. This pins the actual rendering
+    // constraint: the message must live in a widget that isn't configured to
+    // clip it, i.e. outside InputDecoration.errorText.
+    await growViewport(tester);
+    const serviceAccountMessage =
+        "Can't open that sheet. Share it as Editor with "
+        "sushiscout-sync@sushiscout26.iam.gserviceaccount.com, then try again.";
+    when(
+      mockTeamRepository.setTeamSheet(
+        teamId: anyNamed('teamId'),
+        sheetId: anyNamed('sheetId'),
+      ),
+    ).thenThrow(
+      FirebaseFunctionsException(
+        code: 'failed-precondition',
+        message: serviceAccountMessage,
+      ),
+    );
 
-      await tester.pumpWidget(wrap(await baseOverrides()));
-      await tester.pumpAndSettle();
+    await tester.pumpWidget(wrap(await baseOverrides()));
+    await tester.pumpAndSettle();
 
-      await tester.enterText(
-        find.widgetWithText(TextField, 'google sheet link or id'),
-        'https://docs.google.com/spreadsheets/d/abc123',
-      );
-      await tester.tap(find.widgetWithText(FilledButton, 'save'));
-      await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'google sheet link or id'),
+      'https://docs.google.com/spreadsheets/d/abc123',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'save'));
+    await tester.pumpAndSettle();
 
-      final errorFinder = find.widgetWithText(
-        SelectableText,
-        serviceAccountMessage,
-      );
-      expect(errorFinder, findsOneWidget);
-      final selectable = tester.widget<SelectableText>(errorFinder);
-      expect(selectable.maxLines, isNull);
+    final errorFinder = find.widgetWithText(
+      SelectableText,
+      serviceAccountMessage,
+    );
+    expect(errorFinder, findsOneWidget);
+    final selectable = tester.widget<SelectableText>(errorFinder);
+    expect(selectable.maxLines, isNull);
 
-      final textField = tester.widget<TextField>(
-        find.widgetWithText(TextField, 'google sheet link or id'),
-      );
-      expect(textField.decoration?.errorText, isNull);
-    },
-  );
+    final textField = tester.widget<TextField>(
+      find.widgetWithText(TextField, 'google sheet link or id'),
+    );
+    expect(textField.decoration?.errorText, isNull);
+  });
 
   testWidgets('Connected status links to the spreadsheet', (tester) async {
     await growViewport(tester);
@@ -257,44 +265,376 @@ void main() {
     expect(find.text('Connected'), findsOneWidget);
   });
 
-  testWidgets('backfill success shows completion snackbar', (tester) async {
-    await growViewport(tester);
-    when(
-      mockTeamRepository.getTeamSettings(any),
-    ).thenAnswer((_) async => connectedSettings());
-    when(
-      mockTeamRepository.backfillEventToSheets(eventId: anyNamed('eventId')),
-    ).thenAnswer((_) async => {'synced': 5});
+  group('event code', () {
+    final field = find.widgetWithText(TextFormField, 'event code');
 
-    await tester.pumpWidget(wrap(await baseOverrides()));
-    await tester.pumpAndSettle();
+    // Opens the screen from a home page, so that a test can leave it.
+    Future<ProviderContainer> openSettings(
+      WidgetTester tester, {
+      String stored = '2026wasno',
+    }) async {
+      await growViewport(tester);
+      SharedPreferences.setMockInitialValues({PrefKeys.eventCode: stored});
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: await baseOverrides(),
+          child: MaterialApp(
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const SettingsScreen(),
+                    ),
+                  ),
+                  child: const Text('open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      return ProviderScope.containerOf(
+        tester.element(find.byType(SettingsScreen)),
+      );
+    }
 
-    await tester.tap(
-      find.widgetWithText(OutlinedButton, 'backfill this event'),
-    );
-    await tester.pumpAndSettle();
+    testWidgets('does not save while the scout types', (tester) async {
+      final container = await openSettings(tester);
+      final seen = <String>[];
+      container.listen(currentEventCodeProvider, (_, next) => seen.add(next));
 
-    expect(find.text('Backfill complete'), findsOneWidget);
+      for (final text in ['2026', '2026C', '2026CA', '2026CASJ']) {
+        await tester.enterText(field, text);
+        await tester.pump();
+      }
+      expect(seen, isEmpty);
+
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(seen, ['2026casj']);
+      // The field shows what was stored.
+      expect(tester.widget<TextFormField>(field).controller!.text, '2026casj');
+    });
+
+    testWidgets('saves when the scout moves to another field', (tester) async {
+      final container = await openSettings(tester);
+      await tester.enterText(field, '2026casj');
+      await tester.tap(find.widgetWithText(TextField, 'your name'));
+      await tester.pumpAndSettle();
+
+      expect(container.read(currentEventCodeProvider), '2026casj');
+    });
+
+    testWidgets('saves when the scout taps outside the field', (tester) async {
+      final container = await openSettings(tester);
+      await tester.enterText(field, '2026casj');
+      await tester.pump();
+      await tester.tap(find.text('profile'));
+      await tester.pumpAndSettle();
+
+      expect(container.read(currentEventCodeProvider), '2026casj');
+    });
+
+    final waysOut = <String, Future<void> Function(WidgetTester)>{
+      'done': (tester) => tester.tap(find.text('done')),
+      'the back arrow': (tester) => tester.tap(find.byTooltip('Back')),
+      'the system back button': (tester) => tester.binding.handlePopRoute(),
+      // Not a pop, so no pop callback runs. The returned future completes
+      // only when the new route closes, so do not await it.
+      'a removed route': (tester) async => unawaited(
+        tester
+            .state<NavigatorState>(find.byType(Navigator))
+            .pushAndRemoveUntil(
+              MaterialPageRoute<void>(builder: (_) => const Scaffold()),
+              (_) => false,
+            ),
+      ),
+    };
+    for (final MapEntry(key: name, value: leave) in waysOut.entries) {
+      testWidgets('saves when the scout leaves by $name', (tester) async {
+        final container = await openSettings(tester);
+        await tester.enterText(field, '2026CASJ');
+        await leave(tester);
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SettingsScreen), findsNothing);
+        expect(container.read(currentEventCodeProvider), '2026casj');
+      });
+    }
+
+    testWidgets('keeps the last good code while the text is invalid', (
+      tester,
+    ) async {
+      final container = await openSettings(tester);
+      await tester.enterText(field, 'my event/1');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Event code must be letters and digits only'),
+        findsOneWidget,
+      );
+      expect(container.read(currentEventCodeProvider), '2026wasno');
+
+      await tester.tap(find.text('done'));
+      await tester.pumpAndSettle();
+      expect(container.read(currentEventCodeProvider), '2026wasno');
+      expect(
+        find.text('Event code not changed. Still on 2026wasno.'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('does not touch a stored code that nobody edited', (
+      tester,
+    ) async {
+      final container = await openSettings(tester, stored: '2026TEST');
+      await tester.tap(field);
+      await tester.pump();
+      await tester.tap(find.text('done'));
+      await tester.pumpAndSettle();
+
+      expect(container.read(currentEventCodeProvider), '2026TEST');
+      expect(find.textContaining('not changed'), findsNothing);
+    });
+
+    // An older build could store any text. Opening settings is not an edit.
+    testWidgets('says nothing about an old invalid code nobody edited', (
+      tester,
+    ) async {
+      final container = await openSettings(tester, stored: 'my event/1');
+      await tester.tap(find.text('done'));
+      await tester.pumpAndSettle();
+
+      expect(container.read(currentEventCodeProvider), 'my event/1');
+      expect(find.textContaining('not changed'), findsNothing);
+    });
+
+    testWidgets('a backfill waits for a code that was typed just before', (
+      tester,
+    ) async {
+      await growViewport(tester);
+      SharedPreferences.setMockInitialValues({PrefKeys.eventCode: '2026wasno'});
+      final events = Completer<List<Event>>();
+      when(
+        mockTeamRepository.getTeamSettings(any),
+      ).thenAnswer((_) async => connectedSettings());
+      when(
+        mockTeamRepository.backfillEventToSheets(eventId: anyNamed('eventId')),
+      ).thenAnswer((_) async => {'syncedCount': 1, 'failedCount': 0});
+      final prefs = await SharedPreferences.getInstance();
+      await tester.pumpWidget(
+        wrap([
+          sharedPreferencesProvider.overrideWith((ref) => prefs),
+          isTeamAdminProvider.overrideWith((ref) => true),
+          currentTeamIdProvider.overrideWith((ref) => 'team1'),
+          teamRepositoryProvider.overrideWith((ref) => mockTeamRepository),
+          userTeamsProvider.overrideWith((ref) async => const <Team>[]),
+          firestoreRepositoryProvider.overrideWith(
+            (ref) => _SlowEventListRepository(events.future),
+          ),
+        ]),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(field, '2026casj');
+      await tester.pump();
+      await tester.tap(
+        find.widgetWithText(OutlinedButton, 'backfill this event'),
+      );
+      await tester.pump();
+      events.complete([]);
+      await tester.pumpAndSettle();
+
+      verify(
+        mockTeamRepository.backfillEventToSheets(eventId: 'team1_2026casj'),
+      ).called(1);
+    });
   });
 
-  testWidgets('backfill failure shows failure snackbar', (tester) async {
-    await growViewport(tester);
-    when(
-      mockTeamRepository.getTeamSettings(any),
-    ).thenAnswer((_) async => connectedSettings());
-    when(
-      mockTeamRepository.backfillEventToSheets(eventId: anyNamed('eventId')),
-    ).thenThrow(Exception('network error'));
+  group('backfill result', () {
+    Future<void> runBackfill(
+      WidgetTester tester,
+      Future<Map<String, dynamic>> Function() answer,
+    ) async {
+      await growViewport(tester);
+      when(
+        mockTeamRepository.getTeamSettings(any),
+      ).thenAnswer((_) async => connectedSettings());
+      when(
+        mockTeamRepository.backfillEventToSheets(eventId: anyNamed('eventId')),
+      ).thenAnswer((_) => answer());
 
-    await tester.pumpWidget(wrap(await baseOverrides()));
-    await tester.pumpAndSettle();
+      await tester.pumpWidget(wrap(await baseOverrides()));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(OutlinedButton, 'backfill this event'),
+      );
+      await tester.pumpAndSettle();
+    }
 
-    await tester.tap(
-      find.widgetWithText(OutlinedButton, 'backfill this event'),
-    );
-    await tester.pumpAndSettle();
+    Map<String, dynamic> counts(num synced, num failed) => {
+      'success': true,
+      'eventId': 'team1_2026test',
+      'syncedCount': synced,
+      'failedCount': failed,
+    };
 
-    expect(find.textContaining('Backfill failed'), findsOneWidget);
+    testWidgets('names how many matches were exported', (tester) async {
+      await runBackfill(tester, () async => counts(5, 0));
+
+      expect(
+        find.text('Backfill complete. Exported 5 matches.'),
+        findsOneWidget,
+      );
+    });
+
+    // The web build can hand a JSON number over as a double.
+    testWidgets('accepts counts that arrive as doubles', (tester) async {
+      await runBackfill(tester, () async => counts(1.0, 0.0));
+
+      expect(find.text('Backfill complete. Exported 1 match.'), findsOneWidget);
+    });
+
+    testWidgets('says when some matches were not exported', (tester) async {
+      await runBackfill(tester, () async => counts(10, 2));
+
+      expect(
+        find.text('Exported 10 of 12 matches. 2 were not exported. Try again.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Backfill complete'), findsNothing);
+    });
+
+    testWidgets('says when there was nothing to export', (tester) async {
+      await runBackfill(tester, () async => counts(0, 0));
+
+      expect(find.text('This event has no matches to export.'), findsOneWidget);
+    });
+
+    testWidgets('shows the server message without its prefix', (tester) async {
+      await runBackfill(
+        tester,
+        () async => throw FirebaseFunctionsException(
+          code: 'failed-precondition',
+          message: 'This team has no Google Sheet configured',
+        ),
+      );
+
+      expect(
+        find.text('Backfill failed: This team has no Google Sheet configured'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('firebase_functions'), findsNothing);
+    });
+
+    testWidgets('does not repeat the server prefix', (tester) async {
+      await runBackfill(
+        tester,
+        () async => throw FirebaseFunctionsException(
+          code: 'internal',
+          message: 'Backfill failed: quota exceeded',
+        ),
+      );
+
+      expect(find.text('Backfill failed: quota exceeded'), findsOneWidget);
+    });
+
+    // With no server message, the SDK sends the bare code as the message.
+    testWidgets('replaces a bare code with plain words', (tester) async {
+      await runBackfill(
+        tester,
+        () async => throw FirebaseFunctionsException(
+          code: 'internal',
+          message: 'INTERNAL',
+        ),
+      );
+
+      expect(
+        find.text(
+          'Backfill failed: An unexpected error occurred. Please try again.',
+        ),
+        findsOneWidget,
+      );
+    });
+
+    // A backfill can run for minutes, so the admin often leaves this screen.
+    testWidgets('still reports after the screen is closed', (tester) async {
+      await growViewport(tester);
+      final server = Completer<Map<String, dynamic>>();
+      when(
+        mockTeamRepository.getTeamSettings(any),
+      ).thenAnswer((_) async => connectedSettings());
+      when(
+        mockTeamRepository.backfillEventToSheets(eventId: anyNamed('eventId')),
+      ).thenAnswer((_) => server.future);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: await baseOverrides(),
+          child: MaterialApp(
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const SettingsScreen(),
+                    ),
+                  ),
+                  child: const Text('open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(OutlinedButton, 'backfill this event'),
+      );
+      await tester.pump();
+      await tester.tap(find.text('done'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SettingsScreen), findsNothing);
+
+      server.complete(counts(10, 2));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('2 were not exported'), findsOneWidget);
+    });
+
+    testWidgets('explains a timeout', (tester) async {
+      await runBackfill(
+        tester,
+        () async => throw FirebaseFunctionsException(
+          code: 'deadline-exceeded',
+          message: 'DEADLINE_EXCEEDED',
+        ),
+      );
+
+      expect(
+        find.text(
+          'Backfill took too long. Check the sheet in a few minutes, then '
+          'try again.',
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('shows a plain message for any other failure', (tester) async {
+      await runBackfill(tester, () async => throw Exception('network error'));
+
+      expect(
+        find.text(
+          'Backfill failed: Network connection error. Please check your '
+          'internet and try again.',
+        ),
+        findsOneWidget,
+      );
+    });
   });
 
   testWidgets('Backfill button is disabled when no sheet id is configured', (
@@ -310,25 +650,22 @@ void main() {
     expect(button.onPressed, isNull);
   });
 
-  testWidgets(
-    'shows a distinct status when loading the sheet fails, not '
-    '"Not configured"',
-    (tester) async {
-      await growViewport(tester);
-      when(
-        mockTeamRepository.getTeamSettings(any),
-      ).thenAnswer((_) async => throw Exception('permission-denied'));
+  testWidgets('shows a distinct status when loading the sheet fails, not '
+      '"Not configured"', (tester) async {
+    await growViewport(tester);
+    when(
+      mockTeamRepository.getTeamSettings(any),
+    ).thenAnswer((_) async => throw Exception('permission-denied'));
 
-      await tester.pumpWidget(wrap(await baseOverrides()));
-      await tester.pumpAndSettle();
+    await tester.pumpWidget(wrap(await baseOverrides()));
+    await tester.pumpAndSettle();
 
-      expect(find.text("Couldn't check export status"), findsOneWidget);
-      expect(
-        find.text("Not configured — matches aren't being exported."),
-        findsNothing,
-      );
-    },
-  );
+    expect(find.text("Couldn't check export status"), findsOneWidget);
+    expect(
+      find.text("Not configured — matches aren't being exported."),
+      findsNothing,
+    );
+  });
 
   testWidgets('shows the Team section', (tester) async {
     await growViewport(tester);
@@ -394,10 +731,7 @@ void main() {
       // Only the Appearance selector is left — the program-type one is gone.
       expect(find.byType(SegmentedButton<String>), findsOneWidget);
       expect(find.textContaining('set by event'), findsOneWidget);
-      expect(
-        find.textContaining('An event is one program'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('An event is one program'), findsOneWidget);
     });
 
     testWidgets('stays editable when no event document exists yet', (
@@ -413,8 +747,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('set by event'), findsNothing);
-      expect(find.textContaining('the first one you save creates it'),
-          findsOneWidget);
+      expect(
+        find.textContaining('the first one you save creates it'),
+        findsOneWidget,
+      );
       expect(find.text('FRC'), findsWidgets);
       expect(find.text('FTC'), findsWidgets);
     });
@@ -536,7 +872,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        find.textContaining('https://docs.google.com/spreadsheets/d/team2sheet'),
+        find.textContaining(
+          'https://docs.google.com/spreadsheets/d/team2sheet',
+        ),
         findsOneWidget,
       );
       expect(find.textContaining('/d/abc123'), findsNothing);
@@ -629,51 +967,57 @@ void main() {
       expect(find.widgetWithText(FilledButton, 'save'), findsOneWidget);
     });
 
-    testWidgets("ignores the old team's backfill if it lands after the switch", (
-      tester,
-    ) async {
-      final team1Backfill = Completer<Map<String, dynamic>>();
-      when(
-        mockTeamRepository.getTeamSettings('team1'),
-      ).thenAnswer((_) async => connectedSettings());
-      when(mockTeamRepository.getTeamSettings('team2')).thenAnswer(
-        (_) async => TeamSettings(
-          teamId: 'team2',
-          googleSheetId: 'team2sheet',
-          createdBy: 'bob',
-          createdAt: DateTime(2026, 1, 1),
-        ),
-      );
-      when(
-        mockTeamRepository.backfillEventToSheets(eventId: 'team1_2026test'),
-      ).thenAnswer((_) => team1Backfill.future);
+    testWidgets(
+      "ignores the old team's backfill if it lands after the switch",
+      (tester) async {
+        final team1Backfill = Completer<Map<String, dynamic>>();
+        when(
+          mockTeamRepository.getTeamSettings('team1'),
+        ).thenAnswer((_) async => connectedSettings());
+        when(mockTeamRepository.getTeamSettings('team2')).thenAnswer(
+          (_) async => TeamSettings(
+            teamId: 'team2',
+            googleSheetId: 'team2sheet',
+            createdBy: 'bob',
+            createdAt: DateTime(2026, 1, 1),
+          ),
+        );
+        when(
+          mockTeamRepository.backfillEventToSheets(eventId: 'team1_2026test'),
+        ).thenAnswer((_) => team1Backfill.future);
 
-      final container = await pumpSwitchable(tester);
-      await tester.pumpAndSettle();
-      await tester.tap(
-        find.widgetWithText(OutlinedButton, 'backfill this event'),
-      );
-      await tester.pump();
-      expect(find.text('backfilling…'), findsOneWidget);
+        final container = await pumpSwitchable(tester);
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.widgetWithText(OutlinedButton, 'backfill this event'),
+        );
+        await tester.pump();
+        expect(find.text('backfilling…'), findsOneWidget);
 
-      container.read(_fakeActiveTeamProvider.notifier).select('team2');
-      await tester.pumpAndSettle();
+        container.read(_fakeActiveTeamProvider.notifier).select('team2');
+        await tester.pumpAndSettle();
 
-      // Team 2 has its own sheet, so its backfill button is usable at once.
-      final backfill = tester.widget<OutlinedButton>(
-        find.widgetWithText(OutlinedButton, 'backfill this event'),
-      );
-      expect(backfill.onPressed, isNotNull);
+        // Team 2 has its own sheet, so its backfill button is usable at once.
+        final backfill = tester.widget<OutlinedButton>(
+          find.widgetWithText(OutlinedButton, 'backfill this event'),
+        );
+        expect(backfill.onPressed, isNotNull);
 
-      team1Backfill.complete({'synced': 5});
-      await tester.pumpAndSettle();
+        team1Backfill.complete({
+          'success': true,
+          'eventId': 'team1_2026test',
+          'syncedCount': 5,
+          'failedCount': 0,
+        });
+        await tester.pumpAndSettle();
 
-      expect(find.text('Backfill complete'), findsNothing);
-      // The backfill still ran against team 1's own event id.
-      verify(
-        mockTeamRepository.backfillEventToSheets(eventId: 'team1_2026test'),
-      ).called(1);
-    });
+        expect(find.textContaining('Backfill complete'), findsNothing);
+        // The backfill still ran against team 1's own event id.
+        verify(
+          mockTeamRepository.backfillEventToSheets(eventId: 'team1_2026test'),
+        ).called(1);
+      },
+    );
 
     testWidgets('reloads the sheet when switching through a non-admin team', (
       tester,
