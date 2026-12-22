@@ -1,17 +1,35 @@
+import 'dart:async';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/data/local/preferences.dart';
+import 'package:frontend/data/models/event.dart';
 import 'package:frontend/data/repositories/firestore_repository.dart';
 import 'package:frontend/data/repositories/providers.dart';
 import 'package:frontend/data/repositories/rejected_writes.dart';
 import 'package:frontend/presentation/providers/auth_provider.dart';
 import 'package:frontend/presentation/providers/event_providers.dart';
 import 'package:frontend/presentation/screens/dashboard.dart';
+import 'package:frontend/presentation/screens/frc_rebuilt_form.dart';
+import 'package:frontend/presentation/screens/ftc_biobuzz_form.dart';
 import 'package:frontend/presentation/widgets/connection_status.dart';
 import 'package:frontend/presentation/widgets/rejected_write_banner.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+/// A repository whose event read is whatever the test needs it to be. Offline
+/// with no cached document, Firestore throws instead of returning null.
+class _EventReadRepository extends FirestoreRepository {
+  final Future<Event?> Function() onGetEvent;
+
+  _EventReadRepository(this.onGetEvent)
+    : super(FakeFirebaseFirestore(), teamId: 'teamA');
+
+  @override
+  Future<Event?> getEvent(String eventId) => onGetEvent();
+}
 
 void main() {
   testWidgets('shows "start scouting" as the primary action label', (
@@ -94,6 +112,104 @@ void main() {
 
     expect(find.text('Try again'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  group('start scouting', () {
+    Future<void> tapStart(
+      WidgetTester tester,
+      Future<Event?> Function() onGetEvent, {
+      String programType = 'FRC',
+    }) async {
+      SharedPreferences.setMockInitialValues({
+        PrefKeys.eventCode: '2026casj',
+        PrefKeys.programType: programType,
+      });
+      final prefs = await SharedPreferences.getInstance();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            sharedPreferencesProvider.overrideWithValue(prefs),
+            firestoreRepositoryProvider.overrideWithValue(
+              _EventReadRepository(onGetEvent),
+            ),
+            currentTeamIdProvider.overrideWithValue('teamA'),
+            matchesViewProvider.overrideWith(
+              (ref) => Stream.value(
+                const MatchesView(matches: [], isFromCache: true),
+              ),
+            ),
+          ],
+          child: const MaterialApp(home: DashboardScreen()),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.text('start scouting'));
+      await tester.pump();
+    }
+
+    const readFailed =
+        "Couldn't load event 2026casj. Using the FRC form. "
+        'You can keep scouting.';
+
+    testWidgets('opens the form when the event read is unavailable', (
+      tester,
+    ) async {
+      await tapStart(
+        tester,
+        () async => throw FirebaseException(
+          plugin: 'cloud_firestore',
+          code: 'unavailable',
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final form = tester.widget<FrcRebuiltForm>(find.byType(FrcRebuiltForm));
+      expect(form.eventId, 'teamA_2026casj');
+      expect(form.event.tbaKey, '2026casj');
+      expect(form.event.teamId, 'teamA');
+      expect(find.text(readFailed), findsOneWidget);
+      expect(find.textContaining('Failed to open'), findsNothing);
+    });
+
+    testWidgets('opens the form when the event read never answers', (
+      tester,
+    ) async {
+      await tapStart(tester, () => Completer<Event?>().future);
+      expect(find.byType(FrcRebuiltForm), findsNothing);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(FrcRebuiltForm), findsOneWidget);
+      expect(find.text(readFailed), findsOneWidget);
+    });
+
+    testWidgets("falls back to the scout's own program", (tester) async {
+      await tapStart(
+        tester,
+        () async => throw FirebaseException(
+          plugin: 'cloud_firestore',
+          code: 'unavailable',
+        ),
+        programType: 'FTC',
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(FtcBioBuzzForm), findsOneWidget);
+    });
+
+    testWidgets('says that a missing event is not set up yet', (tester) async {
+      await tapStart(tester, () async => null);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(FrcRebuiltForm), findsOneWidget);
+      expect(
+        find.text(
+          "Event 2026casj isn't set up yet. The next match you save sets it "
+          'up as FRC.',
+        ),
+        findsOneWidget,
+      );
+    });
   });
 
   group('sign out', () {
