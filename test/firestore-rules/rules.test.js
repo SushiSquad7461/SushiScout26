@@ -57,7 +57,7 @@ test('empty teamId is NOT globally readable', async () => {
 
 test('member can create a match for own team', async () => {
   await assertSucceeds(
-    setDoc(doc(alice(), 'matches/m2'), {
+    setDoc(doc(alice(), 'matches/teamA_2026casf_qm1_7461'), {
       eventId: 'teamA_2026casf',
       teamId: 'teamA',
       isDeleted: false,
@@ -67,7 +67,7 @@ test('member can create a match for own team', async () => {
 
 test('member cannot create a match stamped for another team', async () => {
   await assertFails(
-    setDoc(doc(alice(), 'matches/m3'), {
+    setDoc(doc(alice(), 'matches/teamA_2026casf_m3'), {
       eventId: 'teamB_2026casf',
       teamId: 'teamB',
       isDeleted: false,
@@ -77,7 +77,7 @@ test('member cannot create a match stamped for another team', async () => {
 
 test('member cannot create a match with own teamId but another team\'s eventId', async () => {
   await assertFails(
-    setDoc(doc(alice(), 'matches/m4'), {
+    setDoc(doc(alice(), 'matches/teamA_2026casf_m4'), {
       eventId: 'teamB_2026casf',
       teamId: 'teamA',
       isDeleted: false,
@@ -388,6 +388,53 @@ describe('matches eventId prefix is enforced on update, not just create', () => 
     await seedMatch('teamA');
     await assertSucceeds(
       updateDoc(doc(alice3(), 'matches/m1'), { isDeleted: true })
+    );
+  });
+});
+
+// Match ids are not random. The app builds them from public values plus the
+// team id: `{teamId}_{eventCode}_qm{match}_{robot}`. A squatted id is therefore
+// predictable for anyone who learns a team id (for example, a former member).
+describe('match document ids are bound to the owning team', () => {
+  const victimMatch = 'matches/teamA_2026casf_qm1_7461';
+  const squat = {
+    eventId: 'teamB_2026casf',
+    teamId: 'teamB',
+    isDeleted: false,
+  };
+
+  test('member cannot squat another team\'s match id', async () => {
+    await assertFails(setDoc(doc(bob(), victimMatch), squat));
+  });
+
+  // The app writes with set+merge and does not wait for the server, so a
+  // denied save still shows "Match Saved!". The victim gets no error.
+  test('a squat attempt does not block the owning team\'s save', async () => {
+    await setDoc(doc(bob(), victimMatch), squat).catch(() => {});
+    await assertSucceeds(
+      setDoc(
+        doc(alice(), victimMatch),
+        { eventId: 'teamA_2026casf', teamId: 'teamA', isDeleted: false },
+        { merge: true }
+      )
+    );
+  });
+
+  // The Sheets export finds a row by document id, and also accepts a bare
+  // matchId (no robot number). That id has no Firestore document of its own.
+  test('member cannot create a doc under another team\'s bare matchId', async () => {
+    await assertFails(setDoc(doc(bob(), 'matches/teamA_2026casf_qm1'), squat));
+  });
+
+  test('member cannot create a match id with no team prefix', async () => {
+    await assertFails(setDoc(doc(bob(), 'matches/m2'), squat));
+  });
+
+  // Reports from before composite ids must stay editable: only create is bound.
+  test('member can still update an existing match with an unprefixed id', async () => {
+    await seedMatch('teamA');
+    await assertSucceeds(
+      setDoc(doc(alice(), 'matches/m1'), { comments: 'edited' }, { merge: true })
     );
   });
 });

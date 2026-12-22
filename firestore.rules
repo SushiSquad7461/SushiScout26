@@ -50,7 +50,13 @@ service cloud.firestore {
       // Defense-in-depth: the composite eventId (used as the Sheets tab name)
       // must be prefixed by the creating team's id, so a member can't create
       // a match doc that leaks into another team's Sheet tab.
+      // The document id must carry the same prefix, as in `events` above. Match
+      // ids are predictable (`{teamId}_{eventCode}_qm{match}_{robot}`), so
+      // without this check another team could claim an id first. The owning
+      // team's save was then denied, but the app still showed "Match Saved!".
+      // Only create is bound, so a report with an older id stays editable.
       allow create:       if isTeamMember(request.resource.data.teamId)
+                            && reportId.matches('^' + request.resource.data.teamId + '_.*')
                             && request.resource.data.eventId is string
                             && request.resource.data.eventId.matches('^' + request.resource.data.teamId + '_.*');
     }
