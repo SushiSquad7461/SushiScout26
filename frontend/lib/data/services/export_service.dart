@@ -148,7 +148,7 @@ class ExportService {
         !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
     if (onWindows) {
       // share_plus joins its temporary path with '/', and the Windows share
-      // API cannot open such a path: the share window came up with no file.
+      // API cannot open a file by such a path.
       final path = '${(await getTemporaryDirectory()).path}\\$name';
       await file.saveTo(path);
       file = XFile(path, mimeType: mimeType);
@@ -255,6 +255,9 @@ class ExportService {
     try {
       final ftc = _isFtc(matches.first);
       final excel = Excel.createExcel();
+      // Rename the default sheet. Adding a second one left an empty sheet in
+      // front, and a phone preview shows the first sheet.
+      excel.rename(excel.getDefaultSheet()!, 'Matches');
       final Sheet sheet = excel['Matches'];
 
       // Header

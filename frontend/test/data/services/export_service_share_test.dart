@@ -142,7 +142,10 @@ void main() {
 
   test('xlsx: the shared file opens and holds the match', () async {
     await ExportService.exportToExcel([_match()]);
-    final rows = Excel.decodeBytes(sharedBytes())['Matches'].rows;
+    final file = Excel.decodeBytes(sharedBytes());
+    // An empty first sheet makes the whole export look empty in a preview.
+    expect(file.tables.keys, ['Matches']);
+    final rows = file['Matches'].rows;
     expect(rows, hasLength(2));
     expect(rows[1][3]?.value.toString(), 'Zoë Nuñez');
   });
