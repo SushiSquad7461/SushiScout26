@@ -24,9 +24,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// with no cached document, Firestore throws instead of returning null.
 class _EventReadRepository extends FirestoreRepository {
   final Future<Event?> Function() onGetEvent;
+  final Future<List<Event>>? events;
 
-  _EventReadRepository(this.onGetEvent)
+  _EventReadRepository(this.onGetEvent, {this.events})
     : super(FakeFirebaseFirestore(), teamId: 'teamA');
+
+  @override
+  Future<List<Event>> getEvents() => events ?? super.getEvents();
 
   @override
   Future<Event?> getEvent(String eventId) => onGetEvent();
@@ -182,6 +186,46 @@ void main() {
 
       expect(find.byType(FrcRebuiltForm), findsOneWidget);
       expect(find.text(readFailed), findsOneWidget);
+    });
+
+    // Settings can close while the new event code is still being saved. The
+    // match would otherwise go to the old event.
+    testWidgets('waits for an event code that is still being saved', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({PrefKeys.eventCode: '2026casj'});
+      final prefs = await SharedPreferences.getInstance();
+      final events = Completer<List<Event>>();
+      final container = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          firestoreRepositoryProvider.overrideWithValue(
+            _EventReadRepository(() async => null, events: events.future),
+          ),
+          currentTeamIdProvider.overrideWithValue('teamA'),
+          matchesViewProvider.overrideWith(
+            (ref) => Stream.value(
+              const MatchesView(matches: [], isFromCache: false),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: DashboardScreen()),
+        ),
+      );
+      await tester.pump();
+      unawaited(container.read(eventCodeSaverProvider).save('2026wasno'));
+      await tester.tap(find.text('start scouting'));
+      await tester.pump();
+      events.complete([]);
+      await tester.pumpAndSettle();
+
+      final form = tester.widget<FrcRebuiltForm>(find.byType(FrcRebuiltForm));
+      expect(form.eventId, 'teamA_2026wasno');
     });
 
     testWidgets("falls back to the scout's own program", (tester) async {

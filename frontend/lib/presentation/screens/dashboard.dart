@@ -398,6 +398,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         onPressed: () async {
           try {
             AppHaptics.medium();
+            // Settings can close while a new event code is still being saved.
+            await ref.read(eventCodeSaverProvider).pending;
+            if (!context.mounted) return;
             final eventId = ref.read(currentEventIdProvider);
             final eventCode = ref.read(currentEventCodeProvider);
             final programType =

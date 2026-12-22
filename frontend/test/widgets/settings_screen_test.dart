@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart';
@@ -8,6 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/data/local/preferences.dart';
 import 'package:frontend/data/models/event.dart';
 import 'package:frontend/data/models/team.dart';
+import 'package:frontend/data/repositories/firestore_repository.dart';
+import 'package:frontend/data/repositories/providers.dart';
 import 'package:frontend/data/repositories/team_repository.dart';
 import 'package:frontend/presentation/providers/auth_provider.dart';
 import 'package:frontend/presentation/providers/event_providers.dart';
@@ -28,6 +31,17 @@ class _FakeActiveTeam extends Notifier<String> {
   String build() => 'team1';
 
   void select(String teamId) => state = teamId;
+}
+
+/// Answers the event list only when the test says so.
+class _SlowEventListRepository extends FirestoreRepository {
+  final Future<List<Event>> events;
+
+  _SlowEventListRepository(this.events)
+    : super(FakeFirebaseFirestore(), teamId: 'team1');
+
+  @override
+  Future<List<Event>> getEvents() => events;
 }
 
 final _fakeActiveTeamProvider = NotifierProvider<_FakeActiveTeam, String>(
@@ -249,6 +263,196 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Connected'), findsOneWidget);
+  });
+
+  group('event code', () {
+    final field = find.widgetWithText(TextFormField, 'event code');
+
+    // Opens the screen from a home page, so that a test can leave it.
+    Future<ProviderContainer> openSettings(
+      WidgetTester tester, {
+      String stored = '2026wasno',
+    }) async {
+      await growViewport(tester);
+      SharedPreferences.setMockInitialValues({PrefKeys.eventCode: stored});
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: await baseOverrides(),
+          child: MaterialApp(
+            home: Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const SettingsScreen(),
+                    ),
+                  ),
+                  child: const Text('open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      return ProviderScope.containerOf(
+        tester.element(find.byType(SettingsScreen)),
+      );
+    }
+
+    testWidgets('does not save while the scout types', (tester) async {
+      final container = await openSettings(tester);
+      final seen = <String>[];
+      container.listen(currentEventCodeProvider, (_, next) => seen.add(next));
+
+      for (final text in ['2026', '2026C', '2026CA', '2026CASJ']) {
+        await tester.enterText(field, text);
+        await tester.pump();
+      }
+      expect(seen, isEmpty);
+
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(seen, ['2026casj']);
+      // The field shows what was stored.
+      expect(tester.widget<TextFormField>(field).controller!.text, '2026casj');
+    });
+
+    testWidgets('saves when the scout moves to another field', (tester) async {
+      final container = await openSettings(tester);
+      await tester.enterText(field, '2026casj');
+      await tester.tap(find.widgetWithText(TextField, 'your name'));
+      await tester.pumpAndSettle();
+
+      expect(container.read(currentEventCodeProvider), '2026casj');
+    });
+
+    testWidgets('saves when the scout taps outside the field', (tester) async {
+      final container = await openSettings(tester);
+      await tester.enterText(field, '2026casj');
+      await tester.pump();
+      await tester.tap(find.text('profile'));
+      await tester.pumpAndSettle();
+
+      expect(container.read(currentEventCodeProvider), '2026casj');
+    });
+
+    final waysOut = <String, Future<void> Function(WidgetTester)>{
+      'done': (tester) => tester.tap(find.text('done')),
+      'the back arrow': (tester) => tester.tap(find.byTooltip('Back')),
+      'the system back button': (tester) => tester.binding.handlePopRoute(),
+      // Not a pop, so no pop callback runs. The returned future completes
+      // only when the new route closes, so do not await it.
+      'a removed route': (tester) async => unawaited(
+        tester
+            .state<NavigatorState>(find.byType(Navigator))
+            .pushAndRemoveUntil(
+              MaterialPageRoute<void>(builder: (_) => const Scaffold()),
+              (_) => false,
+            ),
+      ),
+    };
+    for (final MapEntry(key: name, value: leave) in waysOut.entries) {
+      testWidgets('saves when the scout leaves by $name', (tester) async {
+        final container = await openSettings(tester);
+        await tester.enterText(field, '2026CASJ');
+        await leave(tester);
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SettingsScreen), findsNothing);
+        expect(container.read(currentEventCodeProvider), '2026casj');
+      });
+    }
+
+    testWidgets('keeps the last good code while the text is invalid', (
+      tester,
+    ) async {
+      final container = await openSettings(tester);
+      await tester.enterText(field, 'my event/1');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Event code must be letters and digits only'),
+        findsOneWidget,
+      );
+      expect(container.read(currentEventCodeProvider), '2026wasno');
+
+      await tester.tap(find.text('done'));
+      await tester.pumpAndSettle();
+      expect(container.read(currentEventCodeProvider), '2026wasno');
+      expect(
+        find.text('Event code not changed. Still on 2026wasno.'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('does not touch a stored code that nobody edited', (
+      tester,
+    ) async {
+      final container = await openSettings(tester, stored: '2026TEST');
+      await tester.tap(field);
+      await tester.pump();
+      await tester.tap(find.text('done'));
+      await tester.pumpAndSettle();
+
+      expect(container.read(currentEventCodeProvider), '2026TEST');
+      expect(find.textContaining('not changed'), findsNothing);
+    });
+
+    // An older build could store any text. Opening settings is not an edit.
+    testWidgets('says nothing about an old invalid code nobody edited', (
+      tester,
+    ) async {
+      final container = await openSettings(tester, stored: 'my event/1');
+      await tester.tap(find.text('done'));
+      await tester.pumpAndSettle();
+
+      expect(container.read(currentEventCodeProvider), 'my event/1');
+      expect(find.textContaining('not changed'), findsNothing);
+    });
+
+    testWidgets('a backfill waits for a code that was typed just before', (
+      tester,
+    ) async {
+      await growViewport(tester);
+      SharedPreferences.setMockInitialValues({PrefKeys.eventCode: '2026wasno'});
+      final events = Completer<List<Event>>();
+      when(
+        mockTeamRepository.getTeamSettings(any),
+      ).thenAnswer((_) async => connectedSettings());
+      when(
+        mockTeamRepository.backfillEventToSheets(eventId: anyNamed('eventId')),
+      ).thenAnswer((_) async => {'syncedCount': 1, 'failedCount': 0});
+      final prefs = await SharedPreferences.getInstance();
+      await tester.pumpWidget(
+        wrap([
+          sharedPreferencesProvider.overrideWith((ref) => prefs),
+          isTeamAdminProvider.overrideWith((ref) => true),
+          currentTeamIdProvider.overrideWith((ref) => 'team1'),
+          teamRepositoryProvider.overrideWith((ref) => mockTeamRepository),
+          userTeamsProvider.overrideWith((ref) async => const <Team>[]),
+          firestoreRepositoryProvider.overrideWith(
+            (ref) => _SlowEventListRepository(events.future),
+          ),
+        ]),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(field, '2026casj');
+      await tester.pump();
+      await tester.tap(
+        find.widgetWithText(OutlinedButton, 'backfill this event'),
+      );
+      await tester.pump();
+      events.complete([]);
+      await tester.pumpAndSettle();
+
+      verify(
+        mockTeamRepository.backfillEventToSheets(eventId: 'team1_2026casj'),
+      ).called(1);
+    });
   });
 
   group('backfill result', () {
