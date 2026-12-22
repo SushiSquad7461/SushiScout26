@@ -144,7 +144,10 @@ match list and the connection-status widgets share this subscription.
 - `set_team_sheet` — an admin-only callable. It validates write access
   to a team-supplied spreadsheet with a real write probe, not just a
   metadata read, then stores the sheet id as that team's
-  `teamSettings/{teamId}.googleSheetId`. **`googleSheetId` is
+  `teamSettings/{teamId}.googleSheetId`. It rejects a sheet that another
+  team already uses, inside a transaction. All teams share one service
+  account, so the write probe alone does not prove that the caller owns
+  the sheet. Two teams cannot share one spreadsheet. **`googleSheetId` is
   server-authoritative:** rules deny every client write to this field —
   a create, an update, and a removal through
   `diff().affectedKeys()`. This callable is the only write path. Do not

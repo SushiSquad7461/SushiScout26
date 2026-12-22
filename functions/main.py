@@ -564,6 +564,35 @@ def _is_team_admin(auth_token: dict | None, team_id: str) -> bool:
     return teams.get(team_id) == 'admin'
 
 
+def _claim_sheet_for_team(db, team_id: str, sheet_id: str) -> bool:
+    """Store the team's sheet id, unless another team already uses that sheet.
+
+    Every team shares its sheet with the same service account, so a write
+    probe proves only that WE can write to a sheet, not that the caller owns
+    it. Uniqueness stops an admin of one team from exporting into another
+    team's connected sheet. The check and the write share one transaction, so
+    two teams cannot claim the same sheet at the same moment."""
+    settings = db.collection('teamSettings')
+
+    @firestore.transactional
+    def claim(transaction) -> bool:
+        holders = settings.where('googleSheetId', '==', sheet_id).get(
+            transaction=transaction)
+        if any(doc.id != team_id for doc in holders):
+            return False
+        transaction.set(
+            settings.document(team_id),
+            {
+                'googleSheetId': sheet_id,
+                'updatedAt': firestore.SERVER_TIMESTAMP,
+            },
+            merge=True,
+        )
+        return True
+
+    return claim(db.transaction())
+
+
 @https_fn.on_call(secrets=["GOOGLE_SHEETS_CREDENTIALS"])
 def set_team_sheet(req: https_fn.CallableRequest) -> dict:
     """Point a team's Sheets export at a spreadsheet the team owns.
@@ -622,13 +651,15 @@ def set_team_sheet(req: https_fn.CallableRequest) -> dict:
             )
         )
 
-    get_db().collection('teamSettings').document(team_id).set(
-        {
-            'googleSheetId': sheet_id,
-            'updatedAt': firestore.SERVER_TIMESTAMP,
-        },
-        merge=True,
-    )
+    if not _claim_sheet_for_team(get_db(), team_id, sheet_id):
+        logger.warn(f"Team {team_id} tried to connect a sheet that another team uses")
+        raise https_fn.HttpsError(
+            code=https_fn.FunctionsErrorCode.ALREADY_EXISTS,
+            message=(
+                "Another team already uses that sheet. Create a separate "
+                "spreadsheet for this team, then connect it."
+            )
+        )
 
     logger.info(f"Team {team_id} sheet set to {sheet_id} by {req.auth.uid}")
     return {'success': True, 'googleSheetId': sheet_id}

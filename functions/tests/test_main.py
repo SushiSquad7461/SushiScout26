@@ -688,21 +688,65 @@ class TestSetTeamSheet(unittest.TestCase):
         self.assertIn('scout@proj.iam.gserviceaccount.com', ctx.exception.message)
         mock_get_db.return_value.collection.return_value.document.return_value.set.assert_not_called()
 
+    def _connect(self, mock_get_db, mock_get_svc, *, connected_to, sheet='1AbC-dEf_123'):
+        """Call set_team_sheet as team t1. `connected_to` lists the teams that
+        already use the sheet. Returns (result, transaction mock)."""
+        mock_get_svc.return_value.verify_write_access.return_value = True
+        db = mock_get_db.return_value
+        query = db.collection.return_value.where.return_value
+        query.get.return_value = [Mock(id=team_id) for team_id in connected_to]
+        transaction = db.transaction.return_value
+        with patch.object(main.firestore, 'transactional', lambda fn: fn):
+            return self._call(self._req(sheet=sheet)), transaction
+
     @patch('services.sheets_service.get_sheets_service')
     @patch.object(main, 'get_db')
     def test_valid_sheet_is_persisted(self, mock_get_db, mock_get_svc):
-        svc = mock_get_svc.return_value
-        svc.verify_write_access.return_value = True
-
         url = 'https://docs.google.com/spreadsheets/d/1AbC-dEf_123/edit'
-        result = self._call(self._req(sheet=url))
+        result, transaction = self._connect(
+            mock_get_db, mock_get_svc, connected_to=[], sheet=url)
 
         self.assertEqual(result, {'success': True, 'googleSheetId': '1AbC-dEf_123'})
-        svc.verify_write_access.assert_called_once_with('1AbC-dEf_123')
-
-        doc_ref = mock_get_db.return_value.collection.return_value.document.return_value
-        written = doc_ref.set.call_args[0][0]
+        mock_get_svc.return_value.verify_write_access.assert_called_once_with('1AbC-dEf_123')
+        written = transaction.set.call_args[0][1]
         self.assertEqual(written['googleSheetId'], '1AbC-dEf_123')
+
+    @patch('services.sheets_service.get_sheets_service')
+    @patch.object(main, 'get_db')
+    def test_sheet_of_another_team_is_rejected(self, mock_get_db, mock_get_svc):
+        """Every team shares one service account, so the write probe alone
+        cannot tell whose sheet it is. Without this check, any team admin who
+        knew another team's sheet id could export rows into it."""
+        with self.assertRaises(main.https_fn.HttpsError) as ctx:
+            self._connect(mock_get_db, mock_get_svc, connected_to=['t2'])
+
+        self.assertEqual(
+            ctx.exception.code, main.https_fn.FunctionsErrorCode.ALREADY_EXISTS
+        )
+        self.assertNotIn('t2', ctx.exception.message)
+        mock_get_db.return_value.transaction.return_value.set.assert_not_called()
+
+    @patch('services.sheets_service.get_sheets_service')
+    @patch.object(main, 'get_db')
+    def test_team_can_reconnect_its_own_sheet(self, mock_get_db, mock_get_svc):
+        result, transaction = self._connect(
+            mock_get_db, mock_get_svc, connected_to=['t1'])
+
+        self.assertTrue(result['success'])
+        transaction.set.assert_called_once()
+
+    @patch('services.sheets_service.get_sheets_service')
+    @patch.object(main, 'get_db')
+    def test_uniqueness_check_reads_inside_the_transaction(self, mock_get_db, mock_get_svc):
+        """A read outside the transaction would let two teams connect the same
+        sheet at the same moment."""
+        _, transaction = self._connect(mock_get_db, mock_get_svc, connected_to=[])
+
+        db = mock_get_db.return_value
+        db.collection.return_value.where.assert_called_once_with(
+            'googleSheetId', '==', '1AbC-dEf_123')
+        db.collection.return_value.where.return_value.get.assert_called_once_with(
+            transaction=transaction)
 
 
 class TestTransientRetry(unittest.TestCase):
