@@ -73,6 +73,9 @@ class _FrcRebuiltFormState extends ConsumerState<FrcRebuiltForm>
 
   bool get _isEditing => widget.existingMatch != null;
 
+  int get _matchNumber => int.tryParse(_matchNumberCtrl.text) ?? 0;
+  int get _teamNumber => int.tryParse(_teamNumberCtrl.text) ?? 0;
+
   @override
   void initState() {
     super.initState();
@@ -730,14 +733,14 @@ class _FrcRebuiltFormState extends ConsumerState<FrcRebuiltForm>
             child: Column(
               children: [
                 Text(
-                  "Team ${_teamNumberCtrl.text}",
+                  "Team $_teamNumber",
                   style: theme.textTheme.headlineMedium?.copyWith(
                     color: allianceColor,
                     fontWeight: FontWeight.bold,
                   ),
                 ),
                 Text(
-                  "Match ${_matchNumberCtrl.text} • $_alliance Alliance",
+                  "Match $_matchNumber • $_alliance Alliance",
                   style: theme.textTheme.bodyLarge?.copyWith(
                     color: colorScheme.onSurfaceVariant,
                   ),
@@ -846,8 +849,8 @@ class _FrcRebuiltFormState extends ConsumerState<FrcRebuiltForm>
     final existing = widget.existingMatch;
     final report = existing != null
         ? existing.copyWith(
-            matchNumber: int.tryParse(_matchNumberCtrl.text) ?? 0,
-            teamNumber: int.tryParse(_teamNumberCtrl.text) ?? 0,
+            matchNumber: _matchNumber,
+            teamNumber: _teamNumber,
             alliance: _alliance,
             scouterName: _scouterNameCtrl.text,
             // Merge onto the existing map rather than replacing it outright,
@@ -858,10 +861,10 @@ class _FrcRebuiltFormState extends ConsumerState<FrcRebuiltForm>
             comments: _commentsCtrl.text,
           )
         : MatchReport(
-            id: "${widget.eventId}_qm${_matchNumberCtrl.text}_${_teamNumberCtrl.text}",
-            matchId: "${widget.eventId}_qm${_matchNumberCtrl.text}",
-            matchNumber: int.tryParse(_matchNumberCtrl.text) ?? 0,
-            teamNumber: int.tryParse(_teamNumberCtrl.text) ?? 0,
+            id: reportIdFor(widget.eventId, _matchNumber, _teamNumber),
+            matchId: matchIdFor(widget.eventId, _matchNumber),
+            matchNumber: _matchNumber,
+            teamNumber: _teamNumber,
             alliance: _alliance,
             scouterName: _scouterNameCtrl.text,
             gameData: gameData,

@@ -280,6 +280,17 @@ class DefenseCauseSelector extends StatelessWidget {
   }
 }
 
+/// The `matchId` stored in a report, for example `teamA_2026casj_qm7`.
+String matchIdFor(String eventId, int matchNumber) =>
+    '${eventId}_qm$matchNumber';
+
+/// The Firestore document id of a new report.
+///
+/// Takes numbers, not the typed text. "07" and "7" are the same match, and
+/// the Sheets export finds a row by this same number format.
+String reportIdFor(String eventId, int matchNumber, int teamNumber) =>
+    '${matchIdFor(eventId, matchNumber)}_$teamNumber';
+
 abstract class ScoutingFormWidget extends ConsumerStatefulWidget {
   final String eventId;
   final Event event;
