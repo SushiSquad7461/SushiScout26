@@ -1,6 +1,7 @@
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../core/errors/error_mapper.dart';
 import '../../core/validation/form_validators.dart';
 import '../../data/local/preferences.dart';
 import '../providers/auth_provider.dart';
@@ -141,26 +142,53 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     // The backfill itself stays on the old team's event, because eventId is
     // captured here. Only its on-screen result is dropped after a switch.
     final teamId = _sheetTeamId;
+    // Captured now, because a backfill can outlast this screen.
+    final messenger = ScaffoldMessenger.of(context);
 
     setState(() => _backfilling = true);
     try {
-      await ref
+      final result = await ref
           .read(teamRepositoryProvider)
           .backfillEventToSheets(eventId: eventId);
-      if (!mounted || _sheetTeamId != teamId) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text("Backfill complete")));
+      if (!messenger.mounted || _sheetTeamId != teamId) return;
+      messenger.showSnackBar(SnackBar(content: Text(_backfillSummary(result))));
     } catch (e) {
-      if (!mounted || _sheetTeamId != teamId) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text("Backfill failed: $e")));
+      if (!messenger.mounted || _sheetTeamId != teamId) return;
+      messenger.showSnackBar(SnackBar(content: Text(_backfillError(e))));
     } finally {
       if (mounted && _sheetTeamId == teamId) {
         setState(() => _backfilling = false);
       }
     }
+  }
+
+  static String _backfillSummary(Map<String, dynamic> result) {
+    // `num`, because the web build can hand a JSON number over as a double.
+    final synced = (result['syncedCount'] as num?)?.toInt() ?? 0;
+    final failed = (result['failedCount'] as num?)?.toInt() ?? 0;
+    final total = synced + failed;
+    if (total == 0) return 'This event has no matches to export.';
+    final noun = total == 1 ? 'match' : 'matches';
+    if (failed == 0) return 'Backfill complete. Exported $synced $noun.';
+    return 'Exported $synced of $total $noun. '
+        '$failed ${failed == 1 ? 'was' : 'were'} not exported. Try again.';
+  }
+
+  static String _backfillError(Object error) {
+    if (error is FirebaseFunctionsException) {
+      // The server can still be exporting, so do not suggest a second run yet.
+      if (error.code == 'deadline-exceeded') {
+        return 'Backfill took too long. Check the sheet in a few minutes, '
+            'then try again.';
+      }
+      // With no server message, the SDK sends the bare code ("INTERNAL").
+      final message = error.message ?? '';
+      if (error.code != 'unavailable' && message != message.toUpperCase()) {
+        return 'Backfill failed: '
+            '${message.replaceFirst('Backfill failed: ', '')}';
+      }
+    }
+    return 'Backfill failed: ${ErrorMapper.toUserMessage(error)}';
   }
 
   @override
@@ -181,13 +209,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     // stays open. initState loads the sheet only once, so reload it here.
     // On a provider error, still drop the old team's state. _loadTeamSheet
     // then leaves the section "not configured", as initState does.
-    ref.listen<String?>(
-      currentTeamIdProvider,
-      (previous, next) {
-        if (previous != next) _onActiveTeamChanged();
-      },
-      onError: (_, _) => _onActiveTeamChanged(),
-    );
+    ref.listen<String?>(currentTeamIdProvider, (previous, next) {
+      if (previous != next) _onActiveTeamChanged();
+    }, onError: (_, _) => _onActiveTeamChanged());
 
     return Scaffold(
       appBar: BrandAppBar(
@@ -220,9 +244,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
             TextField(
               controller: _scouterNameCtrl,
-              decoration: const InputDecoration(
-                labelText: "your name",
-              ),
+              decoration: const InputDecoration(labelText: "your name"),
               onChanged: (val) =>
                   ref.read(settingsProvider.notifier).setScouterName(val),
             ),
