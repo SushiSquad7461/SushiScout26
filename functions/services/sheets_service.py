@@ -3,8 +3,10 @@
 import json
 import math
 import os
+import re
+import secrets
 from datetime import datetime
-from typing import List, Optional, Dict, Any
+from typing import Any, Callable, Dict, List, Optional, Set
 from google.auth.exceptions import GoogleAuthError, TransportError
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
@@ -102,6 +104,13 @@ _BLUE_TINT = {'red': 0.788, 'green': 0.855, 'blue': 0.973}
 
 DEFENSE_CAUSE_LABELS = {'broke': 'Robot Broke', 'strategic': 'Strategic'}
 
+# Google recommends a payload of 2 MB at most.
+_ROWS_PER_CALL = 500
+# The Sheets limit for one cell. A longer value makes the API reject the call.
+_MAX_CELL_CHARS = 50_000
+# The app accepts a team number of up to 5 digits.
+_MAX_TEAM_DIGITS = 5
+
 
 def _col_letter(n: int) -> str:
     """Convert 1-based column number to letter (1='A', 26='Z', 27='AA')."""
@@ -110,6 +119,65 @@ def _col_letter(n: int) -> str:
         n, remainder = divmod(n - 1, 26)
         result = chr(65 + remainder) + result
     return result
+
+
+def report_key(report_id: str) -> str:
+    """The report id without leading zeros in its team number.
+
+    The sheet stores the team as a number, so the row of `..._qm1_0254` holds
+    254. Only the team number is normalized: every other part must match
+    exactly."""
+    return re.sub(r'_0+(?=[0-9]+\Z)', '_', report_id)
+
+
+def ids_with_same_key(report_id: str) -> Set[str]:
+    """Every document id that `report_key` maps to the key of `report_id`.
+
+    A scout can type 254 and another 0254, which makes two documents whose rows
+    look alike. Neither can be exported or deleted without a look at the other."""
+    key = report_key(report_id)
+    head, _, team = key.rpartition('_')
+    ids = {report_id, key}
+    if head and re.fullmatch(r'[0-9]+', team):
+        ids |= {f"{head}_{team.zfill(n)}" for n in range(len(team), _MAX_TEAM_DIGITS + 1)}
+    return ids
+
+
+def _row_keys(row: List[Any]) -> Set[str]:
+    """The report keys that a sheet row can stand for.
+
+    Column B holds the matchId (e.g. "2026waore_qm1") and column D the team
+    number. The Firestore id is `{matchId}_{teamNumber}`. Some rows hold the
+    whole report id in column B instead (see report_row)."""
+    if len(row) < 2 or row[1] in ('', None):
+        return set()
+    keys = {report_key(str(row[1]))}
+    if len(row) > 3 and row[3] not in ('', None):
+        team = row[3]
+        if isinstance(team, float) and team.is_integer():
+            team = int(team)
+        keys.add(report_key(f"{row[1]}_{team}"))
+    return keys
+
+
+def _cell(value: Any) -> Any:
+    """A value that the API accepts in a cell. One odd value from a client must
+    not make the API reject a whole batch of reports."""
+    if value is None or (isinstance(value, float) and not math.isfinite(value)):
+        return ''
+    if isinstance(value, (bool, int, float)):
+        return value
+    return str(value)[:_MAX_CELL_CHARS]
+
+
+def _a1(sheet_name: str, cells: str) -> str:
+    """An A1 range inside a tab. A quote in the tab name must be doubled."""
+    escaped = sheet_name.replace("'", "''")
+    return f"'{escaped}'!{cells}"
+
+
+def _chunks(items: List[Any]) -> List[List[Any]]:
+    return [items[i:i + _ROWS_PER_CALL] for i in range(0, len(items), _ROWS_PER_CALL)]
 
 
 def is_rate_limit(error: HttpError) -> bool:
@@ -155,6 +223,9 @@ class SheetsService:
         )
         self.service = build('sheets', 'v4', credentials=credentials)
         self._service_account_email = creds_dict.get('client_email', '')
+        # (spreadsheet id, tab name) -> sheet id, for each tab that this
+        # instance already found or created. It saves one read per report.
+        self._known_tabs: Dict[tuple, int] = {}
 
     @property
     def service_account_email(self) -> str:
@@ -213,95 +284,83 @@ class SheetsService:
         """Get column headers based on program type."""
         return FTC_HEADERS if program_type == 'FTC' else FRC_HEADERS
     
+    def _find_sheet(self, spreadsheet_id: str, sheet_name: str) -> Optional[Dict[str, Any]]:
+        """The tab's properties and banding, or None if there is no such tab."""
+        spreadsheet = self.service.spreadsheets().get(
+            spreadsheetId=spreadsheet_id,
+            fields='sheets(properties(sheetId,title,tabColor,tabColorStyle,'
+                   'gridProperties(columnCount,frozenRowCount)),'
+                   'bandedRanges(bandedRangeId))',
+        ).execute()
+        for sheet in spreadsheet.get('sheets', []):
+            if sheet['properties']['title'] == sheet_name:
+                return sheet
+        return None
+
     def get_or_create_sheet(self, spreadsheet_id: str, sheet_name: str, program_type: str = 'FRC') -> int:
         """Get sheet ID by name, create if doesn't exist. Returns sheet ID."""
         headers = self.get_headers(program_type)
-        
-        spreadsheet = self.service.spreadsheets().get(
-            spreadsheetId=spreadsheet_id
-        ).execute()
-        
-        # Check if sheet exists
-        for sheet in spreadsheet.get('sheets', []):
-            if sheet['properties']['title'] == sheet_name:
-                # Sheet exists, ensure it has enough columns
-                existing_id = sheet['properties']['sheetId']
-                self._ensure_column_count(spreadsheet_id, existing_id, len(headers))
-                # A tab we have styled carries a frozen header row and our
-                # tab color. Either one counts as the marker, so a user
-                # who unfreezes the header does not make every later
-                # write restyle the tab (and stack up duplicate
-                # highlight rules). The cost after the first write is
-                # one dict lookup.
-                if not self._is_styled(sheet['properties']):
-                    banding = [b['bandedRangeId'] for b in sheet.get('bandedRanges', [])]
-                    self._style_existing_sheet(
-                        spreadsheet_id, sheet_name, existing_id, program_type, banding
-                    )
-                return existing_id
-        
-        # Create new sheet
-        body = {
-            'requests': [{
-                'addSheet': {
-                    'properties': {
-                        'title': sheet_name,
-                        'gridProperties': {
-                            'rowCount': 1000,
-                            'columnCount': len(headers)
-                        }
-                    }
-                }
-            }]
-        }
-        
-        result = self.service.spreadsheets().batchUpdate(
+        sheet = self._find_sheet(spreadsheet_id, sheet_name)
+
+        if sheet is not None:
+            properties = sheet['properties']
+            sheet_id = properties['sheetId']
+            columns = properties.get('gridProperties', {}).get('columnCount', 0)
+            if columns < len(headers):
+                self._set_column_count(spreadsheet_id, sheet_id, len(headers))
+            # A tab we have styled carries a frozen header row and our tab
+            # color. Either one counts as the marker, so a user who unfreezes
+            # the header does not make us restyle the tab (and stack up
+            # duplicate highlight rules).
+            if not self._is_styled(properties):
+                banding = [b['bandedRangeId'] for b in sheet.get('bandedRanges', [])]
+                self._style_existing_sheet(
+                    spreadsheet_id, sheet_name, sheet_id, program_type, banding
+                )
+            return sheet_id
+
+        # One batch, so the tab never exists without its headers. A separate
+        # header write could land on top of a row that arrived in between.
+        sheet_id = secrets.randbelow(2 ** 31 - 1) + 1
+        self.service.spreadsheets().batchUpdate(
             spreadsheetId=spreadsheet_id,
-            body=body
+            body={'requests': [
+                {'addSheet': {'properties': {
+                    'sheetId': sheet_id,
+                    'title': sheet_name,
+                    'gridProperties': {'rowCount': 1000, 'columnCount': len(headers)},
+                }}},
+                {'updateCells': {
+                    'start': {'sheetId': sheet_id, 'rowIndex': 0, 'columnIndex': 0},
+                    'rows': [{'values': [
+                        {'userEnteredValue': {'stringValue': h}} for h in headers]}],
+                    'fields': 'userEnteredValue',
+                }},
+            ]},
         ).execute()
-        
-        sheet_id = result['replies'][0]['addSheet']['properties']['sheetId']
-        
-        # Add headers to new sheet
-        self._write_headers(spreadsheet_id, sheet_name, program_type)
+        # Separate, because a styling failure must not undo the tab.
         self._style_sheet(spreadsheet_id, sheet_id, program_type)
-        
         return sheet_id
 
-    def _ensure_column_count(self, spreadsheet_id: str, sheet_id: int, required_columns: int):
-        """Ensure sheet has enough columns."""
-        spreadsheet = self.service.spreadsheets().get(
-            spreadsheetId=spreadsheet_id
+    def _set_column_count(self, spreadsheet_id: str, sheet_id: int, columns: int):
+        """Widen a tab that has fewer columns than the current layout."""
+        self.service.spreadsheets().batchUpdate(
+            spreadsheetId=spreadsheet_id,
+            body={'requests': [{
+                'updateSheetProperties': {
+                    'properties': {
+                        'sheetId': sheet_id,
+                        'gridProperties': {'columnCount': columns},
+                    },
+                    'fields': 'gridProperties.columnCount',
+                }
+            }]},
         ).execute()
-        
-        for sheet in spreadsheet.get('sheets', []):
-            if sheet['properties']['sheetId'] == sheet_id:
-                current_cols = sheet['properties'].get('gridProperties', {}).get('columnCount', 0)
-                if current_cols < required_columns:
-                    # Need to add columns
-                    body = {
-                        'requests': [{
-                            'updateSheetProperties': {
-                                'properties': {
-                                    'sheetId': sheet_id,
-                                    'gridProperties': {
-                                        'columnCount': required_columns
-                                    }
-                                },
-                                'fields': 'gridProperties.columnCount'
-                            }
-                        }]
-                    }
-                    self.service.spreadsheets().batchUpdate(
-                        spreadsheetId=spreadsheet_id,
-                        body=body
-                    ).execute()
-                break
-    
+
     def _write_headers(self, spreadsheet_id: str, sheet_name: str, program_type: str = 'FRC'):
         """Write header row to sheet."""
         headers = self.get_headers(program_type)
-        range_name = f"'{sheet_name}'!1:1"
+        range_name = _a1(sheet_name, '1:1')
         body = {
             'values': [headers]
         }
@@ -340,7 +399,7 @@ class SheetsService:
         same_layout = False
         try:
             result = self.service.spreadsheets().values().get(
-                spreadsheetId=spreadsheet_id, range=f"'{sheet_name}'!1:1"
+                spreadsheetId=spreadsheet_id, range=_a1(sheet_name, '1:1')
             ).execute()
             current = (result.get('values') or [[]])[0]
             strip = lambda hs: [h.replace(' (/5)', '') for h in hs]
@@ -417,9 +476,9 @@ class SheetsService:
                 'range': {'sheetId': sheet_id, 'dimension': 'COLUMNS', 'startIndex': idx, 'endIndex': idx + 1},
                 'properties': {
                     'pixelSize': _COLUMN_WIDTHS.get(name, _DEFAULT_COLUMN_WIDTH),
-                    # Match ID is hidden, not removed: find_row_by_report_id
-                    # reads it (column B) to find a report's row, so deleting
-                    # it would turn every update into a duplicate append.
+                    # Match ID is hidden, not removed: _row_keys reads it
+                    # (column B) to find a report's row, so deleting it
+                    # would turn every update into a duplicate append.
                     'hiddenByUser': name in _HIDDEN_COLUMNS,
                 },
                 'fields': 'pixelSize,hiddenByUser',
@@ -463,132 +522,112 @@ class SheetsService:
             import logging
             logging.warning(f"Could not style sheet {sheet_id}: {e}")
 
-    def sheet_exists(self, spreadsheet_id: str, sheet_name: str) -> bool:
-        """True if a tab named `sheet_name` already exists in the workbook.
+    def sync_rows(self, spreadsheet_id: str, sheet_name: str, program_type: str,
+                  rows_by_key: Dict[str, List[List[Any]]],
+                  before_write: Callable[[], None] = lambda: None) -> int:
+        """Make the tab hold exactly the given rows for each given report key.
 
-        Read-only check — unlike get_or_create_sheet, this never creates
-        the tab. Callers that only want to look something up (e.g. a
-        delete) must not have the side effect of materializing a tab that
-        holds nothing."""
-        spreadsheet = self.service.spreadsheets().get(
-            spreadsheetId=spreadsheet_id, fields='sheets.properties.title'
-        ).execute()
-        return any(
-            sheet['properties']['title'] == sheet_name
-            for sheet in spreadsheet.get('sheets', [])
-        )
+        Updates the rows that exist, appends the missing ones, and deletes the
+        surplus ones (a trashed report has no rows, a duplicate has too many).
+        A row that belongs to none of the keys is never touched: it can be
+        another report, or something a user added. Returns the number of
+        deleted rows.
 
-    def _get_sheet_id(self, spreadsheet_id: str, sheet_name: str) -> int:
-        """Get numeric sheet ID from name."""
-        spreadsheet = self.service.spreadsheets().get(
-            spreadsheetId=spreadsheet_id
-        ).execute()
-        
-        for sheet in spreadsheet.get('sheets', []):
-            if sheet['properties']['title'] == sheet_name:
-                return sheet['properties']['sheetId']
-        
-        raise ValueError(f"Sheet '{sheet_name}' not found")
-    
-    def append_row(self, spreadsheet_id: str, sheet_name: str, row_data: List[Any]) -> int:
-        """Append a row to the sheet. Returns the row number (1-indexed)."""
-        last_col = _col_letter(len(row_data))
-        range_name = f"'{sheet_name}'!A:{last_col}"
-        
-        body = {
-            'values': [row_data]
-        }
-        
-        result = self.service.spreadsheets().values().append(
-            spreadsheetId=spreadsheet_id,
-            range=range_name,
-            valueInputOption='RAW',
-            insertDataOption='INSERT_ROWS',
-            body=body
-        ).execute()
-        
-        updated_range = result['updates']['updatedRange']
-        # Parse row number from range like "'Sheet'!A5:S5"
-        after_bang = updated_range.split('!')[-1]
-        row_number = int(''.join(c for c in after_bang.split(':')[0] if c.isdigit()))
-        return row_number
-
-    def update_row(self, spreadsheet_id: str, sheet_name: str, row_number: int, row_data: List[Any]):
-        """Update an existing row."""
-        last_col = _col_letter(len(row_data))
-        range_name = f"'{sheet_name}'!A{row_number}:{last_col}{row_number}"
-        
-        body = {
-            'values': [row_data]
-        }
-        
-        self.service.spreadsheets().values().update(
-            spreadsheetId=spreadsheet_id,
-            range=range_name,
-            valueInputOption='RAW',
-            body=body
-        ).execute()
-    
-    def find_row_by_report_id(self, spreadsheet_id: str, sheet_name: str, report_id: str) -> Optional[int]:
-        """Find row number by Firestore report_id.
-
-        Sheets stores the matchId (e.g. "2026waore_qm1") in column B and
-        the teamNumber in column D, but the Firestore document id is the
-        concatenation: f"{matchId}_{teamNumber}" (e.g.
-        "2026waore_qm1_254"). The old implementation searched column B
-        for the full report_id and therefore always returned None on real
-        data — the fallback delete path was effectively dead.
-
-        Reconstruct each row's implicit report_id from (matchId, teamNumber)
-        and match against the input. Fall back to direct column-B compare
-        for any legacy rows that stored the report_id verbatim.
-        """
-        range_name = f"'{sheet_name}'!A:D"
-
-        result = self.service.spreadsheets().values().get(
-            spreadsheetId=spreadsheet_id,
-            range=range_name
-        ).execute()
-
-        values = result.get('values', [])
-
-        for i, row in enumerate(values):
-            if len(row) < 2:
-                continue
-            match_id = row[1]
-            if match_id == report_id:
-                return i + 1
-            if len(row) > 3 and f"{match_id}_{row[3]}" == report_id:
-                return i + 1
-
-        return None
-    
-    def delete_row(self, spreadsheet_id: str, sheet_name: str, row_number: int) -> bool:
-        """Delete a row from the sheet by row number. Returns True if successful."""
+        The number of API calls does not depend on the number of reports. Row
+        numbers are only valid while nobody else writes, so the caller must
+        hold the tab's lease. `before_write` must raise if the lease is gone."""
+        args = (spreadsheet_id, sheet_name, program_type, rows_by_key, before_write)
         try:
-            sheet_id = self._get_sheet_id(spreadsheet_id, sheet_name)
-            
-            request = {
-                'deleteDimension': {
-                    'range': {
-                        'sheetId': sheet_id,
-                        'dimension': 'ROWS',
-                        'startIndex': row_number - 1,
-                        'endIndex': row_number
-                    }
-                }
-            }
-            
+            return self._sync_rows(*args)
+        except HttpError as e:
+            if e.resp.status != 400:
+                raise
+            # The tab is not what we thought: someone deleted it since we last
+            # looked, or created it just before we did. Look again, once.
+            self._known_tabs.pop((spreadsheet_id, sheet_name), None)
+            return self._sync_rows(*args)
+
+    def _sync_rows(self, spreadsheet_id, sheet_name, program_type, rows_by_key, before_write) -> int:
+        tab = (spreadsheet_id, sheet_name)
+        sheet_id = self._known_tabs.get(tab)
+        if sheet_id is None and any(rows_by_key.values()):
+            sheet_id = self.get_or_create_sheet(spreadsheet_id, sheet_name, program_type)
+            self._known_tabs[tab] = sheet_id
+        elif sheet_id is None:
+            # Nothing to write, so do not create a tab just to look inside it.
+            sheet = self._find_sheet(spreadsheet_id, sheet_name)
+            if sheet is None:
+                return 0
+            sheet_id = sheet['properties']['sheetId']
+
+        # Unformatted, so a number format on the team column cannot hide a row.
+        existing = self.service.spreadsheets().values().get(
+            spreadsheetId=spreadsheet_id,
+            range=_a1(sheet_name, 'A:D'),
+            valueRenderOption='UNFORMATTED_VALUE',
+        ).execute().get('values', [])
+
+        found: Dict[str, List[int]] = {}
+        for number, row in enumerate(existing, start=1):
+            for key in _row_keys(row):
+                found.setdefault(key, []).append(number)
+
+        updates, deletes, appends = [], set(), []
+        for key, rows in rows_by_key.items():
+            numbers = found.get(key, [])
+            updates += zip(numbers, rows)
+            deletes.update(numbers[len(rows):])
+            appends += rows[len(numbers):]
+        if appends and not existing:
+            appends.insert(0, self.get_headers(program_type))
+
+        last_col = _col_letter(len(self.get_headers(program_type)))
+        values = self.service.spreadsheets().values()
+
+        for chunk in _chunks(updates):
+            before_write()
+            values.batchUpdate(
+                spreadsheetId=spreadsheet_id,
+                body={'valueInputOption': 'RAW', 'data': [
+                    {'range': _a1(sheet_name, f'A{number}:{last_col}{number}'), 'values': [row]}
+                    for number, row in chunk
+                ]},
+            ).execute()
+
+        if deletes:
+            before_write()
+            # From the bottom up, so that no deletion shifts a later one.
             self.service.spreadsheets().batchUpdate(
                 spreadsheetId=spreadsheet_id,
-                body={'requests': [request]}
+                body={'requests': [
+                    {'deleteDimension': {'range': {
+                        'sheetId': sheet_id, 'dimension': 'ROWS',
+                        'startIndex': number - 1, 'endIndex': number,
+                    }}} for number in sorted(deletes, reverse=True)
+                ]},
             ).execute()
-            return True
-        except HttpError as e:
-            import logging
-            logging.warning(f"Could not delete row {row_number}: {e}")
-            return False
-    
+
+        for chunk in _chunks(appends):
+            before_write()
+            values.append(
+                spreadsheetId=spreadsheet_id,
+                range=_a1(sheet_name, f'A:{last_col}'),
+                valueInputOption='RAW',
+                insertDataOption='INSERT_ROWS',
+                body={'values': chunk},
+            ).execute()
+
+        return len(deletes)
+
+    def report_row(self, report_id: str, report_data: Dict[str, Any]) -> List[Any]:
+        """The sheet row of a report, always findable by the report's id."""
+        row = [_cell(value) for value in self.transform_match_report(report_data)]
+        if report_key(report_id) not in _row_keys(row):
+            # The document does not follow the `{matchId}_{teamNumber}` naming.
+            # Without its id in the row, every export would append it again.
+            row[1] = report_id
+        return row
+
     def transform_match_report(self, report_data: Dict[str, Any]) -> List[Any]:
         """Transform Firestore match report to row format based on program type."""
         game_data = report_data.get('gameData', {})

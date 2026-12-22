@@ -70,167 +70,59 @@ class TestResolveEventProgramType(unittest.TestCase):
         self.assertEqual(main._resolve_event_program_type('e1', None), 'FRC')
 
 
-class TestOnMatchWrittenSoftDelete(unittest.TestCase):
-    """The trigger must route soft-delete transitions to the delete path
-    instead of pushing the row to Sheets again."""
+@patch.object(main, 'sync_report_to_sheets')
+class TestOnMatchWrittenRouting(unittest.TestCase):
+    """The trigger only decides whether an event can matter to the sheet. The
+    export itself then looks at the current document (test_sheets_export.py)."""
 
-    def _build_event(self, before, after):
-        evt = Mock()
-        evt.params = {'reportId': 'rep1'}
-        evt.data = Mock()
-        evt.data.before = Mock()
-        evt.data.before.to_dict.return_value = before
-        evt.data.before.__bool__ = lambda self: before is not None
-        evt.data.after = Mock()
-        evt.data.after.to_dict.return_value = after
-        evt.data.after.__bool__ = lambda self: after is not None
-        if before is None:
-            evt.data.before = None
-        if after is None:
-            evt.data.after = None
-        return evt
-
-    @patch.object(main, '_delete_sheet_row_for_report')
-    @patch.object(main, 'sync_report_to_sheets')
-    def test_soft_delete_transition_calls_delete_helper(self, mock_sync, mock_delete):
-        after = {'eventId': 'e1', 'isDeleted': True}
-        evt = self._build_event(
-            before={'eventId': 'e1', 'isDeleted': False},
-            after=after,
-        )
+    def _run(self, before, after):
+        evt = Mock(params={'reportId': 'rep1'})
+        evt.data.before = Mock(to_dict=lambda: before) if before is not None else None
+        evt.data.after = Mock(to_dict=lambda: after) if after is not None else None
         main.on_match_written.__wrapped__(evt)
-        mock_delete.assert_called_once_with('e1', 'rep1', after)
+
+    def test_create_edit_trash_and_restore_export_the_new_data(self, mock_sync):
+        live = {'eventId': 'e1', 'teamId': 't1', 'isDeleted': False}
+        trashed = {**live, 'isDeleted': True}
+        for before, after in ((None, live), (live, live), (live, trashed), (trashed, live)):
+            with self.subTest(before=before, after=after):
+                mock_sync.reset_mock()
+                self._run(before, after)
+                mock_sync.assert_called_once_with('e1', 'rep1', after)
+
+    def test_hard_delete_exports_with_the_old_data(self, mock_sync):
+        """The old data is the only way left to resolve team -> spreadsheet."""
+        before = {'eventId': 'e1', 'teamId': 't1', 'isDeleted': False}
+        self._run(before, None)
+        mock_sync.assert_called_once_with('e1', 'rep1', before)
+
+    def test_update_to_already_trashed_match_is_ignored(self, mock_sync):
+        self._run({'eventId': 'e1', 'isDeleted': True},
+                  {'eventId': 'e1', 'isDeleted': True, 'comments': 'edited'})
         mock_sync.assert_not_called()
 
-    @patch.object(main, '_delete_sheet_row_for_report')
-    @patch.object(main, 'sync_report_to_sheets')
-    def test_update_to_already_trashed_match_is_ignored(self, mock_sync, mock_delete):
-        evt = self._build_event(
-            before={'eventId': 'e1', 'isDeleted': True},
-            after={'eventId': 'e1', 'isDeleted': True, 'comments': 'edited'},
-        )
-        main.on_match_written.__wrapped__(evt)
-        mock_delete.assert_not_called()
+    def test_new_already_deleted_doc_is_skipped(self, mock_sync):
+        self._run(None, {'eventId': 'e1', 'isDeleted': True, 'scouterName': 'sam'})
         mock_sync.assert_not_called()
 
-    @patch.object(main, '_delete_sheet_row_for_report')
-    @patch.object(main, 'sync_report_to_sheets')
-    def test_restore_transition_appends_via_sync_report(self, mock_sync, mock_delete):
-        evt = self._build_event(
-            before={'eventId': 'e1', 'isDeleted': True},
-            after={'eventId': 'e1', 'isDeleted': False},
-        )
-        main.on_match_written.__wrapped__(evt)
-        mock_delete.assert_not_called()
-        mock_sync.assert_called_once()
-        args, kwargs = mock_sync.call_args
-        self.assertEqual(args[0], 'e1')
-        self.assertEqual(args[1], 'rep1')
-
-    @patch.object(main, '_delete_sheet_row_for_report')
-    @patch.object(main, 'sync_report_to_sheets')
-    def test_hard_delete_calls_delete_helper(self, mock_sync, mock_delete):
-        before = {'eventId': 'e1', 'isDeleted': False}
-        evt = self._build_event(
-            before=before,
-            after=None,
-        )
-        main.on_match_written.__wrapped__(evt)
-        mock_delete.assert_called_once_with('e1', 'rep1', before)
-        mock_sync.assert_not_called()
-
-    @patch.object(main, '_delete_sheet_row_for_report')
-    @patch.object(main, 'sync_report_to_sheets')
-    def test_schedule_shaped_doc_in_matches_is_skipped(self, mock_sync, mock_delete):
+    def test_schedule_shaped_doc_in_matches_is_skipped(self, mock_sync):
         # Legacy schedule rows (TBA/FTC sync used to write to /matches) have
         # compLevel set and no scouterName. They must not flow to Sheets.
-        evt = self._build_event(
-            before=None,
-            after={
-                'eventId': 'e1',
-                'compLevel': 'qm',
-                'matchNumber': 1,
-                'programType': 'FRC',
-            },
-        )
-        main.on_match_written.__wrapped__(evt)
-        mock_sync.assert_not_called()
-        mock_delete.assert_not_called()
-
-    @patch.object(main, '_delete_sheet_row_for_report')
-    @patch.object(main, 'sync_report_to_sheets')
-    def test_soft_delete_with_legacy_sync_source_still_propagates(self, mock_sync, mock_delete):
-        # A Sheets edit that flips isDeleted must NOT be silently swallowed
-        # by the echo guard — the trigger still needs to remove the row.
-        after = {
-            'eventId': 'e1',
-            'isDeleted': True,
-            'lastSyncSource': 'sheets',
-        }
-        evt = self._build_event(
-            before={'eventId': 'e1', 'isDeleted': False},
-            after=after,
-        )
-        main.on_match_written.__wrapped__(evt)
-        mock_delete.assert_called_once_with('e1', 'rep1', after)
+        self._run(None, {'eventId': 'e1', 'compLevel': 'qm', 'matchNumber': 1})
         mock_sync.assert_not_called()
 
-    @patch.object(main, '_delete_sheet_row_for_report')
-    @patch.object(main, 'sync_report_to_sheets')
-    def test_legacy_sheets_source_no_longer_blocks_sync(self, mock_sync, mock_delete):
-        """lastSyncSource is dead residue on old docs — it must not suppress
-        an export the way the removed echo guard did."""
-        evt = self._build_event(
-            before={'eventId': 'e1', 'lastSyncSource': 'sheets'},
-            after={'eventId': 'e1', 'lastSyncSource': 'sheets', 'scouterName': 'sam'},
-        )
-
-        main.on_match_written.__wrapped__(evt)
-
-        mock_sync.assert_called_once_with('e1', 'rep1', evt.data.after.to_dict.return_value)
-        mock_delete.assert_not_called()
-
-    @patch.object(main, '_delete_sheet_row_for_report')
-    @patch.object(main, 'sync_report_to_sheets')
-    def test_new_already_deleted_doc_is_skipped(self, mock_sync, mock_delete):
-        evt = self._build_event(
-            before=None,
-            after={'eventId': 'e1', 'isDeleted': True, 'scouterName': 'sam'},
-        )
-
-        main.on_match_written.__wrapped__(evt)
-
-        mock_sync.assert_not_called()
-        mock_delete.assert_not_called()
-
-    @patch.object(main, '_delete_sheet_row_for_report')
-    @patch.object(main, 'sync_report_to_sheets')
-    def test_delete_helper_receives_report_data(self, mock_sync, mock_delete):
-        """The delete path needs the doc to resolve teamId -> spreadsheet."""
-        before = {'eventId': 'e1', 'teamId': 't1', 'isDeleted': False}
-        after = {'eventId': 'e1', 'teamId': 't1', 'isDeleted': True}
-        evt = self._build_event(before=before, after=after)
-
-        main.on_match_written.__wrapped__(evt)
-
-        mock_delete.assert_called_once_with('e1', 'rep1', after)
-
-    @patch.object(main, '_delete_sheet_row_for_report')
-    @patch.object(main, 'sync_report_to_sheets')
-    def test_real_report_with_complevel_still_syncs(self, mock_sync, mock_delete):
+    def test_real_report_with_complevel_still_syncs(self, mock_sync):
         # A genuine scouting report has scouterName set; compLevel alone
         # shouldn't disqualify it.
-        evt = self._build_event(
-            before=None,
-            after={
-                'eventId': 'e1',
-                'compLevel': 'qm',
-                'scouterName': 'Alice',
-                'matchNumber': 1,
-            },
-        )
-        main.on_match_written.__wrapped__(evt)
+        self._run(None, {'eventId': 'e1', 'compLevel': 'qm', 'scouterName': 'Alice'})
         mock_sync.assert_called_once()
+
+    def test_legacy_sheets_source_does_not_block_an_export(self, mock_sync):
+        """lastSyncSource is dead residue on old docs — it must not suppress
+        an export the way the removed echo guard did."""
+        after = {'eventId': 'e1', 'lastSyncSource': 'sheets', 'isDeleted': True}
+        self._run({'eventId': 'e1', 'lastSyncSource': 'sheets'}, after)
+        mock_sync.assert_called_once_with('e1', 'rep1', after)
 
 
 class TestResolveTeamId(unittest.TestCase):
@@ -309,108 +201,6 @@ class TestEventTabName(unittest.TestCase):
 
     def test_only_strips_first_occurrence(self):
         self.assertEqual(main._event_tab_name('t1_t1_evt', 't1'), 't1_evt')
-
-
-class TestSyncReportToSheets(unittest.TestCase):
-    """Row identity now comes from the sheet itself: found -> update,
-    absent -> append. No tracker, so no stale row numbers."""
-
-    def _report(self):
-        return {'teamId': 't1', 'eventId': 't1_evt', 'scouterName': 'sam'}
-
-    @patch('services.sheets_service.get_sheets_service')
-    @patch.object(main, '_get_team_sheet_id', return_value='')
-    def test_unconfigured_team_is_a_noop(self, mock_sheet_id, mock_get_svc):
-        main.sync_report_to_sheets('t1_evt', 'rep1', self._report())
-
-        mock_get_svc.assert_not_called()
-
-    @patch('services.sheets_service.get_sheets_service')
-    @patch.object(main, '_resolve_event_program_type', return_value='FRC')
-    @patch.object(main, '_get_team_sheet_id', return_value='sheet-abc')
-    def test_appends_when_report_not_in_sheet(self, _sid, _pt, mock_get_svc):
-        svc = mock_get_svc.return_value
-        svc.find_row_by_report_id.return_value = None
-        svc.transform_match_report.return_value = ['a', 'b']
-
-        main.sync_report_to_sheets('t1_evt', 'rep1', self._report())
-
-        svc.get_or_create_sheet.assert_called_once_with('sheet-abc', 'evt', 'FRC')
-        svc.append_row.assert_called_once_with('sheet-abc', 'evt', ['a', 'b'])
-        svc.update_row.assert_not_called()
-
-    @patch('services.sheets_service.get_sheets_service')
-    @patch.object(main, '_resolve_event_program_type', return_value='FRC')
-    @patch.object(main, '_get_team_sheet_id', return_value='sheet-abc')
-    def test_updates_in_place_when_report_already_in_sheet(self, _sid, _pt, mock_get_svc):
-        svc = mock_get_svc.return_value
-        svc.find_row_by_report_id.return_value = 7
-        svc.transform_match_report.return_value = ['a', 'b']
-
-        main.sync_report_to_sheets('t1_evt', 'rep1', self._report())
-
-        svc.update_row.assert_called_once_with('sheet-abc', 'evt', 7, ['a', 'b'])
-        svc.append_row.assert_not_called()
-
-    @patch('services.sheets_service.get_sheets_service')
-    @patch.object(main, '_resolve_event_program_type', return_value='FTC')
-    @patch.object(main, '_get_team_sheet_id', return_value='sheet-abc')
-    def test_uses_bare_event_code_as_tab(self, _sid, _pt, mock_get_svc):
-        svc = mock_get_svc.return_value
-        svc.find_row_by_report_id.return_value = None
-
-        main.sync_report_to_sheets('t1_2026waore', 'rep1', self._report())
-
-        svc.get_or_create_sheet.assert_called_once_with('sheet-abc', '2026waore', 'FTC')
-
-
-class TestDeleteSheetRowForReport(unittest.TestCase):
-    """Deletes find their row the same way writes do."""
-
-    @patch('services.sheets_service.get_sheets_service')
-    @patch.object(main, '_get_team_sheet_id', return_value='')
-    def test_unconfigured_team_is_a_noop(self, _sid, mock_get_svc):
-        main._delete_sheet_row_for_report('t1_evt', 'rep1', {'teamId': 't1'})
-
-        mock_get_svc.assert_not_called()
-
-    @patch('services.sheets_service.get_sheets_service')
-    @patch.object(main, '_get_team_sheet_id', return_value='sheet-abc')
-    def test_deletes_found_row(self, _sid, mock_get_svc):
-        svc = mock_get_svc.return_value
-        svc.sheet_exists.return_value = True
-        svc.find_row_by_report_id.return_value = 4
-
-        main._delete_sheet_row_for_report('t1_evt', 'rep1', {'teamId': 't1'})
-
-        svc.find_row_by_report_id.assert_called_once_with('sheet-abc', 'evt', 'rep1')
-        svc.delete_row.assert_called_once_with('sheet-abc', 'evt', 4)
-
-    @patch('services.sheets_service.get_sheets_service')
-    @patch.object(main, '_get_team_sheet_id', return_value='sheet-abc')
-    def test_missing_row_is_not_an_error(self, _sid, mock_get_svc):
-        svc = mock_get_svc.return_value
-        svc.sheet_exists.return_value = True
-        svc.find_row_by_report_id.return_value = None
-
-        main._delete_sheet_row_for_report('t1_evt', 'rep1', {'teamId': 't1'})
-
-        svc.delete_row.assert_not_called()
-
-    @patch('services.sheets_service.get_sheets_service')
-    @patch.object(main, '_get_team_sheet_id', return_value='sheet-abc')
-    def test_missing_tab_is_not_an_error(self, _sid, mock_get_svc):
-        """A team connects a sheet mid-competition, then trashes a match
-        recorded before the tab existed. Deleting must be a silent no-op,
-        not an HttpError escaping from a values().get() on a nonexistent
-        tab."""
-        svc = mock_get_svc.return_value
-        svc.sheet_exists.return_value = False
-
-        main._delete_sheet_row_for_report('t1_evt', 'rep1', {'teamId': 't1'})
-
-        svc.find_row_by_report_id.assert_not_called()
-        svc.delete_row.assert_not_called()
 
 
 class TestBackfillEventToSheets(unittest.TestCase):
@@ -882,24 +672,6 @@ class TestTransientRetry(unittest.TestCase):
             main._retry_transient(fn, deadline=main.time.time())
         fn.assert_called_once()
         sleep.assert_not_called()
-
-    @patch('main.time.sleep', return_value=None)
-    @patch('services.sheets_service.get_sheets_service')
-    @patch.object(main, '_resolve_event_program_type', return_value='FRC')
-    @patch.object(main, '_get_team_sheet_id', return_value='sheet1')
-    @patch.object(main, '_resolve_team_id', return_value='t1')
-    def test_sync_retries_transient_append_then_appends_once(
-        self, _team, _sheet, _pt, mock_get_svc, _sleep
-    ):
-        import ssl
-        svc = mock_get_svc.return_value
-        svc.find_row_by_report_id.return_value = None
-        # First append raises a transient SSL error; the retry succeeds.
-        svc.append_row.side_effect = [ssl.SSLError('bad record mac'), 5]
-
-        main.sync_report_to_sheets('t1_e1', 'rep1', {'eventId': 't1_e1', 'teamId': 't1'})
-
-        self.assertEqual(svc.append_row.call_count, 2)
 
 
 if __name__ == '__main__':

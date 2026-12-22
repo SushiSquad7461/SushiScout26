@@ -38,6 +38,10 @@ _TRANSIENT_EXCEPTIONS = (
 )
 _RETRYABLE_HTTP_STATUS = {429, 500, 502, 503, 504}
 
+# A Firestore trigger can run for 540 s at most. Stop earlier, so that the
+# failure is logged and the lease is released.
+_TRIGGER_BUDGET_SECONDS = 450
+
 
 def _is_transient(exc: Exception) -> bool:
     """True for network/SSL/quota/5xx errors worth retrying (vs. a permanent
@@ -107,15 +111,11 @@ def _resolve_event_program_type(event_id: str, report_data: dict | None = None) 
     """Resolve programType for an event. The event doc is authoritative
     so the sheet schema doesn't get locked to FRC just because a match
     was written without programType."""
-    try:
-        event_doc = get_db().collection('events').document(event_id).get()
-        if event_doc.exists:
-            event_data = event_doc.to_dict() or {}
-            program_type = event_data.get('programType')
-            if program_type:
-                return program_type
-    except Exception as e:
-        logger.warn(f"Failed to read event {event_id} for programType: {e}")
+    event_doc = get_db().collection('events').document(event_id).get()
+    if event_doc.exists:
+        program_type = (event_doc.to_dict() or {}).get('programType')
+        if program_type:
+            return program_type
 
     if report_data:
         return report_data.get('programType') or 'FRC'
@@ -129,12 +129,9 @@ def _resolve_team_id(event_id: str, report_data: dict | None = None) -> str:
     if report_data and report_data.get('teamId'):
         return report_data['teamId']
 
-    try:
-        event_doc = get_db().collection('events').document(event_id).get()
-        if event_doc.exists:
-            return (event_doc.to_dict() or {}).get('teamId') or ''
-    except Exception as e:
-        logger.warn(f"Failed to read event {event_id} for teamId: {e}")
+    event_doc = get_db().collection('events').document(event_id).get()
+    if event_doc.exists:
+        return (event_doc.to_dict() or {}).get('teamId') or ''
 
     return ''
 
@@ -159,16 +156,15 @@ def _team_id_from_claim(event_id: str, auth_token: dict | None) -> str:
 def _get_team_sheet_id(team_id: str) -> str:
     """The team's own spreadsheet id, or '' when export isn't configured.
 
-    Sheets export is opt-in: an unset id is a normal state, not an error."""
+    Sheets export is opt-in: an unset id is a normal state, not an error. A
+    failed read is an error: to report it as "not configured" would skip the
+    export without a trace."""
     if not team_id:
         return ''
 
-    try:
-        doc = get_db().collection('teamSettings').document(team_id).get()
-        if doc.exists:
-            return (doc.to_dict() or {}).get('googleSheetId') or ''
-    except Exception as e:
-        logger.warn(f"Failed to read teamSettings/{team_id}: {e}")
+    doc = get_db().collection('teamSettings').document(team_id).get()
+    if doc.exists:
+        return (doc.to_dict() or {}).get('googleSheetId') or ''
 
     return ''
 
@@ -184,57 +180,134 @@ def _event_tab_name(event_id: str, team_id: str) -> str:
     return event_id
 
 
-def _delete_sheet_row_for_report(
-    event_id: str, report_id: str, report_data: dict | None = None
-) -> None:
-    """Remove a report's row from its team's sheet.
-    Used for hard deletes and for soft-delete transitions."""
-    from services.sheets_service import get_sheets_service
+def _is_schedule_shaped(report_data: dict) -> bool:
+    """True for a schedule entry in /matches. TBA/FTC sync used to write them
+    there (now /schedules), and legacy deploys may have left some behind."""
+    return bool(report_data.get('compLevel')) and not report_data.get('scouterName')
 
-    team_id = _resolve_team_id(event_id, report_data)
-    spreadsheet_id = _get_team_sheet_id(team_id)
 
-    if not spreadsheet_id:
-        logger.debug(
-            f"No sheet configured for team {team_id!r}; skipping delete of {report_id}"
-        )
-        return
+def _load_reports(report_ids) -> dict:
+    """The current data of each report, by document id. None means no document.
 
-    tab = _event_tab_name(event_id, team_id)
-    sheets_service = get_sheets_service()
+    Includes the documents whose rows look the same as a requested one."""
+    from services.sheets_service import ids_with_same_key
 
-    # A team that connects a sheet mid-competition can be asked to delete a
-    # match that predates the tab's existence. Unlike sync_report_to_sheets,
-    # this path must not create the tab just to look inside it — a missing
-    # tab means there is nothing to delete, not an error.
-    if not sheets_service.sheet_exists(spreadsheet_id, tab):
-        logger.debug(
-            f"Sheet tab {tab!r} does not exist; nothing to delete for {report_id}"
-        )
-        return
+    db = get_db()
+    ids = {same for report_id in report_ids for same in ids_with_same_key(report_id)}
+    refs = [db.collection('matches').document(i) for i in sorted(ids)]
+    return {snap.id: snap.to_dict() for snap in db.get_all(refs)} if refs else {}
 
-    row_number = sheets_service.find_row_by_report_id(spreadsheet_id, tab, report_id)
 
-    if row_number is None:
-        logger.info(f"Report {report_id} not present in sheet tab {tab}; nothing to delete")
-        return
+def _export_documents(spreadsheet_id: str, tab: str, event_id: str, team_id: str,
+                      docs: dict, check) -> dict:
+    """Make a tab agree with `docs` (document id -> data, or None if deleted).
 
-    if sheets_service.delete_row(spreadsheet_id, tab, row_number):
-        logger.info(f"Deleted row {row_number} for report {report_id}")
-    else:
-        logger.warn(f"Failed to delete row {row_number} for report {report_id}")
+    A live report gets exactly one row. A trashed or deleted one gets none. The
+    caller must hold the tab's lease; `check` raises if it is gone."""
+    from services.sheets_service import get_sheets_service, report_key
+
+    live = {
+        report_id: data for report_id, data in docs.items()
+        if data and not data.get('isDeleted') and not _is_schedule_shaped(data)
+        and (data.get('teamId') or team_id) == team_id
+        and _event_tab_name(data.get('eventId') or '', team_id) == tab
+    }
+    # The event doc is authoritative for programType — the match doc's field
+    # may be missing (legacy writes, external admin writes) which used to
+    # silently force the sheet to FRC columns on first sync of an FTC event.
+    program_type = _resolve_event_program_type(event_id, next(iter(live.values()), None))
+    service = get_sheets_service()
+
+    rows, unreadable = {}, set()
+    for report_id, data in sorted(docs.items()):
+        # The id of a schedule entry can equal the Match ID of real rows.
+        if data and _is_schedule_shaped(data):
+            continue
+        key = report_key(report_id)
+        rows.setdefault(key, [])
+        if report_id in live:
+            try:
+                rows[key].append(service.report_row(
+                    report_id, {**data, 'programType': program_type}))
+            except Exception as e:
+                logger.error(f"Failed to sync report {report_id}: {e}")
+                unreadable.add(key)
+    # A report we cannot convert keeps the row it has.
+    for key in unreadable:
+        del rows[key]
+
+    removed = service.sync_rows(spreadsheet_id, tab, program_type, rows, check)
+    synced = sum(map(len, rows.values()))
+    return {'synced': synced, 'failed': len(live) - synced, 'removed': removed}
+
+
+def _export_in_lease(spreadsheet_id: str, tab: str, export, *, budget: float,
+                     report_id: str | None = None) -> dict | None:
+    """Run `export(waiting_report_ids, check)` as the only writer of a tab.
+
+    With a `report_id`, returns None if another instance exported that report
+    while we waited for the lease."""
+    from services.sheet_lease import LeaseLostError, TabLease
+
+    deadline = time.time() + budget
+    lease = TabLease(get_db(), spreadsheet_id, tab)
+    if report_id:
+        _retry_transient(lambda: lease.mark(report_id), deadline=deadline)
+
+    def run(report_ids):
+        def attempt():
+            lease.check()
+            return export(report_ids, lease.check)
+        # The deadline is the limit, not the number of attempts: no other event
+        # may come to repeat this export.
+        return _retry_transient(attempt, attempts=100, deadline=deadline)
+
+    while True:
+        waiting = lease.acquire(deadline, report_id)
+        if waiting is None:
+            return None
+        # Marks that stay behind after a failure are exported with the next
+        # report of this tab, so an outage delays rows but does not lose them.
+        done = {}
+        try:
+            try:
+                result = run(list(waiting))
+                done = waiting
+            except Exception as e:
+                if (isinstance(e, LeaseLostError) or _is_transient(e)
+                        or report_id not in waiting):
+                    raise
+                # Sheets refused the batch. That can be the fault of another
+                # report, so try ours alone. Drop our mark either way: a report
+                # that Sheets always refuses must not block the others.
+                done = {report_id: waiting[report_id]}
+                if len(waiting) == 1:
+                    raise
+                result = run([report_id])
+            return result
+        except LeaseLostError:
+            logger.warn(f"Lost the lease on tab {tab}; waiting for it again")
+        finally:
+            try:
+                _retry_transient(lambda: lease.release(done), attempts=4)
+            except Exception as e:
+                # The lease expires on its own, and a second export of the same
+                # reports changes nothing.
+                logger.warn(f"Could not release the lease on tab {tab}: {e}")
 
 
 def sync_report_to_sheets(event_id: str, report_id: str, report_data: dict) -> None:
-    """Push a single match report to its team's spreadsheet.
+    """Bring a report's row in its team's spreadsheet up to date.
+
+    `report_data` only tells which team owns the report. What gets written is
+    the document as it is NOW, because Firestore events can arrive late and out
+    of order: a live report gets one row, a trashed or deleted one gets none.
 
     Row identity is resolved against the sheet itself rather than a tracker
     collection: the sheet is the only record of what is in the sheet, so
     there is no second store that can drift out of agreement with it."""
-    from services.sheets_service import get_sheets_service
-
-    team_id = _resolve_team_id(event_id, report_data)
-    spreadsheet_id = _get_team_sheet_id(team_id)
+    team_id = _retry_transient(lambda: _resolve_team_id(event_id, report_data))
+    spreadsheet_id = _retry_transient(lambda: _get_team_sheet_id(team_id))
 
     if not spreadsheet_id:
         logger.debug(
@@ -244,30 +317,19 @@ def sync_report_to_sheets(event_id: str, report_id: str, report_data: dict) -> N
 
     tab = _event_tab_name(event_id, team_id)
 
-    # The event doc is authoritative for programType — the match doc's field
-    # may be missing (legacy writes, external admin writes) which used to
-    # silently force the sheet to FRC columns on first sync of an FTC event.
-    program_type = _resolve_event_program_type(event_id, report_data)
-
-    def _do_sync():
-        sheets_service = get_sheets_service()
-        sheets_service.get_or_create_sheet(spreadsheet_id, tab, program_type)
-
-        row_data = sheets_service.transform_match_report(report_data)
-        row_number = sheets_service.find_row_by_report_id(spreadsheet_id, tab, report_id)
-
-        if row_number is not None:
-            sheets_service.update_row(spreadsheet_id, tab, row_number, row_data)
-            logger.info(f"Updated report {report_id} in row {row_number}")
-        else:
-            row_number = sheets_service.append_row(spreadsheet_id, tab, row_data)
-            logger.info(f"Appended report {report_id} to row {row_number}")
+    def export(report_ids, check):
+        return _export_documents(
+            spreadsheet_id, tab, event_id, team_id, _load_reports(report_ids), check)
 
     try:
-        _retry_transient(_do_sync)
+        result = _export_in_lease(
+            spreadsheet_id, tab, export,
+            budget=_TRIGGER_BUDGET_SECONDS, report_id=report_id)
     except Exception as e:
         logger.error(f"Failed to sync report {report_id}: {str(e)}")
         raise
+    logger.info(f"Report {report_id} is up to date in tab {tab}: "
+                f"{result or 'exported by another instance'}")
 
 
 @firestore_fn.on_document_written(
@@ -288,7 +350,14 @@ def sync_report_to_sheets(event_id: str, report_id: str, report_data: dict) -> N
     # row from the sheet). concurrency=1 means only one thread ever touches
     # the connection; Firebase scales OUT to more instances for parallel load,
     # each with its own process and its own connection.
+    #
+    # Do not cap max_instances to make the writers of a tab take turns: this
+    # trigger has no redelivery, so an event that finds every instance busy can
+    # be lost. The lease in services/sheet_lease.py makes them take turns.
     concurrency=1,
+    # The maximum for a trigger. An instance can wait for the lease, and for
+    # the Sheets quota, which refills once per minute.
+    timeout_sec=540,
 )
 def on_match_written(event: firestore_fn.Event):
     """Trigger when a match report is created, updated, or deleted in Firestore."""
@@ -308,55 +377,24 @@ def on_match_written(event: firestore_fn.Event):
         logger.warn(f"Match {report_id} has no eventId, skipping sync")
         return
 
-    # Schedule docs from TBA/FTC sync now live in /schedules, but legacy
-    # deploys may have left schedule entries (identified by compLevel and
-    # no scouterName) in /matches. Don't push them to Sheets.
     payload = data_after or data_before or {}
-    if payload.get('compLevel') and not payload.get('scouterName'):
+    if _is_schedule_shaped(payload):
         logger.info(
             f"Skipping schedule-shaped doc {report_id} in matches collection"
         )
         return
 
-    if data_before and not data_after:
-        logger.info(f"Processing hard-deleted match report: {report_id} for event {event_id}")
-        try:
-            _delete_sheet_row_for_report(event_id, report_id, data_before)
-        except Exception as e:
-            logger.error(f"Failed to sync delete for report {report_id}: {str(e)}")
-    elif not data_before and data_after:
-        # Newly created document. If it's created already-deleted (rare,
-        # e.g. import of a soft-deleted record), skip pushing it to Sheets.
-        if data_after.get('isDeleted'):
-            logger.info(f"New match {report_id} is soft-deleted, skipping Sheets sync")
-            return
+    if data_after and data_after.get('isDeleted') and (
+            not data_before or data_before.get('isDeleted')):
+        # Created in the trash (rare, e.g. an import), or edited while in the
+        # trash. The move to the trash removed the row already.
+        logger.info(f"Match {report_id} is in the trash, skipping Sheets sync")
+        return
 
-        logger.info(f"Processing new match report: {report_id} for event {event_id}")
-        sync_report_to_sheets(event_id, report_id, data_after)
-    elif data_before and data_after:
-        was_deleted = bool(data_before.get('isDeleted'))
-        is_deleted = bool(data_after.get('isDeleted'))
-
-        if is_deleted and not was_deleted:
-            # Soft delete (trash): remove the row from Sheets so trashed
-            # matches don't keep showing up in analysis views.
-            logger.info(f"Processing soft-deleted match report: {report_id} for event {event_id}")
-            try:
-                _delete_sheet_row_for_report(event_id, report_id, data_after)
-            except Exception as e:
-                logger.error(f"Failed to sync soft delete for report {report_id}: {str(e)}")
-            return
-
-        if is_deleted:
-            # Already soft-deleted; ignore further updates (e.g. metadata
-            # edits on a trashed match) instead of re-appending the row.
-            logger.info(f"Ignoring update to soft-deleted match {report_id}")
-            return
-
-        # Restore (was_deleted -> not is_deleted) lands here too: the row was
-        # removed on trash, so find_row_by_report_id misses and re-appends.
-        logger.info(f"Processing updated match report: {report_id} for event {event_id}")
-        sync_report_to_sheets(event_id, report_id, data_after)
+    # Create, edit, trash, restore, and hard delete all end here: the export
+    # looks at the document itself to decide whether it gets a row.
+    logger.info(f"Processing match report: {report_id} for event {event_id}")
+    sync_report_to_sheets(event_id, report_id, payload)
 
 
 def _generate_invite_code() -> str:
