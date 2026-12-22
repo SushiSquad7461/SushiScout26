@@ -726,7 +726,7 @@ class TestBackfill(ExportTestCase):
         with self.assertRaises(main.https_fn.HttpsError) as ctx:
             self.backfill()
 
-        self.assertEqual(ctx.exception.code, main.https_fn.FunctionsErrorCode.UNAVAILABLE)
+        self.assertEqual(ctx.exception.code, main.https_fn.FunctionsErrorCode.RESOURCE_EXHAUSTED)
 
     def test_empty_event_does_not_create_a_tab(self):
         self.assertEqual(self.backfill()['syncedCount'], 0)
@@ -739,7 +739,7 @@ class TestBackfill(ExportTestCase):
         with self.assertRaises(main.https_fn.HttpsError) as ctx:
             self.backfill()
 
-        self.assertEqual(ctx.exception.code, main.https_fn.FunctionsErrorCode.UNAVAILABLE)
+        self.assertEqual(ctx.exception.code, main.https_fn.FunctionsErrorCode.RESOURCE_EXHAUSTED)
 
     def test_unshared_sheet_names_the_service_account(self):
         self.save()

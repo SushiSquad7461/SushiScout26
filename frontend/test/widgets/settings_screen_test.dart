@@ -531,6 +531,26 @@ void main() {
       expect(find.textContaining('firebase_functions'), findsNothing);
     });
 
+    // The app reads 'unavailable' as a network problem of this device, so the
+    // server must not use that code when it is Google Sheets that is busy.
+    testWidgets('passes on that Google Sheets is busy', (tester) async {
+      await runBackfill(
+        tester,
+        () async => throw FirebaseFunctionsException(
+          code: 'resource-exhausted',
+          message: 'Google Sheets is busy. Wait a minute, then try again.',
+        ),
+      );
+
+      expect(
+        find.text(
+          'Backfill failed: Google Sheets is busy. Wait a minute, then try '
+          'again.',
+        ),
+        findsOneWidget,
+      );
+    });
+
     testWidgets('does not repeat the server prefix', (tester) async {
       await runBackfill(
         tester,

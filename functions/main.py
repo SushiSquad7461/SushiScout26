@@ -862,8 +862,10 @@ def backfill_event_to_sheets(req: https_fn.CallableRequest) -> dict:
     except Exception as e:
         logger.error(f"Backfill failed: {str(e)}")
         if isinstance(e, TabBusyError) or _is_transient(e):
+            # Not UNAVAILABLE: the app takes that for a problem with its own
+            # connection, and would hide this message.
             raise https_fn.HttpsError(
-                code=https_fn.FunctionsErrorCode.UNAVAILABLE,
+                code=https_fn.FunctionsErrorCode.RESOURCE_EXHAUSTED,
                 message="Google Sheets is busy. Wait a minute, then try again."
             ) from e
         if isinstance(e, HttpError) and e.resp.status in (403, 404):
