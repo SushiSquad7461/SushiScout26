@@ -3,6 +3,8 @@
 import unittest
 from unittest.mock import Mock, patch, MagicMock
 
+from google.api_core.exceptions import Aborted
+
 # Patch initialize_app before importing main, since it runs at import time
 # and would otherwise try to contact real Firebase services.
 with patch('firebase_admin.initialize_app'):
@@ -747,6 +749,26 @@ class TestSetTeamSheet(unittest.TestCase):
             'googleSheetId', '==', '1AbC-dEf_123')
         db.collection.return_value.where.return_value.get.assert_called_once_with(
             transaction=transaction)
+
+    @patch('services.sheets_service.get_sheets_service')
+    @patch.object(main, 'get_db')
+    def test_failed_transaction_tells_the_admin_to_retry(self, mock_get_db, mock_get_svc):
+        """The app shows the message verbatim, and an unhandled exception
+        reaches it as the bare word "INTERNAL". Firestore raises Aborted when
+        contention stops the read, and ValueError when it runs out of commit
+        attempts."""
+        mock_get_svc.return_value.verify_write_access.return_value = True
+
+        for error in (Aborted('contention'), ValueError('5 attempts')):
+            with self.subTest(error=error), \
+                    patch.object(main, '_claim_sheet_for_team', side_effect=error), \
+                    self.assertRaises(main.https_fn.HttpsError) as ctx:
+                self._call(self._req())
+
+            self.assertEqual(
+                ctx.exception.code, main.https_fn.FunctionsErrorCode.UNAVAILABLE
+            )
+            self.assertIn('try again', ctx.exception.message)
 
 
 class TestTransientRetry(unittest.TestCase):

@@ -7,6 +7,7 @@ import ssl
 import time
 from firebase_functions import https_fn, firestore_fn, logger, options
 from firebase_admin import initialize_app, firestore, auth as fb_auth
+from google.api_core.exceptions import GoogleAPIError
 from googleapiclient.errors import HttpError
 
 # Initialize Firebase Admin
@@ -651,7 +652,20 @@ def set_team_sheet(req: https_fn.CallableRequest) -> dict:
             )
         )
 
-    if not _claim_sheet_for_team(get_db(), team_id, sheet_id):
+    try:
+        claimed = _claim_sheet_for_team(get_db(), team_id, sheet_id)
+    except (GoogleAPIError, ValueError) as e:
+        # Two teams that claim one sheet at the same moment can both fail:
+        # Firestore raises Aborted from the read, or ValueError when it runs
+        # out of commit attempts. Unhandled, either one reaches the admin as
+        # the bare message "INTERNAL".
+        logger.error(f"Failed to store the sheet for team {team_id}: {e}")
+        raise https_fn.HttpsError(
+            code=https_fn.FunctionsErrorCode.UNAVAILABLE,
+            message="Couldn't save the sheet. Wait a moment, then try again."
+        ) from e
+
+    if not claimed:
         logger.warn(f"Team {team_id} tried to connect a sheet that another team uses")
         raise https_fn.HttpsError(
             code=https_fn.FunctionsErrorCode.ALREADY_EXISTS,
