@@ -1,4 +1,9 @@
+import 'dart:async';
 import 'dart:developer' as developer;
+
+import 'package:firebase_core/firebase_core.dart' show FirebaseException;
+import 'package:sentry_flutter/sentry_flutter.dart'
+    show Sentry, SentryEvent, SentryLevel, SentryMessage;
 
 /// Severity levels for logging
 enum LogLevel { verbose, debug, info, warning, error, fatal }
@@ -35,12 +40,15 @@ class Logger {
     _log(LogLevel.warning, message, error: error, stackTrace: stackTrace, data: data);
   }
 
-  /// Log an error
+  /// Log an error, and report it to Sentry when Sentry is on.
+  ///
+  /// [message] leaves the device, so keep it a fixed text with no names,
+  /// emails or scouting data. Put those in [data], which does not.
   void e(String message, {dynamic error, StackTrace? stackTrace, Map<String, dynamic>? data}) {
     _log(LogLevel.error, message, error: error, stackTrace: stackTrace, data: data);
   }
 
-  /// Log a fatal error
+  /// Log a fatal error. Reports to Sentry in the same way as [e].
   void f(String message, {dynamic error, StackTrace? stackTrace, Map<String, dynamic>? data}) {
     _log(LogLevel.fatal, message, error: error, stackTrace: stackTrace, data: data);
   }
@@ -65,7 +73,7 @@ class Logger {
 
     // Report errors and fatals to crash reporting service
     if (level == LogLevel.error || level == LogLevel.fatal) {
-      _reportToCrashReporting(level, message, error: error, stackTrace: stackTrace, data: data);
+      _reportToCrashReporting(level, message, error: error, stackTrace: stackTrace);
     }
   }
 
@@ -128,20 +136,42 @@ class Logger {
     };
   }
 
+  /// Sends the error's type and code but never its text: a server error can
+  /// quote a document path or a value that a scout typed.
   void _reportToCrashReporting(
     LogLevel level,
     String message, {
     dynamic error,
     StackTrace? stackTrace,
-    Map<String, dynamic>? data,
   }) {
-    // TODO: Integrate with Firebase Crashlytics or similar
-    // For now, just log that we would report it
-    developer.log(
-      '📤 Would report to crash tracking: $message',
-      name: 'CrashReporting',
-      error: error,
-      stackTrace: stackTrace,
+    if (!Sentry.isEnabled) return;
+
+    final String? type;
+    final String? code;
+    if (error is FirebaseException) {
+      // The web build shortens class names, so name this common one here.
+      type = 'FirebaseException';
+      code = '${error.plugin}/${error.code}';
+    } else {
+      type = error?.runtimeType.toString();
+      code = null;
+    }
+
+    unawaited(
+      Sentry.captureEvent(
+        SentryEvent(
+          level: level == LogLevel.fatal
+              ? SentryLevel.fatal
+              : SentryLevel.error,
+          logger: name,
+          message: SentryMessage(message),
+          tags: {'error_type': ?type, 'error_code': ?code},
+          // Without this, Sentry merges different errors that were logged
+          // from the same line.
+          fingerprint: [name, message, ?type, ?code],
+        ),
+        stackTrace: stackTrace,
+      ),
     );
   }
 }

@@ -8,6 +8,7 @@ import '../theme/app_theme.dart';
 import '../theme/team_brand.dart';
 import '../widgets/color_bar.dart';
 import '../widgets/brand_mascot.dart';
+import '../widgets/scouting_form_widget.dart' show RobotDiedTimeAndReason;
 
 /// Material 3 styled match details screen with comprehensive data display.
 class MatchDetailsScreen extends ConsumerWidget {
@@ -268,16 +269,35 @@ class MatchDetailsScreen extends ConsumerWidget {
                     ),
                     child: Padding(
                       padding: const EdgeInsets.all(AppTheme.spacingMd),
-                      child: Row(
+                      child: Column(
                         children: [
-                          Icon(Icons.warning_rounded, color: colorScheme.error),
-                          const SizedBox(width: AppTheme.spacingSm),
-                          Text(
-                            "Robot Died / Disabled During Match",
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              color: colorScheme.error,
-                            ),
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.warning_rounded,
+                                color: colorScheme.error,
+                              ),
+                              const SizedBox(width: AppTheme.spacingSm),
+                              Expanded(
+                                child: Text(
+                                  "Robot Died / Disabled During Match",
+                                  style: theme.textTheme.titleSmall?.copyWith(
+                                    color: colorScheme.error,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
+                          if (match.diedAtSeconds case final seconds?)
+                            _DataRow(
+                              label: "Died At",
+                              value: RobotDiedTimeAndReason.formatMmSs(seconds),
+                            ),
+                          if (match.diedReason.trim().isNotEmpty)
+                            _DataRow(
+                              label: "Reason",
+                              value: match.diedReason.trim(),
+                            ),
                         ],
                       ),
                     ),
@@ -303,7 +323,7 @@ class MatchDetailsScreen extends ConsumerWidget {
         children: [
           _DataRow(label: "Fuel Scored", value: "${data['auto_fuel'] ?? 0}"),
           _DataRow(
-            label: "Left Start Line (L1)",
+            label: "L1 Hang",
             value: (data['auto_tower_l1'] ?? false) ? "Yes" : "No",
           ),
         ],
@@ -354,17 +374,51 @@ class MatchDetailsScreen extends ConsumerWidget {
           ),
         ],
       ),
+      ..._buildPerformance(
+        allianceColor,
+        driverLabel: "Driver Skill",
+        driverKey: 'driver_skill',
+      ),
+    ];
+  }
+
+  /// The ratings, in the order of the form. Both programs record the same
+  /// ones, except for the driver. An older report can lack some: skip those,
+  /// because an empty rating looks like a zero that a scout gave.
+  List<Widget> _buildPerformance(
+    Color allianceColor, {
+    required String driverLabel,
+    required String driverKey,
+  }) {
+    final data = match.gameData;
+    // Same wording as the review page of the forms.
+    final cause = switch (match.defenseCause) {
+      'broke' => "Robot Broke",
+      'strategic' => "Strategic",
+      _ => null,
+    };
+    final rows = [
+      for (final (label, key) in [
+        ("Defense Rating", 'defense_rating'),
+        (driverLabel, driverKey),
+        ("Drivetrain Speed", 'drivetrain_speed'),
+        ("Intake Speed", 'intake_speed'),
+        ("Shooter Speed", 'shooter_speed'),
+      ]) ...[
+        if (data[key] case final num rating)
+          _RatingRow(label: label, value: rating.toInt()),
+        if (key == 'defense_rating' && cause != null)
+          _DataRow(label: "Defense Cause", value: cause),
+      ],
+    ];
+    if (rows.isEmpty) return const [];
+
+    return [
       const SizedBox(height: AppTheme.spacingMd),
       _SectionCard(
         title: "performance",
         accentColor: allianceColor,
-        children: [
-          _RatingRow(
-            label: "Defense Rating",
-            value: data['defense_rating'] ?? 0,
-          ),
-          _RatingRow(label: "Driver Skill", value: data['driver_skill'] ?? 0),
-        ],
+        children: rows,
       ),
     ];
   }
@@ -409,11 +463,12 @@ class MatchDetailsScreen extends ConsumerWidget {
         accentColor: allianceColor,
         children: [
           _DataRow(label: "Park", value: yesNo(match.park)),
-          _RatingRow(
-            label: "Driver Quality",
-            value: match.driverQuality.toInt(),
-          ),
         ],
+      ),
+      ..._buildPerformance(
+        allianceColor,
+        driverLabel: "Driver Quality",
+        driverKey: 'driver_quality',
       ),
     ];
   }
@@ -504,7 +559,14 @@ class _DataRow extends StatelessWidget {
           ),
           // The label/value distinction comes from colour — the label is
           // onSurfaceVariant, the value inherits onSurface — so no weight.
-          Text(value, style: theme.textTheme.bodyMedium),
+          const SizedBox(width: AppTheme.spacingMd),
+          Flexible(
+            child: Text(
+              value,
+              style: theme.textTheme.bodyMedium,
+              textAlign: TextAlign.end,
+            ),
+          ),
         ],
       ),
     );

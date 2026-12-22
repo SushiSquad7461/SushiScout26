@@ -166,16 +166,10 @@ class AuthNotifier extends Notifier<AuthState> {
     }
   }
 
+  /// Throws on failure so the login screen can show it. Does not change
+  /// [state]: a reset does not sign anybody in or out.
   Future<void> sendPasswordResetEmail(String email) async {
-    try {
-      final authService = ref.read(authServiceProvider);
-      await authService.sendPasswordResetEmail(email);
-    } catch (e) {
-      state = AuthState(
-        status: AuthStatus.error,
-        errorMessage: 'Failed to send reset email: ${e.toString()}',
-      );
-    }
+    await ref.read(authServiceProvider).sendPasswordResetEmail(email);
   }
 
   Future<void> signOut() async {
