@@ -2,15 +2,29 @@
 
 [![test](https://github.com/SushiSquad7461/SushiScout26/actions/workflows/test.yml/badge.svg)](https://github.com/SushiSquad7461/SushiScout26/actions/workflows/test.yml)
 
-SushiScout is a scouting app for FRC and FTC robotics competitions. It is built by [SushiSquad 7461](https://github.com/SushiSquad7461). Scouts use the app to record match data on any device, even offline. The app syncs the data to Firestore and to Google Sheets for analysis.
+SushiScout is a scouting app for FRC and FTC robotics competitions. It is built by [SushiSquad 7461](https://github.com/SushiSquad7461). Scouts use the app to record match data on a phone, a tablet, or a computer, even offline. The app syncs the data to Firestore and to Google Sheets for analysis.
 
 ## Features
 
-- **Multi-platform.** The app runs on Windows, macOS, Linux, Android, iOS, and the web.
+- **Android and web.** Scouts use the Android app or the web app. An iPhone user installs the web app on the home screen. See [Supported platforms](#supported-platforms).
 - **Offline-first.** The app works fully without internet access. It syncs when the connection returns.
 - **FRC and FTC support.** The app shows a different scouting form for each program.
 - **Team isolation.** The server enforces this rule: a team's events and matches stay private to that team. Two teams can scout the same competition at the same time and not see each other's data.
 - **Sheets export.** Each team can connect its own Google Sheet. Match data flows one way, from Firestore to that sheet, for analysis.
+
+## Supported platforms
+
+| Platform | Status |
+|----------|--------|
+| Android | Released |
+| Web | Released. An iPhone or iPad uses this version from the home screen. |
+| Windows | For development only |
+| macOS | Not tested and not released |
+| iOS (native app) | Does not work. The app has no URL scheme for Google sign-in. |
+| Linux | Does not work. The app has no Firebase configuration for Linux, so it stops when it starts. |
+
+The repository contains a project folder for each platform, because Flutter
+creates them. A folder does not mean that the platform works.
 
 ## Architecture
 
@@ -64,7 +78,7 @@ flutter pub get
 dart run build_runner build --delete-conflicting-outputs
 
 # Run the app
-flutter run -d windows    # or macos, linux, chrome
+flutter run -d windows    # or chrome, or the id of an Android device
 ```
 
 > **Note on the web build:** use `flutter run -d chrome`. Or build a release
@@ -81,6 +95,18 @@ python3.11 -m venv venv        # must be 3.11 (see Prerequisites)
 source venv/bin/activate       # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 python -m pytest tests/ -v     # Verify tests pass
+```
+
+### Release builds for Android and Windows
+
+Run the script for your platform on a Windows computer. `SENTRY_DSN` tells
+the app where to send crash reports. The script prints a warning if you do
+not set it, because the app then sends no crash reports.
+
+```bat
+set SENTRY_DSN=<the DSN from your Sentry project>
+scripts\flutter\build_android.bat
+scripts\flutter\build_windows.bat
 ```
 
 ### Firestore rules tests
@@ -175,8 +201,8 @@ competition.
 
 ### Team System
 
-- A scout signs in with Google (on mobile or web) or with email and
-  password (on desktop).
+- A scout signs in with Google (on Android or the web) or with email and
+  password (on Windows).
 - A scout can create a team or join one with an 8-character invite code.
 - The app scopes all data to the scout's team. Other teams cannot see
   these matches, even when they scout the same competition.
@@ -209,7 +235,7 @@ Firestore is the app's only data store, on every platform.
 | Database | Cloud Firestore, with on-disk offline persistence |
 | Backend | Python 3.11 Firebase Cloud Functions |
 | Sync | Google Sheets API |
-| Platforms | Windows, macOS, Linux, Android, iOS, Web |
+| Platforms | Android and web. Windows is for development. |
 
 ## Contributing
 
