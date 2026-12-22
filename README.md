@@ -11,7 +11,6 @@ SushiScout 26 is a scouting app for FRC and FTC robotics competitions. It is bui
 - **FRC and FTC support.** The app shows a different scouting form for each program.
 - **Team isolation.** The server enforces this rule: a team's events and matches stay private to that team. Two teams can scout the same competition at the same time and not see each other's data.
 - **Sheets export.** Each team can connect its own Google Sheet. Match data flows one way, from Firestore to that sheet, for analysis.
-- **Schedule import.** The app can pull match schedules from The Blue Alliance (for FRC) and from the FIRST Events API (for FTC).
 
 ## Architecture
 
@@ -32,10 +31,10 @@ SushiScout 26 is a scouting app for FRC and FTC robotics competitions. It is bui
                            │
                     ┌──────┴────────────────────────┐
                     │     Firebase Cloud Functions   │
-                    │  ┌────────┐ ┌────────┐ ┌─────┐ │
-                    │  │ Sheets │ │Schedule│ │Team │ │
-                    │  │  Sync  │ │ Fetch  │ │Member│ │
-                    │  └────────┘ └────────┘ └─────┘ │
+                    │     ┌────────┐ ┌────────┐      │
+                    │     │ Sheets │ │  Team  │      │
+                    │     │ Export │ │ Member │      │
+                    │     └────────┘ └────────┘      │
                     └───────────────────────────────┘
    The create_team, join_team, and leave_team callables are the only
    code that can change team membership. Each callable sets a custom
@@ -165,8 +164,7 @@ competition.
 ### Scouting Flow
 
 1. The scout opens the app and selects an event.
-2. The app loads the match schedule from the TBA or FIRST Events API. The
-   scout can also enter matches by hand.
+2. The scout enters the match number and the team number by hand.
 3. The scout fills in the form. The app selects the FRC or FTC form
    automatically, based on the event type.
 4. The app writes the data to Firestore. This write completes instantly,
@@ -210,7 +208,7 @@ Firestore is the app's only data store, on every platform.
 | Auth | Firebase Auth, Google Sign-In |
 | Database | Cloud Firestore, with on-disk offline persistence |
 | Backend | Python 3.11 Firebase Cloud Functions |
-| Sync | Google Sheets API, The Blue Alliance API, FIRST Events API |
+| Sync | Google Sheets API |
 | Platforms | Windows, macOS, Linux, Android, iOS, Web |
 
 ## Contributing
