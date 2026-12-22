@@ -149,4 +149,91 @@ void main() {
       ).called(1);
     },
   );
+
+  testWidgets('sign out is on screen and signs the user out', (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final c = container();
+    await tester.pumpWidget(wrap(c));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Sign Out'));
+    await tester.pumpAndSettle();
+
+    verify(mockAuthRepository.signOut()).called(1);
+    expect(c.read(authProvider).status, AuthStatus.unauthenticated);
+    expect(tester.takeException(), isNull);
+  });
+
+  group('invite code', () {
+    const tooShort = 'That code is too short. Invite codes have 8 characters';
+
+    Future<void> join(WidgetTester tester, String code) async {
+      await tester.pumpWidget(wrap(container()));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Invite Code'),
+        code,
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Join Team'));
+      await tester.pumpAndSettle();
+    }
+
+    void verifyJoined(String code, int times) => times == 0
+        ? verifyNever(
+            mockTeamRepository.joinTeamByCode(
+              inviteCode: anyNamed('inviteCode'),
+              userId: anyNamed('userId'),
+            ),
+          )
+        : verify(
+            mockTeamRepository.joinTeamByCode(
+              inviteCode: code,
+              userId: anyNamed('userId'),
+            ),
+          ).called(times);
+
+    testWidgets('the hint gives the real length', (tester) async {
+      await tester.pumpWidget(wrap(container()));
+      await tester.pumpAndSettle();
+      expect(find.text('Enter 8-character code'), findsOneWidget);
+    });
+
+    testWidgets('a short code shows a message until the user types', (
+      tester,
+    ) async {
+      await join(tester, 'ABC12');
+      expect(find.text(tooShort), findsOneWidget);
+      verifyJoined('ABC12', 0);
+
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Invite Code'),
+        'ABC123',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(tooShort), findsNothing);
+    });
+
+    testWidgets('an empty code shows a message', (tester) async {
+      await join(tester, ' ');
+      expect(find.text('Enter an invite code'), findsOneWidget);
+      verifyJoined('', 0);
+    });
+
+    for (final code in ['OLD123', 'ABCD2345']) {
+      testWidgets('${code.length} characters are sent to the server', (
+        tester,
+      ) async {
+        when(
+          mockTeamRepository.joinTeamByCode(
+            inviteCode: anyNamed('inviteCode'),
+            userId: anyNamed('userId'),
+          ),
+        ).thenAnswer((_) async => null);
+        await join(tester, code);
+        verifyJoined(code, 1);
+      });
+    }
+  });
 }
