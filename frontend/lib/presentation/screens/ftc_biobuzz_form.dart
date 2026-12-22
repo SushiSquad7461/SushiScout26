@@ -34,7 +34,7 @@ class FtcBioBuzzForm extends ScoutingFormWidget {
 }
 
 class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
-    with KeyboardDismissMixin {
+    with KeyboardDismissMixin, DuplicateReportMixin {
   final PageController _pageController = PageController();
   final MatchTimerController _timerController = MatchTimerController();
   final PhaseFlashController _phaseFlashController = PhaseFlashController();
@@ -127,12 +127,14 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
 
   int get _pageCount => _isEditing ? 4 : 5;
 
-  void _nextPage() {
+  Future<void> _nextPage() async {
     if (_submitting) return;
     if (!_formKey.currentState!.validate()) {
       return;
     }
     if (_currentPage == 0 && !_isEditing) {
+      final canContinue = await _confirmNumbers();
+      if (!mounted || !canContinue) return;
       _timerController.start();
     }
 
@@ -145,6 +147,11 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
       _submit();
     }
   }
+
+  Future<bool> _confirmNumbers() => confirmReplacingDuplicate(
+    matchNumber: _matchNumber,
+    teamNumber: _teamNumber,
+  );
 
   void _prevPage() {
     if (_currentPage > 0) {
@@ -817,6 +824,18 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
   }
 
   Future<void> _submit() async {
+    // Again, because a teammate's report can arrive during the match.
+    final canSave = await _confirmNumbers();
+    if (!mounted) return;
+    if (!canSave) {
+      _pageController.animateToPage(
+        0,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeInOut,
+      );
+      return;
+    }
+
     setState(() => _submitting = true);
     final gameData = {
       'leave': _leave,
@@ -870,11 +889,12 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
           );
 
     try {
-      final repo = ref.read(firestoreRepositoryProvider);
       if (existing != null) {
-        await repo.updateMatch(widget.eventId, report);
+        await ref
+            .read(firestoreRepositoryProvider)
+            .updateMatch(widget.eventId, report);
       } else {
-        await repo.createMatch(widget.eventId, report);
+        await createReplacingDuplicates(report);
       }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

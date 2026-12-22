@@ -10,6 +10,7 @@ import 'package:frontend/data/repositories/providers.dart';
 import 'package:frontend/presentation/factories/scouting_form_factory.dart';
 import 'package:frontend/presentation/providers/auth_provider.dart';
 import 'package:frontend/presentation/screens/dashboard.dart';
+import 'package:frontend/presentation/widgets/connection_status.dart';
 import 'package:frontend/presentation/widgets/scouting_form_widget.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -67,7 +68,10 @@ void _newReportTests(String program) {
       doc.id: doc.data(),
   };
 
-  Future<void> pumpApp(WidgetTester tester) async {
+  Future<void> pumpApp(
+    WidgetTester tester, {
+    Stream<MatchesView> Function()? matchesView,
+  }) async {
     await fake.collection('events').doc(_eventId).set({
       'name': '2026casj',
       'programType': program,
@@ -84,11 +88,15 @@ void _newReportTests(String program) {
             FirestoreRepository(fake, teamId: 'teamA'),
           ),
           currentTeamIdProvider.overrideWithValue('teamA'),
+          if (matchesView != null)
+            matchesViewProvider.overrideWith((ref) => matchesView()),
         ],
         child: const MaterialApp(home: DashboardScreen()),
       ),
     );
-    await tester.pumpAndSettle();
+    // Not pumpAndSettle: a loading match list shows an endless spinner.
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
   }
 
   Future<void> enterNumbers(
@@ -109,8 +117,9 @@ void _newReportTests(String program) {
     WidgetTester tester, {
     required String match,
     required String team,
+    Stream<MatchesView> Function()? matchesView,
   }) async {
-    await pumpApp(tester);
+    await pumpApp(tester, matchesView: matchesView);
     await tester.tap(find.text('start scouting'));
     await tester.pumpAndSettle();
     await enterNumbers(tester, match: match, team: team);
@@ -127,6 +136,184 @@ void _newReportTests(String program) {
     await tester.tap(find.text('submit'));
     await tester.pumpAndSettle();
   }
+
+  final dialog = find.byType(AlertDialog);
+
+  group('duplicate report', () {
+    testWidgets('warns on the setup page, before the match', (tester) async {
+      await seedReport();
+      await openForm(tester, match: '07', team: '0254');
+
+      expect(find.text('already scouted'), findsOneWidget);
+      expect(
+        find.text(
+          'alice already saved a report for match 7, team 254. If you '
+          'continue, your report replaces it.\n\n'
+          'Check the match and team numbers first.',
+        ),
+        findsOneWidget,
+      );
+      // The match clock must not run while the scout fixes a typo.
+      expect(find.text('pre-match'), findsOneWidget);
+
+      await tester.tap(find.text('fix the numbers'));
+      await tester.pumpAndSettle();
+      expect(dialog, findsNothing);
+      expect(find.text('setup'), findsOneWidget);
+      expect(find.text('pre-match'), findsOneWidget);
+
+      await enterNumbers(tester, match: '8', team: '254');
+      expect(dialog, findsNothing);
+      expect(find.text('autonomous'), findsOneWidget);
+      expect(find.text('pre-match'), findsNothing);
+    });
+
+    testWidgets('a tap outside the dialog replaces nothing', (tester) async {
+      await seedReport();
+      await openForm(tester, match: '7', team: '254');
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+
+      expect(dialog, findsNothing);
+      expect(find.text('setup'), findsOneWidget);
+    });
+
+    testWidgets('replaces after one yes, and does not ask twice', (
+      tester,
+    ) async {
+      await seedReport();
+      await openForm(tester, match: '7', team: '254');
+      await tester.tap(find.text('replace report'));
+      await tester.pumpAndSettle();
+      expect(find.text('autonomous'), findsOneWidget);
+
+      await goToReview(tester);
+      await submit(tester);
+
+      expect(dialog, findsNothing);
+      final saved = await reports();
+      expect(saved.keys, ['${_eventId}_qm7_254']);
+      expect(saved.values.single['scouterName'], 'bob');
+    });
+
+    testWidgets("catches a teammate's report that arrives later", (
+      tester,
+    ) async {
+      await openForm(tester, match: '7', team: '254');
+      expect(dialog, findsNothing);
+      await seedReport(scouter: 'carol');
+      await goToReview(tester);
+      await submit(tester);
+
+      expect(
+        find.textContaining('carol already saved a report for match 7'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('fix the numbers'));
+      await tester.pumpAndSettle();
+      expect((await reports()).values.single['scouterName'], 'carol');
+      expect(find.text('setup'), findsOneWidget);
+
+      // Everything the scout recorded is still there for the right numbers.
+      await enterNumbers(tester, match: '7', team: '971');
+      await goToReview(tester);
+      await submit(tester);
+      expect((await reports()).keys, [
+        '${_eventId}_qm7_254',
+        '${_eventId}_qm7_971',
+      ]);
+    });
+
+    testWidgets('asks again when a different report took its place', (
+      tester,
+    ) async {
+      await seedReport();
+      await openForm(tester, match: '7', team: '254');
+      await tester.tap(find.text('replace report'));
+      await tester.pumpAndSettle();
+      await seedReport(scouter: 'carol', createdAt: DateTime(2026, 7, 23));
+      await goToReview(tester);
+      await submit(tester);
+
+      expect(find.textContaining('carol already saved'), findsOneWidget);
+    });
+
+    testWidgets('names nobody when the old report has no name', (tester) async {
+      await seedReport(scouter: ' ');
+      await openForm(tester, match: '7', team: '254');
+
+      expect(
+        find.textContaining('Another scout already saved a report'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('ignores other matches, other teams and the trash', (
+      tester,
+    ) async {
+      await seedReport(match: 8);
+      await seedReport(team: 971);
+      await seedReport(isDeleted: true);
+      await openForm(tester, match: '7', team: '254');
+
+      expect(dialog, findsNothing);
+      expect(find.text('autonomous'), findsOneWidget);
+    });
+
+    testWidgets('never blocks a save while the match list loads', (
+      tester,
+    ) async {
+      await seedReport();
+      await openForm(
+        tester,
+        match: '7',
+        team: '254',
+        matchesView: () => const Stream.empty(),
+      );
+      await goToReview(tester);
+      await tester.tap(find.text('submit'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+
+      expect(dialog, findsNothing);
+      expect((await reports()).values.single['scouterName'], 'bob');
+    });
+
+    testWidgets('never blocks a save when the match list failed', (
+      tester,
+    ) async {
+      await seedReport();
+      await openForm(
+        tester,
+        match: '7',
+        team: '254',
+        matchesView: () => Stream.error(StateError('denied')),
+      );
+      await goToReview(tester);
+      await submit(tester);
+
+      expect(dialog, findsNothing);
+      expect((await reports()).values.single['scouterName'], 'bob');
+    });
+
+    // An older build put the typed text into the id, so the new report does
+    // not overwrite that document by itself.
+    testWidgets('moves a replaced report with an old id to the trash', (
+      tester,
+    ) async {
+      await seedReport(id: '${_eventId}_qm07_0254');
+      await openForm(tester, match: '7', team: '254');
+      await tester.tap(find.text('replace report'));
+      await tester.pumpAndSettle();
+      await goToReview(tester);
+      await submit(tester);
+
+      final saved = await reports();
+      expect(saved['${_eventId}_qm07_0254']!['isDeleted'], isTrue);
+      expect(saved['${_eventId}_qm7_254']!['isDeleted'], isFalse);
+      expect(saved['${_eventId}_qm7_254']!['scouterName'], 'bob');
+    });
+  });
 
   group('document id', () {
     testWidgets('ignores leading zeros', (tester) async {
