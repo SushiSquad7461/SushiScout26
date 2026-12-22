@@ -1,4 +1,4 @@
-# Contributing to SushiScout 26
+# Contributing to SushiScout
 
 ## Getting Started
 

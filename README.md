@@ -1,8 +1,8 @@
-# SushiScout 26
+# SushiScout
 
 [![test](https://github.com/SushiSquad7461/SushiScout26/actions/workflows/test.yml/badge.svg)](https://github.com/SushiSquad7461/SushiScout26/actions/workflows/test.yml)
 
-SushiScout 26 is a scouting app for FRC and FTC robotics competitions. It is built by [SushiSquad 7461](https://github.com/SushiSquad7461). Scouts use the app to record match data on any device, even offline. The app syncs the data to Firestore and to Google Sheets for analysis.
+SushiScout is a scouting app for FRC and FTC robotics competitions. It is built by [SushiSquad 7461](https://github.com/SushiSquad7461). Scouts use the app to record match data on any device, even offline. The app syncs the data to Firestore and to Google Sheets for analysis.
 
 ## Features
 

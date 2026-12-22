@@ -1,6 +1,6 @@
-# SushiScout 26 — Frontend
+# SushiScout — Frontend
 
-This directory holds the Flutter app for SushiScout 26. The app runs on
+This directory holds the Flutter app for SushiScout. The app runs on
 Windows, macOS, Linux, Android, iOS, and the web.
 
 For setup steps, run commands, and the project layout, see the

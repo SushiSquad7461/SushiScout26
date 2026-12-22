@@ -111,7 +111,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                               Align(
                                 alignment: Alignment.centerLeft,
                                 child: Text(
-                                  'sushiscout 26',
+                                  'sushiscout',
                                   style: AppTheme.display(
                                     brand,
                                     size: 46,

@@ -11,7 +11,7 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     
     <application
-        android:label="SushiScout 26"
+        android:label="SushiScout"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"

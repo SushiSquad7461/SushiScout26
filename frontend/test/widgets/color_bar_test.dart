@@ -58,7 +58,7 @@ void main() {
         theme: AppTheme.dark(brand),
         home: Scaffold(
           appBar: AppBar(
-            title: const Text('sushiscout 26'),
+            title: const Text('sushiscout'),
             bottom: const PreferredSize(
               preferredSize: Size.fromHeight(AppTheme.colorBarThickness),
               child: ColorBar(brand: brand),
@@ -84,7 +84,7 @@ void main() {
             slivers: [
               const SliverAppBar(
                 pinned: true,
-                title: Text('sushiscout 26'),
+                title: Text('sushiscout'),
                 bottom: PreferredSize(
                   preferredSize: Size.fromHeight(AppTheme.colorBarThickness),
                   child: ColorBar(brand: brand),

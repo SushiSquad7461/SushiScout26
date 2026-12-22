@@ -234,7 +234,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         color: AppTheme.onChrome(brand),
                       ),
                     ),
-                    title: const Text("sushiscout 26"),
+                    title: const Text("sushiscout"),
                     actions: [
                       // No status chip here: EventSyncRow below the band now
                       // carries the synced/pending count persistently, and the
