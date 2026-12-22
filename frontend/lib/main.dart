@@ -75,6 +75,8 @@ void main() async {
   await SentryFlutter.init(
     (options) {
       options.dsn = _sentryDsn;
+      // Add no IP address or other personal data to a report.
+      options.sendDefaultPii = false;
       options.environment = const String.fromEnvironment(
         'SENTRY_ENVIRONMENT',
         defaultValue: kReleaseMode ? 'production' : 'development',
