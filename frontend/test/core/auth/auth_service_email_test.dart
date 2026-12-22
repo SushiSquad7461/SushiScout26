@@ -29,25 +29,74 @@ void main() {
   });
 
   group('AuthService.signInWithEmailAndPassword', () {
-    test('throws AuthExceptionWeakPassword for invalid password', () async {
-      expect(
-        () => authService.signInWithEmailAndPassword(
+    // Sign-in only checks that a password is there. Firebase decides if it is
+    // right, and its reset page accepts any 6 characters.
+    test('rejects an empty password without calling Firebase', () async {
+      await expectLater(
+        authService.signInWithEmailAndPassword(
           email: 'test@example.com',
-          password: 'weak',
+          password: '',
         ),
-        throwsA(isA<AuthExceptionWeakPassword>()),
+        throwsA(
+          isA<AuthException>().having(
+            (e) => e.message,
+            'message',
+            'Please enter your password',
+          ),
+        ),
       );
+      verifyNever(mockAuth.signInWithEmailAndPassword(
+        email: anyNamed('email'),
+        password: anyNamed('password'),
+      ));
     });
 
-    test('throws AuthExceptionInvalidEmail for invalid email format', () async {
-      expect(
-        () => authService.signInWithEmailAndPassword(
-          email: 'not-an-email',
-          password: 'ValidPass1',
-        ),
-        throwsA(isA<AuthExceptionInvalidEmail>()),
-      );
-    });
+    for (final email in [
+      '',
+      'not-an-email',
+      '@example.com',
+      'scout@',
+      'scout@example',
+      'two words@example.com',
+      'a@b@example.com',
+    ]) {
+      test('throws AuthExceptionInvalidEmail for "$email"', () async {
+        await expectLater(
+          authService.signInWithEmailAndPassword(
+            email: email,
+            password: 'ValidPass1',
+          ),
+          throwsA(isA<AuthExceptionInvalidEmail>()),
+        );
+      });
+    }
+
+    for (final (email, password) in [
+      ('scout+frc@gmail.com', 'ValidPass1'),
+      ("o'brien@team-7461.org", 'ValidPass1'),
+      ('zoë@example.co.uk', 'ValidPass1'),
+      ('test@example.com', 'sushi1'),
+      ('test@example.com', 'alllowercase'),
+    ]) {
+      test('passes $email with password "$password" to Firebase', () async {
+        when(mockAuth.signInWithEmailAndPassword(
+          email: anyNamed('email'),
+          password: anyNamed('password'),
+        )).thenThrow(FirebaseAuthException(code: 'wrong-password'));
+
+        await expectLater(
+          authService.signInWithEmailAndPassword(
+            email: email,
+            password: password,
+          ),
+          throwsA(isA<AuthExceptionWrongPassword>()),
+        );
+        verify(mockAuth.signInWithEmailAndPassword(
+          email: email,
+          password: password,
+        )).called(1);
+      });
+    }
 
     test('calls FirebaseAuth.signInWithEmailAndPassword', () async {
       final mockCredential = MockUserCredential();

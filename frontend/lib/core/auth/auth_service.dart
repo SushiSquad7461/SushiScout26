@@ -121,8 +121,10 @@ class AuthService {
       throw const AuthExceptionInvalidEmail();
     }
 
-    if (!isValidPassword(password)) {
-      throw const AuthExceptionWeakPassword();
+    // No strength rule here: the account exists already, and Firebase's own
+    // reset page accepts simpler passwords than a rule in the app would.
+    if (password.isEmpty) {
+      throw const AuthException('Please enter your password');
     }
 
     try {
@@ -142,8 +144,10 @@ class AuthService {
     }
   }
 
+  /// Catches typing mistakes only. Firebase decides if an address is real, so
+  /// this must not reject a valid one, such as `scout+frc@gmail.com`.
   static bool _isValidEmail(String email) {
-    return RegExp(r'^[\w\.-]+@[\w\.-]+\.\w+$').hasMatch(email);
+    return RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email);
   }
 
   AuthException _mapFirebaseAuthException(FirebaseAuthException e) {
@@ -161,14 +165,8 @@ class AuthService {
     }
   }
 
-  static bool isValidPassword(String password) {
-    if (password.length < 8) return false;
-    if (!password.contains(RegExp(r'[A-Z]'))) return false;
-    if (!password.contains(RegExp(r'[a-z]'))) return false;
-    if (!password.contains(RegExp(r'[0-9]'))) return false;
-    return true;
-  }
-
+  /// Sends a reset link. Returns normally when no account has this email: an
+  /// error would tell a stranger which emails have one.
   Future<void> sendPasswordResetEmail(String email) async {
     if (!_isValidEmail(email)) {
       throw const AuthExceptionInvalidEmail();
@@ -177,9 +175,12 @@ class AuthService {
     try {
       await _auth.sendPasswordResetEmail(email: email);
     } on FirebaseAuthException catch (e) {
-      throw AuthException(_getAuthErrorMessage(e.code), code: e.code);
-    } catch (e) {
-      throw AuthExceptionNetworkError(e.toString());
+      if (e.code == 'user-not-found') return;
+      throw _mapFirebaseAuthException(e);
+    } catch (_) {
+      throw const AuthExceptionNetworkError(
+        'Please check your connection and try again',
+      );
     }
   }
 }
