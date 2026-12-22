@@ -204,8 +204,7 @@ class TestEventTabName(unittest.TestCase):
 
 
 class TestBackfillEventToSheets(unittest.TestCase):
-    """Backfill resolves the same per-team target as the trigger, and is
-    idempotent because sync_report_to_sheets updates rows in place."""
+    """Who may run a backfill. What it writes is in test_sheets_export.py."""
 
     def _req(self):
         req = Mock()
@@ -213,32 +212,6 @@ class TestBackfillEventToSheets(unittest.TestCase):
         req.auth.token = {'teams': {'t1': 'admin'}}
         req.data = {'eventId': 't1_evt'}
         return req
-
-    @patch.object(main, 'sync_report_to_sheets')
-    @patch.object(main, '_get_team_sheet_id', return_value='sheet-abc')
-    @patch.object(main, 'get_db')
-    def test_syncs_each_live_report(self, mock_get_db, _sid, mock_sync):
-        event_doc = Mock()
-        event_doc.exists = True
-        event_doc.to_dict.return_value = {'programType': 'FRC', 'teamId': 't1'}
-
-        live = Mock()
-        live.id = 'rep1'
-        live.to_dict.return_value = {'scouterName': 'sam', 'teamId': 't1'}
-        trashed = Mock()
-        trashed.id = 'rep2'
-        trashed.to_dict.return_value = {'scouterName': 'sam', 'isDeleted': True}
-
-        db = mock_get_db.return_value
-        db.collection.return_value.document.return_value.get.return_value = event_doc
-        query = db.collection.return_value.where.return_value
-        query.where.return_value.stream.return_value = [live, trashed]
-        query.stream.return_value = [live, trashed]
-
-        result = main.backfill_event_to_sheets.__wrapped__.__wrapped__(self._req())
-
-        self.assertEqual(result['syncedCount'], 1)
-        mock_sync.assert_called_once_with('t1_evt', 'rep1', live.to_dict.return_value)
 
     @patch.object(main, '_get_team_sheet_id', return_value='')
     @patch.object(main, 'get_db')
@@ -272,29 +245,6 @@ class TestBackfillEventToSheets(unittest.TestCase):
             ctx.exception.code, main.https_fn.FunctionsErrorCode.PERMISSION_DENIED
         )
 
-    @patch.object(main, 'sync_report_to_sheets')
-    @patch.object(main, '_get_team_sheet_id', return_value='sheet-abc')
-    @patch.object(main, 'get_db')
-    def test_missing_event_doc_resolves_team_from_claim(self, mock_get_db, _sid, mock_sync):
-        """First-run path: the events/ doc doesn't exist yet (it's created
-        lazily on first match write), but the caller's own claim names the
-        team the composite eventId belongs to, and that team has a sheet
-        configured. This must succeed, not report a false
-        "no sheet configured"."""
-        event_doc = Mock()
-        event_doc.exists = False
-        db = mock_get_db.return_value
-        db.collection.return_value.document.return_value.get.return_value = event_doc
-        query = db.collection.return_value.where.return_value
-        query.where.return_value.stream.return_value = []
-        query.stream.return_value = []
-
-        result = main.backfill_event_to_sheets.__wrapped__.__wrapped__(self._req())
-
-        self.assertTrue(result['success'])
-        self.assertEqual(result['syncedCount'], 0)
-        mock_sync.assert_not_called()
-
     @patch.object(main, '_get_team_sheet_id', return_value='')
     @patch.object(main, 'get_db')
     def test_missing_event_doc_and_no_sheet_raises_failed_precondition(self, mock_get_db, _sid):
@@ -311,34 +261,6 @@ class TestBackfillEventToSheets(unittest.TestCase):
         self.assertEqual(
             ctx.exception.code, main.https_fn.FunctionsErrorCode.FAILED_PRECONDITION
         )
-
-    @patch.object(main, 'sync_report_to_sheets')
-    @patch.object(main, '_get_team_sheet_id', return_value='sheet-abc')
-    @patch.object(main, 'get_db')
-    def test_event_doc_without_team_id_resolves_team_from_claim(self, mock_get_db, _sid, mock_sync):
-        """Event doc exists but carries no teamId (e.g. legacy/partial
-        write). Must still resolve the team from the caller's claim and
-        proceed, not skip the membership check and report a false
-        "no sheet configured"."""
-        event_doc = Mock()
-        event_doc.exists = True
-        event_doc.to_dict.return_value = {'programType': 'FRC'}
-
-        live = Mock()
-        live.id = 'rep1'
-        live.to_dict.return_value = {'scouterName': 'sam', 'teamId': 't1'}
-
-        db = mock_get_db.return_value
-        db.collection.return_value.document.return_value.get.return_value = event_doc
-        query = db.collection.return_value.where.return_value
-        query.where.return_value.stream.return_value = [live]
-        query.stream.return_value = [live]
-
-        result = main.backfill_event_to_sheets.__wrapped__.__wrapped__(self._req())
-
-        self.assertTrue(result['success'])
-        self.assertEqual(result['syncedCount'], 1)
-        mock_sync.assert_called_once_with('t1_evt', 'rep1', live.to_dict.return_value)
 
     @patch.object(main, 'get_db')
     def test_event_doc_without_team_id_and_non_member_is_denied(self, mock_get_db):
@@ -591,6 +513,31 @@ class TestSetTeamSheet(unittest.TestCase):
         probe.side_effect = [http_error(429), True]
 
         self.assertTrue(self._call(self._req())['success'])
+
+
+class TestSheetsFunctionLimits(unittest.TestCase):
+
+    def test_every_function_with_the_sheets_client_has_its_limits(self):
+        """The client needs more than 256 MiB, and its one connection is not
+        thread-safe. A new function that binds the secret must set both."""
+        endpoints = [f.__firebase_endpoint__ for f in vars(main).values()
+                     if hasattr(f, '__firebase_endpoint__')]
+        with_client = [e for e in endpoints if any(
+            secret['key'] == 'GOOGLE_SHEETS_CREDENTIALS'
+            for secret in e.secretEnvironmentVariables or [])]
+
+        self.assertEqual(
+            sorted(e.entryPoint for e in with_client),
+            ['backfill_event_to_sheets', 'on_match_written', 'set_team_sheet'])
+        for endpoint in with_client:
+            with self.subTest(function=endpoint.entryPoint):
+                self.assertEqual(endpoint.concurrency, 1)
+                self.assertEqual(endpoint.availableMemoryMb, 512)
+
+    def test_functions_outlast_their_own_budget(self):
+        for fn, budget in ((main.on_match_written, main._TRIGGER_BUDGET_SECONDS),
+                           (main.backfill_event_to_sheets, main._BACKFILL_BUDGET_SECONDS)):
+            self.assertGreaterEqual(fn.__firebase_endpoint__.timeoutSeconds, budget + 60)
 
 
 class TestTransientRetry(unittest.TestCase):

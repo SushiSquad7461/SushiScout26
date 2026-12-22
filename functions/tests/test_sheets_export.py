@@ -115,6 +115,11 @@ class ExportTestCase(unittest.TestCase):
     def export(self, event):
         main.on_match_written.__wrapped__(event)
 
+    def backfill(self):
+        req = Mock(data={'eventId': EVENT})
+        req.auth.token = {'teams': {TEAM: 'admin'}}
+        return main.backfill_event_to_sheets.__wrapped__.__wrapped__(req)
+
     # --- Interleaving ---
 
     def start(self, *events):
@@ -412,6 +417,15 @@ class TestRaces(ExportTestCase):
 
         self.assertEqual(self.summary(), [(2, 254, 'y2'), (3, 254, 'z')])
 
+    def test_backfill_and_trigger_do_not_duplicate(self):
+        self.seed()
+        self.save(1, 254)
+        self.once(self.book.after, 'values.get',
+                  lambda: self.start(self.save(2, 254), self.save(1, 254, comments='edited')))
+        self.backfill()
+        self.finish()
+
+        self.assertEqual(sorted(self.summary()), [(1, 254, 'edited'), (2, 254, '')])
 
 
 class TestLease(ExportTestCase):
@@ -616,6 +630,126 @@ class TestLease(ExportTestCase):
         self.export(self.save(2, 118))
 
         self.assertEqual(self.summary(), [(2, 118, '')])
+
+
+class TestBackfill(ExportTestCase):
+
+    def _save_event(self, matches=60):
+        for match in range(1, matches + 1):
+            for team in (254, 118, 1678, 7461, 4198, 1323):
+                self.save(match, team)
+
+    def test_a_whole_event_costs_a_constant_number_of_calls(self):
+        self._save_event()
+        result = self.backfill()
+
+        self.assertEqual((result['syncedCount'], result['failedCount']), (360, 0))
+        self.assertEqual(len(set(self.summary())), 360)
+        self.assertLessEqual(self.book.count(reads=True), 2)
+        self.assertLessEqual(self.book.count(reads=False), 3)
+
+        self.book.calls.clear()
+        self.assertEqual(self.backfill()['syncedCount'], 360)
+        self.assertEqual(len(self.summary()), 360)
+        self.assertLessEqual(len(self.book.calls), 3)
+
+    def test_repairs_the_tab(self):
+        self.seed((1, 254, 'stale'), (2, 118, 'trashed'), (1, 254, 'duplicate'), (3, 33, 'keep'))
+        self.book.rows(TAB)[3:3] = [['our notes'], ['', '', '', 254, 'Red'], ['x', 'my own', 9, 9]]
+        self.save(1, 254, comments='live')
+        self.save(2, 118)
+        self.trash(f'{EVENT}_qm2_118')
+        self.save(4, 971, comments='missing')
+        result = self.backfill()
+
+        header, *rows = self.book.rows(TAB)
+        self.assertEqual(header, FRC_HEADERS)
+        self.assertEqual([r[:5] for r in rows if len(r) < 25],
+                         [['our notes'], ['', '', '', 254, 'Red'], ['x', 'my own', 9, 9]])
+        self.assertEqual([(r[2], r[3], r[24]) for r in rows if len(r) == 25],
+                         [(1, 254, 'live'), (3, 33, 'keep'), (4, 971, 'missing')])
+        self.assertEqual((result['syncedCount'], result['failedCount']), (2, 0))
+
+    def test_one_bad_report_does_not_block_the_others(self):
+        self.seed((1, 254, 'old'))
+        self.save(1, 254, gameData={'died_at_seconds': 'not a number'})
+        self.save(2, 118, gameData={'auto_fuel': float('nan')}, comments='x' * 60_000)
+        self.save(3, 33, scouterName=None, comments=['a', 'list'])
+        result = self.backfill()
+
+        self.assertEqual((result['syncedCount'], result['failedCount']), (2, 1))
+        rows = self.book.rows(TAB)[1:]
+        self.assertEqual(rows[0][24], 'old')  # kept, not deleted
+        self.assertEqual((rows[1][6], len(rows[1][24])), ('', 50_000))
+        self.assertEqual(len(rows), 3)
+
+    def test_legacy_schedule_documents_are_ignored(self):
+        """Their id equals the Match ID of real rows."""
+        self.seed((1, 254, 'real'))
+        self.save(1, 254, comments='real')
+        self.write(f'{EVENT}_qm1', {'eventId': EVENT, 'teamId': TEAM, 'compLevel': 'qm'})
+        self.assertEqual(self.backfill()['syncedCount'], 1)
+
+        self.assertEqual(self.summary(), [(1, 254, 'real')])
+
+    def test_rows_of_documents_with_another_id_format_stay_unique(self):
+        self.save(report_id='abc123')
+        self.backfill()
+        self.backfill()
+
+        self.assertEqual(self.summary(), [(1, 254, '')])
+
+    def test_removes_the_row_of_a_deleted_report_that_still_waits(self):
+        self.seed((1, 254, ''), (2, 118, ''))
+        self.save(2, 118)
+        self.db.collection('sheet_leases').document(f'{BOOK}_{TAB}').set(
+            {'pending': {f'{EVENT}_qm1_254': 'waiting'}})
+        self.assertEqual(self.backfill()['removedCount'], 1)
+
+        self.assertEqual(self.summary(), [(2, 118, '')])
+        self.finish()
+
+    def test_works_before_the_event_document_names_a_team(self):
+        """Event docs are created lazily, so the first backfill can come
+        earlier. The team then comes from the caller's claim."""
+        self.save()
+        event = self.db.collection('events').document(EVENT)
+        for change in (lambda: event.set({'programType': 'FRC'}), event.delete):
+            change()
+            self.assertEqual(self.backfill()['syncedCount'], 1)
+            self.assertEqual(self.summary(), [(1, 254, '')])
+
+    def test_a_busy_tab_tells_the_admin_to_try_again(self):
+        self.use_fake_clock()
+        self.db.collection('sheet_leases').document(f'{BOOK}_{TAB}').set(
+            {'holder': 'other', 'expiresAt': time.time() + 10_000})
+        with self.assertRaises(main.https_fn.HttpsError) as ctx:
+            self.backfill()
+
+        self.assertEqual(ctx.exception.code, main.https_fn.FunctionsErrorCode.UNAVAILABLE)
+
+    def test_empty_event_does_not_create_a_tab(self):
+        self.assertEqual(self.backfill()['syncedCount'], 0)
+        self.assertEqual(self.book.tabs, {})
+
+    def test_quota_failure_tells_the_admin_to_try_again(self):
+        self.use_fake_clock()
+        self.save()
+        self.book.before['get'] = Mock(side_effect=http_error(429))
+        with self.assertRaises(main.https_fn.HttpsError) as ctx:
+            self.backfill()
+
+        self.assertEqual(ctx.exception.code, main.https_fn.FunctionsErrorCode.UNAVAILABLE)
+
+    def test_unshared_sheet_names_the_service_account(self):
+        self.save()
+        self.book.before['get'] = Mock(side_effect=http_error(403))
+        with self.assertRaises(main.https_fn.HttpsError) as ctx:
+            self.backfill()
+
+        self.assertEqual(
+            ctx.exception.code, main.https_fn.FunctionsErrorCode.FAILED_PRECONDITION)
+        self.assertIn('bot@x.iam', ctx.exception.message)
 
 
 if __name__ == '__main__':

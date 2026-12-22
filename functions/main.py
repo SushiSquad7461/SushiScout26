@@ -41,6 +41,7 @@ _RETRYABLE_HTTP_STATUS = {429, 500, 502, 503, 504}
 # A Firestore trigger can run for 540 s at most. Stop earlier, so that the
 # failure is logged and the lease is released.
 _TRIGGER_BUDGET_SECONDS = 450
+_BACKFILL_BUDGET_SECONDS = 240
 
 
 def _is_transient(exc: Exception) -> bool:
@@ -765,14 +766,22 @@ def set_team_sheet(req: https_fn.CallableRequest) -> dict:
     # Bulk-exports every match for an event through the same heavy
     # google-api-python-client Sheets stack that OOMs on_match_written at the
     # 256 MiB gen2 default — and this one processes many rows at once, so it is
-    # more exposed. Match the 512 MiB bump.
+    # more exposed. Match the 512 MiB bump, and the concurrency for the reason
+    # given there.
     memory=options.MemoryOption.MB_512,
+    concurrency=1,
+    # Normally a few seconds. The rest is for the lease and the Sheets quota.
+    timeout_sec=300,
 )
 def backfill_event_to_sheets(req: https_fn.CallableRequest) -> dict:
-    """Backfill all live match reports for an event into the team's sheet.
+    """Make the event's tab agree with Firestore, in one batch.
 
-    Idempotent: sync_report_to_sheets updates a row in place when the report
-    is already present, so re-running never duplicates rows."""
+    This is the admin's repair tool. It updates or adds the row of each live
+    report, removes the rows of trashed reports, and collapses duplicates. It
+    leaves every row alone that it cannot tie to a report of this event.
+    Idempotent: a second run changes nothing."""
+    from services.sheet_lease import TabBusyError
+
     try:
         if not req.auth:
             raise https_fn.HttpsError(
@@ -815,7 +824,8 @@ def backfill_event_to_sheets(req: https_fn.CallableRequest) -> dict:
                 message="Caller is not a member of the team that owns this event"
             )
 
-        if not _get_team_sheet_id(event_team_id):
+        spreadsheet_id = _get_team_sheet_id(event_team_id)
+        if not spreadsheet_id:
             raise https_fn.HttpsError(
                 code=https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
                 message="This team has no Google Sheet configured"
@@ -825,43 +835,46 @@ def backfill_event_to_sheets(req: https_fn.CallableRequest) -> dict:
         if event_team_id:
             reports_ref = reports_ref.where('teamId', '==', event_team_id)
 
-        synced_count = 0
-        failed_count = 0
+        tab = _event_tab_name(event_id, event_team_id)
 
-        for report_doc in reports_ref.stream():
-            report_id = report_doc.id
-            report_data = report_doc.to_dict()
+        def export(waiting, check):
+            docs = {doc.id: doc.to_dict() for doc in reports_ref.stream()}
+            # A waiting report can be deleted already, so the query misses it.
+            # Its row must still go, because this export clears its mark.
+            docs = {**_load_reports([i for i in waiting if i not in docs]), **docs}
+            return _export_documents(
+                spreadsheet_id, tab, event_id, event_team_id, docs, check)
 
-            if report_data.get('isDeleted'):
-                continue
-
-            # Skip legacy schedule-shaped docs the same way on_match_written
-            # does. TBA/FTC sync used to write schedule entries into /matches
-            # (now /schedules); old data would otherwise appear as garbage rows.
-            if report_data.get('compLevel') and not report_data.get('scouterName'):
-                logger.info(f"Skipping schedule-shaped doc {report_id} during backfill")
-                continue
-
-            try:
-                sync_report_to_sheets(event_id, report_id, report_data)
-                synced_count += 1
-            except Exception as e:
-                failed_count += 1
-                logger.error(f"Failed to sync report {report_id}: {str(e)}")
-
-        logger.info(f"Backfill complete. Synced: {synced_count}, Failed: {failed_count}")
+        result = _export_in_lease(
+            spreadsheet_id, tab, export, budget=_BACKFILL_BUDGET_SECONDS)
+        logger.info(f"Backfill complete for {event_id}: {result}")
 
         return {
             'success': True,
             'eventId': event_id,
-            'syncedCount': synced_count,
-            'failedCount': failed_count
+            'syncedCount': result['synced'],
+            'failedCount': result['failed'],
+            'removedCount': result['removed'],
         }
 
     except https_fn.HttpsError:
         raise
     except Exception as e:
         logger.error(f"Backfill failed: {str(e)}")
+        if isinstance(e, TabBusyError) or _is_transient(e):
+            raise https_fn.HttpsError(
+                code=https_fn.FunctionsErrorCode.UNAVAILABLE,
+                message="Google Sheets is busy. Wait a minute, then try again."
+            ) from e
+        if isinstance(e, HttpError) and e.resp.status in (403, 404):
+            from services.sheets_service import get_sheets_service
+            raise https_fn.HttpsError(
+                code=https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+                message=(
+                    "Can't open the team's sheet. Share it as Editor with "
+                    f"{get_sheets_service().service_account_email}, then try again."
+                )
+            ) from e
         raise https_fn.HttpsError(
             code=https_fn.FunctionsErrorCode.INTERNAL,
             message=f"Backfill failed: {str(e)}"
