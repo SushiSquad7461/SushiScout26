@@ -25,12 +25,15 @@ class FirestoreRepository implements ScoutingRepository {
   final Logger _logger = const Logger('FIRESTORE');
 
   final void Function(RejectedWrite write)? _onWriteRejected;
+  final void Function(String matchId, MatchWriteKind kind)? _onMatchWrite;
 
   FirestoreRepository(
     this._firestore, {
     this.teamId,
     void Function(RejectedWrite write)? onWriteRejected,
-  }) : _onWriteRejected = onWriteRejected;
+    void Function(String matchId, MatchWriteKind kind)? onMatchWrite,
+  }) : _onWriteRejected = onWriteRejected,
+       _onMatchWrite = onMatchWrite;
 
   /// Issues a Firestore write WITHOUT blocking on the server acknowledgement.
   ///
@@ -48,32 +51,46 @@ class FirestoreRepository implements ScoutingRepository {
   ///
   /// Firestore retries connection problems by itself, so an error here means
   /// the server refused the write and the local copy is already rolled back.
-  /// [failure] is what to tell the scout about it. Omit it only for writes the
-  /// scout did not ask for.
-  void _fireWrite(Future<void> Function() write, {String? failure}) {
+  /// [onRejected] runs then. Omit it for writes that lose no scouting data.
+  void _fireWrite(
+    Future<void> Function() write, {
+    void Function()? onRejected,
+  }) {
     unawaited(
       write().catchError((Object e) {
         _logger.e('Firestore rejected a write', error: e);
-        if (failure == null) return;
-        _onWriteRejected?.call(
-          RejectedWrite(
-            message: failure,
-            retry: () => _fireWrite(write, failure: failure),
-          ),
-        );
+        onRejected?.call();
       }),
     );
   }
 
-  static String _reportLabel(int matchNumber, int teamNumber) =>
-      'Match $matchNumber · Team $teamNumber';
-
-  /// Report ids end in `_qm{match}_{robot}` (see the scouting forms).
-  static String _reportLabelFromId(String reportId) {
-    final parts = RegExp(r'_qm(\d+)_(\d+)$').firstMatch(reportId);
-    if (parts == null) return 'A report';
-    return _reportLabel(int.parse(parts[1]!), int.parse(parts[2]!));
+  /// Fires a save or an edit of a match report. [failure] is what to tell the
+  /// scout if the server refuses it.
+  void _fireReportWrite(
+    String matchId,
+    MatchWriteKind kind,
+    Future<void> Function() write, {
+    required String failure,
+  }) {
+    // A retry calls only `send`: it repeats an old write, so it must not
+    // replace other rejected writes.
+    void send() => _fireWrite(
+      write,
+      onRejected: () => _onWriteRejected?.call(
+        RejectedWrite(
+          matchId: matchId,
+          kind: kind,
+          message: failure,
+          retry: send,
+        ),
+      ),
+    );
+    send();
+    _onMatchWrite?.call(matchId, kind);
   }
+
+  static String _reportLabel(MatchReport match) =>
+      'Match ${match.matchNumber} · Team ${match.teamNumber}';
 
   /// Builds a base query on the matches collection, filtered by eventId and
   /// optionally by teamId if one was provided at construction time.
@@ -148,13 +165,14 @@ class FirestoreRepository implements ScoutingRepository {
       teamId: teamId,
     );
     final payload = _withTeamId(prepared.toFirestore());
-    _fireWrite(
+    _fireReportWrite(
+      match.id,
+      MatchWriteKind.create,
       () => _firestore
           .collection('matches')
           .doc(match.id)
           .set(payload, SetOptions(merge: true)),
-      failure:
-          '${_reportLabel(match.matchNumber, match.teamNumber)} was not saved',
+      failure: '${_reportLabel(match)} was not saved',
     );
   }
 
@@ -279,14 +297,14 @@ class FirestoreRepository implements ScoutingRepository {
     // edit from silently resurrecting a match another scout trashed in the
     // meantime; trashMatch/restoreMatch remain the only writers of isDeleted.
     final payload = _withTeamId(prepared.toFirestore()..remove('isDeleted'));
-    _fireWrite(
+    _fireReportWrite(
+      match.id,
+      MatchWriteKind.update,
       () => _firestore
           .collection('matches')
           .doc(match.id)
           .set(payload, SetOptions(merge: true)),
-      failure:
-          'Changes to ${_reportLabel(match.matchNumber, match.teamNumber)} '
-          'were not saved',
+      failure: 'Changes to ${_reportLabel(match)} were not saved',
     );
   }
 
@@ -302,7 +320,6 @@ class FirestoreRepository implements ScoutingRepository {
           .collection('matches')
           .doc(matchId)
           .set(_withTeamId({'isDeleted': true}), SetOptions(merge: true)),
-      failure: '${_reportLabelFromId(matchId)} was not moved to trash',
     );
   }
 
@@ -313,16 +330,13 @@ class FirestoreRepository implements ScoutingRepository {
           .collection('matches')
           .doc(matchId)
           .set(_withTeamId({'isDeleted': false}), SetOptions(merge: true)),
-      failure: '${_reportLabelFromId(matchId)} was not restored',
     );
   }
 
   @override
   Future<void> deleteMatch(String eventId, String matchId) async {
-    _fireWrite(
-      () => _firestore.collection('matches').doc(matchId).delete(),
-      failure: '${_reportLabelFromId(matchId)} was not deleted',
-    );
+    _fireWrite(() => _firestore.collection('matches').doc(matchId).delete());
+    _onMatchWrite?.call(matchId, MatchWriteKind.delete);
   }
 
   @override

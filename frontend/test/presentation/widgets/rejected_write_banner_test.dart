@@ -2,20 +2,36 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/data/repositories/rejected_writes.dart';
+import 'package:frontend/presentation/providers/auth_provider.dart';
 import 'package:frontend/presentation/widgets/rejected_write_banner.dart';
+import 'package:mockito/mockito.dart';
+
+import '../providers/auth_provider_email_test.mocks.dart';
 
 void main() {
   late ProviderContainer container;
+  late MockAuthService authService;
 
   setUp(() {
-    container = ProviderContainer();
+    authService = MockAuthService();
+    when(authService.forceRefreshClaims()).thenAnswer((_) async => {});
+    container = ProviderContainer(
+      overrides: [authServiceProvider.overrideWithValue(authService)],
+    );
     addTearDown(container.dispose);
   });
 
   void reject(String message, {void Function()? retry}) {
     container
         .read(rejectedWritesProvider.notifier)
-        .add(RejectedWrite(message: message, retry: retry ?? () {}));
+        .add(
+          RejectedWrite(
+            matchId: message,
+            kind: MatchWriteKind.create,
+            message: message,
+            retry: retry ?? () {},
+          ),
+        );
   }
 
   // Mirrors main.dart: the banner host sits in MaterialApp.builder.
@@ -86,6 +102,23 @@ void main() {
     expect(find.textContaining('and 2 more'), findsOneWidget);
   });
 
+  testWidgets('the buttons stay above the keyboard on a small phone', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(412, 640);
+    tester.view.devicePixelRatio = 1;
+    tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+    addTearDown(tester.view.reset);
+    await pumpApp(tester);
+    for (var i = 1; i <= 5; i++) {
+      reject('Changes to Match $i · Team 7461 were not saved');
+    }
+    await tester.pumpAndSettle();
+
+    expect(tester.getRect(find.byType(MaterialBanner)).height, lessThan(180));
+    expect(find.text('Try again').hitTestable(), findsOneWidget);
+  });
+
   testWidgets('try again retries every write and hides the banner', (
     tester,
   ) async {
@@ -100,6 +133,41 @@ void main() {
 
     expect(retried, [1, 2]);
     expect(find.byType(MaterialBanner), findsNothing);
+  });
+
+  testWidgets('try again refreshes the team claims before it retries', (
+    tester,
+  ) async {
+    final calls = <String>[];
+    when(authService.forceRefreshClaims()).thenAnswer((_) async {
+      calls.add('refresh');
+      return {};
+    });
+    await pumpApp(tester);
+    reject('one', retry: () => calls.add('retry'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Try again'));
+    await tester.pumpAndSettle();
+
+    expect(calls, ['refresh', 'retry']);
+  });
+
+  testWidgets('try again still retries if the claims refresh fails', (
+    tester,
+  ) async {
+    when(
+      authService.forceRefreshClaims(),
+    ).thenAnswer((_) async => throw Exception('offline'));
+    var retried = false;
+    await pumpApp(tester);
+    reject('one', retry: () => retried = true);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Try again'));
+    await tester.pumpAndSettle();
+
+    expect(retried, isTrue);
   });
 
   testWidgets('a retry that fails at once shows the banner again', (

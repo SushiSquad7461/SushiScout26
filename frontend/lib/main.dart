@@ -47,10 +47,12 @@ Future<void> _startApp() async {
       ),
       firestoreRepositoryProvider.overrideWith((ref) {
         final teamId = ref.watch(activeTeamIdProvider);
+        final rejectedWrites = ref.read(rejectedWritesProvider.notifier);
         return FirestoreRepository(
           FirebaseFirestore.instance,
           teamId: teamId,
-          onWriteRejected: ref.read(rejectedWritesProvider.notifier).add,
+          onWriteRejected: rejectedWrites.add,
+          onMatchWrite: rejectedWrites.removeSuperseded,
         );
       }),
     ],

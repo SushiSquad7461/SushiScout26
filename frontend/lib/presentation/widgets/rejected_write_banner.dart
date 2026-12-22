@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/repositories/rejected_writes.dart';
+import '../providers/auth_provider.dart';
 
-/// Tells the scout when the server refuses a write.
+/// Tells the scout when the server refuses a save or an edit.
 ///
 /// Goes in `MaterialApp.builder`, so one banner covers every screen. The form
 /// has usually closed by the time the server answers. A banner is used rather
@@ -33,9 +34,23 @@ class RejectedWriteBanner extends ConsumerWidget {
             Icons.error_outline,
             color: colorScheme.onErrorContainer,
           ),
-          content: Text(
-            _describe(writes),
-            style: TextStyle(color: colorScheme.onErrorContainer),
+          // Scroll a long message, so the buttons stay on the screen and the
+          // form keeps some room while the keyboard is open.
+          content: Builder(
+            builder: (context) {
+              final visibleHeight =
+                  MediaQuery.sizeOf(context).height -
+                  MediaQuery.viewInsetsOf(context).bottom;
+              return ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: visibleHeight / 4),
+                child: SingleChildScrollView(
+                  child: Text(
+                    _describe(writes),
+                    style: TextStyle(color: colorScheme.onErrorContainer),
+                  ),
+                ),
+              );
+            },
           ),
           actions: [
             TextButton(
@@ -45,7 +60,7 @@ class RejectedWriteBanner extends ConsumerWidget {
             ),
             TextButton(
               style: buttonStyle,
-              onPressed: notifier.retryAll,
+              onPressed: () => _retry(ref),
               child: const Text('Try again'),
             ),
           ],
@@ -53,6 +68,22 @@ class RejectedWriteBanner extends ConsumerWidget {
       );
     });
     return child;
+  }
+
+  /// Refreshes the team claims, then sends the rejected writes again. The rules
+  /// read the claims from the ID token, which can be an hour out of date, so
+  /// without this a retry can fail after the membership is already fixed.
+  static Future<void> _retry(WidgetRef ref) async {
+    final notifier = ref.read(rejectedWritesProvider.notifier);
+    try {
+      await ref
+          .read(authServiceProvider)
+          .forceRefreshClaims()
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {
+      // Offline: Firestore queues the retry and sends it after it reconnects.
+    }
+    notifier.retryAll();
   }
 
   static String _describe(List<RejectedWrite> writes) {

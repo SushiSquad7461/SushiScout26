@@ -83,6 +83,8 @@ void main() {
         .read(rejectedWritesProvider.notifier)
         .add(
           RejectedWrite(
+            matchId: 'teamA_2026test_qm1_7461',
+            kind: MatchWriteKind.create,
             message: 'Match 1 · Team 7461 was not saved',
             retry: () {},
           ),
@@ -92,5 +94,82 @@ void main() {
 
     expect(find.text('Try again'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  group('sign out', () {
+    Future<ProviderContainer> openSignOutDialog(
+      WidgetTester tester, {
+      required int rejectedCount,
+    }) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final container = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          firestoreRepositoryProvider.overrideWithValue(
+            FirestoreRepository(FakeFirebaseFirestore(), teamId: 'teamA'),
+          ),
+          currentTeamIdProvider.overrideWithValue('teamA'),
+          currentEventIdProvider.overrideWithValue('teamA_2026test'),
+          matchesViewProvider.overrideWith(
+            (ref) => Stream.value(
+              const MatchesView(matches: [], isFromCache: false),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      for (var i = 1; i <= rejectedCount; i++) {
+        container
+            .read(rejectedWritesProvider.notifier)
+            .add(
+              RejectedWrite(
+                matchId: 'teamA_2026test_qm${i}_7461',
+                kind: MatchWriteKind.create,
+                message: 'Match $i · Team 7461 was not saved',
+                retry: () {},
+              ),
+            );
+      }
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: DashboardScreen()),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.menu));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('sign out'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      return container;
+    }
+
+    // On a shared tablet the next scout sees the banner and can discard the
+    // only copy of these reports.
+    testWidgets('warns while rejected saves are waiting', (tester) async {
+      await openSignOutDialog(tester, rejectedCount: 2);
+
+      expect(find.textContaining('2 changes were not saved'), findsOneWidget);
+    });
+
+    testWidgets('does not warn when nothing was rejected', (tester) async {
+      await openSignOutDialog(tester, rejectedCount: 0);
+
+      expect(find.textContaining('not saved'), findsNothing);
+    });
+
+    testWidgets('cancel keeps the rejected saves', (tester) async {
+      final container = await openSignOutDialog(tester, rejectedCount: 1);
+
+      expect(find.textContaining('1 change was not saved'), findsOneWidget);
+      await tester.tap(find.text('cancel'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(container.read(rejectedWritesProvider), hasLength(1));
+    });
   });
 }
