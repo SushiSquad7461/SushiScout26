@@ -1,56 +1,76 @@
 """Main entry point for Firebase Cloud Functions."""
 
 import http.client as _http_client
+import random
 import re
 import secrets
 import ssl
 import time
 from firebase_functions import https_fn, firestore_fn, logger, options
 from firebase_admin import initialize_app, firestore, auth as fb_auth
-from google.api_core.exceptions import GoogleAPIError
+from google.api_core.exceptions import (
+    Aborted, GoogleAPIError, RetryError, ServerError, TooManyRequests)
+from google.auth.exceptions import GoogleAuthError, TransportError
 from googleapiclient.errors import HttpError
+from httplib2 import ServerNotFoundError
 
 # Initialize Firebase Admin
 initialize_app()
 
-# Lower-level network failures that a retry usually clears. `retry=True` on the
-# Firestore trigger would be the natural home for this, but firebase-functions
-# 0.6.0 doesn't expose it for firestore_fn, so we self-heal in-code instead.
-# Safe because every sheet operation is idempotent: row identity is resolved by
-# looking the report id up in the sheet on each attempt, so a retry updates the
-# existing row rather than appending a duplicate.
+# Failures that a retry usually clears. `retry=True` on the Firestore trigger
+# would be the natural home for this, but firebase-functions 0.7.0 does not
+# expose it for firestore_fn, so we self-heal in-code instead. Safe because
+# every attempt reads the sheet again: it updates a row that an earlier attempt
+# already wrote, and does not append a duplicate.
 _TRANSIENT_EXCEPTIONS = (
     ssl.SSLError,
     ConnectionError,
     TimeoutError,
     _http_client.RemoteDisconnected,
     _http_client.IncompleteRead,
+    ServerNotFoundError,  # DNS
+    TransportError,       # the network, during a token refresh
+    # Firestore, which the export reads between Sheets calls.
+    Aborted,
+    RetryError,
+    ServerError,
+    TooManyRequests,
 )
 _RETRYABLE_HTTP_STATUS = {429, 500, 502, 503, 504}
 
 
 def _is_transient(exc: Exception) -> bool:
-    """True for network/SSL/5xx errors worth retrying (vs. a permanent failure
-    like bad credentials or an unshared sheet, which a retry can't fix)."""
+    """True for network/SSL/quota/5xx errors worth retrying (vs. a permanent
+    failure like bad credentials or an unshared sheet, which a retry can't fix)."""
     if isinstance(exc, _TRANSIENT_EXCEPTIONS):
         return True
+    if isinstance(exc, GoogleAuthError):
+        return exc.retryable
     if isinstance(exc, HttpError):
-        return getattr(exc.resp, "status", None) in _RETRYABLE_HTTP_STATUS
+        from services.sheets_service import is_rate_limit
+        return exc.resp.status in _RETRYABLE_HTTP_STATUS or is_rate_limit(exc)
     return False
 
 
-def _retry_transient(fn, *, attempts: int = 3, base_delay: float = 0.5):
-    """Run fn(), retrying on transient errors with exponential backoff.
+def _retry_transient(fn, *, attempts: int = 8, base_delay: float = 1.0,
+                     max_delay: float = 32.0, deadline: float | None = None):
+    """Run fn(), retrying on transient errors.
 
-    Re-raises immediately for non-transient errors and after the final attempt.
+    Uses the truncated exponential backoff with jitter that Google documents
+    for the Sheets quota. That quota refills once per minute, and the default
+    attempts wait for about 95 seconds in total, so they outlast an empty one.
+
+    Re-raises immediately for non-transient errors, after the final attempt,
+    and when the next attempt would start after `deadline`.
     """
     for attempt in range(1, attempts + 1):
         try:
             return fn()
         except Exception as e:  # noqa: BLE001 — classified by _is_transient
-            if attempt >= attempts or not _is_transient(e):
+            delay = min(base_delay * 2 ** (attempt - 1), max_delay) + random.random()
+            too_late = deadline is not None and time.time() + delay > deadline
+            if attempt >= attempts or too_late or not _is_transient(e):
                 raise
-            delay = base_delay * (2 ** (attempt - 1))
             logger.warn(
                 f"Transient Sheets API error (attempt {attempt}/{attempts}), "
                 f"retrying in {delay:.1f}s: {e}"
@@ -594,7 +614,13 @@ def _claim_sheet_for_team(db, team_id: str, sheet_id: str) -> bool:
     return claim(db.transaction())
 
 
-@https_fn.on_call(secrets=["GOOGLE_SHEETS_CREDENTIALS"])
+@https_fn.on_call(
+    secrets=["GOOGLE_SHEETS_CREDENTIALS"],
+    # The same Sheets client as on_match_written, with the same two limits: it
+    # needs more than 256 MiB, and its connection is not thread-safe.
+    memory=options.MemoryOption.MB_512,
+    concurrency=1,
+)
 def set_team_sheet(req: https_fn.CallableRequest) -> dict:
     """Point a team's Sheets export at a spreadsheet the team owns.
 
@@ -630,7 +656,9 @@ def set_team_sheet(req: https_fn.CallableRequest) -> dict:
     sheets_service = get_sheets_service()
 
     try:
-        has_write_access = sheets_service.verify_write_access(sheet_id)
+        # Few attempts, because an admin waits for the answer.
+        has_write_access = _retry_transient(
+            lambda: sheets_service.verify_write_access(sheet_id), attempts=4)
     except SheetsCredentialsError:
         # Our credentials, not their sheet. Saying "share it as Editor"
         # here would send the admin to re-check a setting that is fine.
@@ -642,6 +670,21 @@ def set_team_sheet(req: https_fn.CallableRequest) -> dict:
                 "— contact whoever maintains this app."
             )
         )
+    except Exception as e:
+        # Not a sharing problem, so do not say "share it as Editor".
+        logger.error(f"Could not check sheet {sheet_id} for team {team_id}: {e}")
+        if _is_transient(e):
+            raise https_fn.HttpsError(
+                code=https_fn.FunctionsErrorCode.UNAVAILABLE,
+                message="Google Sheets is busy. Wait a minute, then try again."
+            ) from e
+        raise https_fn.HttpsError(
+            code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+            message=(
+                "Google Sheets can't use that file. If it is an Excel file, save "
+                "it as a Google Sheet first, then connect the new link."
+            )
+        ) from e
 
     if not has_write_access:
         raise https_fn.HttpsError(

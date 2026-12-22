@@ -5,7 +5,7 @@ import math
 import os
 from datetime import datetime
 from typing import List, Optional, Dict, Any
-from google.auth.exceptions import GoogleAuthError
+from google.auth.exceptions import GoogleAuthError, TransportError
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
@@ -112,6 +112,12 @@ def _col_letter(n: int) -> str:
     return result
 
 
+def is_rate_limit(error: HttpError) -> bool:
+    """True for a quota error. Some Google APIs send it as 403, not 429."""
+    return error.resp.status == 429 or (
+        error.resp.status == 403 and b'ateLimitExceeded' in error.content)
+
+
 def _rating(value: Any) -> Any:
     """A 0-5 rating as a plain number, so the sheet can sort and average it.
     The "/5" scale lives in the column header. A missing rating is a blank
@@ -166,7 +172,11 @@ class SheetsService:
 
         Raises SheetsCredentialsError if OUR OWN credentials are the
         problem — that is an operator fault the team cannot fix by
-        sharing the sheet, so it must not be reported as one."""
+        sharing the sheet, so it must not be reported as one.
+
+        Returns False only for "no access" and "not found". Any other error
+        (quota, an outage, a file that is not a Google Sheet) is raised,
+        because sharing the sheet again does not fix it."""
         try:
             meta = self.service.spreadsheets().get(
                 spreadsheetId=spreadsheet_id, fields='properties.title'
@@ -184,6 +194,8 @@ class SheetsService:
             ).execute()
             return True
         except GoogleAuthError as e:
+            if isinstance(e, TransportError) or e.retryable:
+                raise  # the network, not the key
             import logging
             logging.error(
                 f"Sheets service-account credentials failed while probing "
@@ -191,6 +203,8 @@ class SheetsService:
             )
             raise SheetsCredentialsError(str(e)) from e
         except HttpError as e:
+            if e.resp.status not in (403, 404) or is_rate_limit(e):
+                raise
             import logging
             logging.warning(f"No write access to spreadsheet {spreadsheet_id}: {e}")
             return False
@@ -203,61 +217,57 @@ class SheetsService:
         """Get sheet ID by name, create if doesn't exist. Returns sheet ID."""
         headers = self.get_headers(program_type)
         
-        try:
-            spreadsheet = self.service.spreadsheets().get(
-                spreadsheetId=spreadsheet_id
-            ).execute()
-            
-            # Check if sheet exists
-            for sheet in spreadsheet.get('sheets', []):
-                if sheet['properties']['title'] == sheet_name:
-                    # Sheet exists, ensure it has enough columns
-                    existing_id = sheet['properties']['sheetId']
-                    self._ensure_column_count(spreadsheet_id, existing_id, len(headers))
-                    # A tab we have styled carries a frozen header row and our
-                    # tab color. Either one counts as the marker, so a user
-                    # who unfreezes the header does not make every later
-                    # write restyle the tab (and stack up duplicate
-                    # highlight rules). The cost after the first write is
-                    # one dict lookup.
-                    if not self._is_styled(sheet['properties']):
-                        banding = [b['bandedRangeId'] for b in sheet.get('bandedRanges', [])]
-                        self._style_existing_sheet(
-                            spreadsheet_id, sheet_name, existing_id, program_type, banding
-                        )
-                    return existing_id
-            
-            # Create new sheet
-            body = {
-                'requests': [{
-                    'addSheet': {
-                        'properties': {
-                            'title': sheet_name,
-                            'gridProperties': {
-                                'rowCount': 1000,
-                                'columnCount': len(headers)
-                            }
+        spreadsheet = self.service.spreadsheets().get(
+            spreadsheetId=spreadsheet_id
+        ).execute()
+        
+        # Check if sheet exists
+        for sheet in spreadsheet.get('sheets', []):
+            if sheet['properties']['title'] == sheet_name:
+                # Sheet exists, ensure it has enough columns
+                existing_id = sheet['properties']['sheetId']
+                self._ensure_column_count(spreadsheet_id, existing_id, len(headers))
+                # A tab we have styled carries a frozen header row and our
+                # tab color. Either one counts as the marker, so a user
+                # who unfreezes the header does not make every later
+                # write restyle the tab (and stack up duplicate
+                # highlight rules). The cost after the first write is
+                # one dict lookup.
+                if not self._is_styled(sheet['properties']):
+                    banding = [b['bandedRangeId'] for b in sheet.get('bandedRanges', [])]
+                    self._style_existing_sheet(
+                        spreadsheet_id, sheet_name, existing_id, program_type, banding
+                    )
+                return existing_id
+        
+        # Create new sheet
+        body = {
+            'requests': [{
+                'addSheet': {
+                    'properties': {
+                        'title': sheet_name,
+                        'gridProperties': {
+                            'rowCount': 1000,
+                            'columnCount': len(headers)
                         }
                     }
-                }]
-            }
-            
-            result = self.service.spreadsheets().batchUpdate(
-                spreadsheetId=spreadsheet_id,
-                body=body
-            ).execute()
-            
-            sheet_id = result['replies'][0]['addSheet']['properties']['sheetId']
-            
-            # Add headers to new sheet
-            self._write_headers(spreadsheet_id, sheet_name, program_type)
-            self._style_sheet(spreadsheet_id, sheet_id, program_type)
-            
-            return sheet_id
-            
-        except HttpError as e:
-            raise Exception(f"Failed to get or create sheet: {e}")
-    
+                }
+            }]
+        }
+        
+        result = self.service.spreadsheets().batchUpdate(
+            spreadsheetId=spreadsheet_id,
+            body=body
+        ).execute()
+        
+        sheet_id = result['replies'][0]['addSheet']['properties']['sheetId']
+        
+        # Add headers to new sheet
+        self._write_headers(spreadsheet_id, sheet_name, program_type)
+        self._style_sheet(spreadsheet_id, sheet_id, program_type)
+        
+        return sheet_id
+
     def _ensure_column_count(self, spreadsheet_id: str, sheet_id: int, required_columns: int):
         """Ensure sheet has enough columns."""
         spreadsheet = self.service.spreadsheets().get(

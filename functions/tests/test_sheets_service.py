@@ -5,7 +5,11 @@ from unittest.mock import Mock, patch, MagicMock
 import json
 from datetime import datetime
 
+from google.auth.exceptions import TransportError
+from googleapiclient.errors import HttpError
+
 from services.sheets_service import SheetsService, get_sheets_service, FRC_HEADERS, FTC_HEADERS, _col_letter, _rating
+from tests.fakes import http_error
 
 
 class TestColLetter(unittest.TestCase):
@@ -466,6 +470,25 @@ class TestVerifyWriteAccess(unittest.TestCase):
         )
 
         self.assertFalse(svc.verify_write_access('sheet-abc'))
+
+    def test_false_only_for_no_access_and_not_found(self):
+        svc = self._service()
+        execute = svc.service.spreadsheets.return_value.get.return_value.execute
+        for status in (403, 404):
+            execute.side_effect = http_error(status)
+            self.assertFalse(svc.verify_write_access('sheet-abc'))
+        for error in (http_error(429), http_error(500), http_error(503), http_error(400),
+                      http_error(403, reason='rateLimitExceeded')):
+            execute.side_effect = error
+            with self.assertRaises(HttpError):
+                svc.verify_write_access('sheet-abc')
+
+    def test_a_network_error_is_not_a_credentials_error(self):
+        svc = self._service()
+        svc.service.spreadsheets.return_value.get.return_value.execute.side_effect = (
+            TransportError('connection reset'))
+        with self.assertRaises(TransportError):
+            svc.verify_write_access('sheet-abc')
 
 
 if __name__ == '__main__':

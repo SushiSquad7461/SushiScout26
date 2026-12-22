@@ -4,6 +4,9 @@ import unittest
 from unittest.mock import Mock, patch, MagicMock
 
 from google.api_core.exceptions import Aborted
+from google.auth.exceptions import TransportError
+
+from tests.fakes import http_error
 
 # Patch initialize_app before importing main, since it runs at import time
 # and would otherwise try to contact real Firebase services.
@@ -770,11 +773,40 @@ class TestSetTeamSheet(unittest.TestCase):
             )
             self.assertIn('try again', ctx.exception.message)
 
+    @patch('main.time.sleep', return_value=None)
+    @patch('services.sheets_service.get_sheets_service')
+    def test_an_error_that_is_not_about_sharing_says_so(self, mock_get_svc, _sleep):
+        """A quota error used to tell the admin to share the sheet again."""
+        code = main.https_fn.FunctionsErrorCode
+        probe = mock_get_svc.return_value.verify_write_access
+        for error, expected in (
+            (http_error(429), code.UNAVAILABLE),
+            (http_error(503), code.UNAVAILABLE),
+            (TransportError('connection reset'), code.UNAVAILABLE),
+            (http_error(400, 'not supported for this document'), code.INVALID_ARGUMENT),
+        ):
+            with self.subTest(error=error):
+                probe.side_effect = error
+                with self.assertRaises(main.https_fn.HttpsError) as ctx:
+                    self._call(self._req())
+                self.assertEqual(ctx.exception.code, expected)
+                self.assertNotIn('Share it as Editor', ctx.exception.message)
+
+    @patch('main.time.sleep', return_value=None)
+    @patch.object(main, '_claim_sheet_for_team', return_value=True)
+    @patch.object(main, 'get_db')
+    @patch('services.sheets_service.get_sheets_service')
+    def test_a_short_quota_error_is_retried(self, mock_get_svc, _db, _claim, _sleep):
+        probe = mock_get_svc.return_value.verify_write_access
+        probe.side_effect = [http_error(429), True]
+
+        self.assertTrue(self._call(self._req())['success'])
+
 
 class TestTransientRetry(unittest.TestCase):
-    """The Sheets export self-heals transient network/SSL errors in-code
+    """The Sheets export self-heals transient network/SSL/quota errors in-code
     (retry=True isn't available on Firestore triggers in firebase-functions
-    0.6.0). Idempotency makes retrying safe."""
+    0.7.0). Idempotency makes retrying safe."""
 
     def test_ssl_error_is_transient(self):
         import ssl
@@ -794,6 +826,12 @@ class TestTransientRetry(unittest.TestCase):
         from googleapiclient.errors import HttpError
         # 403 (sheet not shared) can't be fixed by retrying — fail fast.
         self.assertFalse(main._is_transient(HttpError(Mock(status=403), b'denied')))
+
+    def test_rate_limit_as_403_and_network_auth_errors_are_transient(self):
+        from google.auth.exceptions import RefreshError
+        self.assertTrue(main._is_transient(http_error(403, reason='rateLimitExceeded')))
+        self.assertTrue(main._is_transient(TransportError('reset')))
+        self.assertFalse(main._is_transient(RefreshError('invalid_grant')))
 
     def test_value_error_is_not_transient(self):
         self.assertFalse(main._is_transient(ValueError('nope')))
@@ -828,6 +866,22 @@ class TestTransientRetry(unittest.TestCase):
         with self.assertRaises(ssl.SSLError):
             main._retry_transient(fn, attempts=3)
         self.assertEqual(fn.call_count, 3)
+
+    @patch('main.time.sleep', return_value=None)
+    def test_default_waits_outlast_the_per_minute_quota(self, sleep):
+        with self.assertRaises(TimeoutError):
+            main._retry_transient(Mock(side_effect=TimeoutError))
+        waits = [call.args[0] for call in sleep.call_args_list]
+        self.assertGreater(sum(waits), 60)
+        self.assertLessEqual(max(waits), 33)
+
+    @patch('main.time.sleep', return_value=None)
+    def test_no_attempt_starts_after_the_deadline(self, sleep):
+        fn = Mock(side_effect=TimeoutError)
+        with self.assertRaises(TimeoutError):
+            main._retry_transient(fn, deadline=main.time.time())
+        fn.assert_called_once()
+        sleep.assert_not_called()
 
     @patch('main.time.sleep', return_value=None)
     @patch('services.sheets_service.get_sheets_service')
