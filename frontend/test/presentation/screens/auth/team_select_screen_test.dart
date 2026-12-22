@@ -8,6 +8,8 @@ import 'package:frontend/data/repositories/auth_repository.dart';
 import 'package:frontend/data/repositories/team_repository.dart';
 import 'package:frontend/presentation/providers/auth_provider.dart';
 import 'package:frontend/presentation/screens/auth/team_select_screen.dart';
+import 'package:frontend/presentation/theme/app_theme.dart';
+import 'package:frontend/presentation/theme/team_brand.dart';
 import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
 
@@ -164,6 +166,31 @@ void main() {
     verify(mockAuthRepository.signOut()).called(1);
     expect(c.read(authProvider).status, AuthStatus.unauthenticated);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('both tab labels are readable on the ink app bar', (
+    tester,
+  ) async {
+    const brand = TeamBrands.fallback;
+    for (final theme in [AppTheme.light(brand), AppTheme.dark(brand)]) {
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container(),
+          child: MaterialApp(theme: theme, home: const TeamSelectScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (final label in ['Join Team', 'Create Team']) {
+        final text = find.descendant(
+          of: find.byType(TabBar),
+          matching: find.text(label),
+        );
+        final color = DefaultTextStyle.of(tester.element(text)).style.color!;
+        final ink = AppTheme.chrome(brand).computeLuminance();
+        final contrast = (color.computeLuminance() + 0.05) / (ink + 0.05);
+        expect(contrast, greaterThan(4.5), reason: label);
+      }
+    }
   });
 
   group('invite code', () {

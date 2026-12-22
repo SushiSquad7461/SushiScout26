@@ -41,6 +41,7 @@ class _TeamSelectScreenState extends ConsumerState<TeamSelectScreen>
     final authState = ref.watch(authProvider);
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final brand = BrandScope.of(context);
 
     return Scaffold(
       appBar: AppBar(
@@ -50,13 +51,18 @@ class _TeamSelectScreenState extends ConsumerState<TeamSelectScreen>
           TextButton(
             onPressed: () => ref.read(authProvider.notifier).signOut(),
             style: TextButton.styleFrom(
-              foregroundColor: AppTheme.onChrome(BrandScope.of(context)),
+              foregroundColor: AppTheme.onChrome(brand),
             ),
             child: const Text('Sign Out'),
           ),
         ],
         bottom: TabBar(
           controller: _tabController,
+          // The default colors are made for a light surface. On this ink bar
+          // the selected label was black on black.
+          labelColor: AppTheme.onChrome(brand),
+          unselectedLabelColor: brand.neutralOnInk,
+          indicatorColor: AppTheme.onChrome(brand),
           tabs: const [
             Tab(text: 'Join Team'),
             Tab(text: 'Create Team'),
