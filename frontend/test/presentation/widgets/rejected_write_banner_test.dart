@@ -1,0 +1,131 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:frontend/data/repositories/rejected_writes.dart';
+import 'package:frontend/presentation/widgets/rejected_write_banner.dart';
+
+void main() {
+  late ProviderContainer container;
+
+  setUp(() {
+    container = ProviderContainer();
+    addTearDown(container.dispose);
+  });
+
+  void reject(String message, {void Function()? retry}) {
+    container
+        .read(rejectedWritesProvider.notifier)
+        .add(RejectedWrite(message: message, retry: retry ?? () {}));
+  }
+
+  // Mirrors main.dart: the banner host sits in MaterialApp.builder.
+  Future<void> pumpApp(WidgetTester tester) => tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(
+        builder: (context, child) => RejectedWriteBanner(child: child!),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const Scaffold(body: Text('second screen')),
+                ),
+              ),
+              child: const Text('go'),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  testWidgets('shows nothing until a write is rejected', (tester) async {
+    await pumpApp(tester);
+    expect(find.byType(MaterialBanner), findsNothing);
+  });
+
+  testWidgets('names the report that was rejected', (tester) async {
+    await pumpApp(tester);
+    reject('Match 12 · Team 7461 was not saved');
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('Match 12 · Team 7461 was not saved'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('stays until the scout acts, across screens', (tester) async {
+    await pumpApp(tester);
+    reject('Match 12 · Team 7461 was not saved');
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(minutes: 5));
+
+    await tester.tap(find.text('go'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('second screen'), findsOneWidget);
+    expect(
+      find.textContaining('Match 12 · Team 7461 was not saved'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('lists several rejections in one banner', (tester) async {
+    await pumpApp(tester);
+    for (var i = 1; i <= 5; i++) {
+      reject('Match $i · Team 7461 was not saved');
+    }
+    await tester.pumpAndSettle();
+
+    expect(find.byType(MaterialBanner), findsOneWidget);
+    expect(find.textContaining('rejected 5 changes'), findsOneWidget);
+    expect(find.textContaining('Match 3 · Team 7461'), findsOneWidget);
+    expect(find.textContaining('Match 4 · Team 7461'), findsNothing);
+    expect(find.textContaining('and 2 more'), findsOneWidget);
+  });
+
+  testWidgets('try again retries every write and hides the banner', (
+    tester,
+  ) async {
+    final retried = <int>[];
+    await pumpApp(tester);
+    reject('one', retry: () => retried.add(1));
+    reject('two', retry: () => retried.add(2));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Try again'));
+    await tester.pumpAndSettle();
+
+    expect(retried, [1, 2]);
+    expect(find.byType(MaterialBanner), findsNothing);
+  });
+
+  testWidgets('a retry that fails at once shows the banner again', (
+    tester,
+  ) async {
+    await pumpApp(tester);
+    reject('one', retry: () => reject('one'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Try again'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(MaterialBanner), findsOneWidget);
+  });
+
+  testWidgets('discard hides the banner without a retry', (tester) async {
+    var retried = false;
+    await pumpApp(tester);
+    reject('one', retry: () => retried = true);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Discard'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(MaterialBanner), findsNothing);
+    expect(retried, isFalse);
+    expect(container.read(rejectedWritesProvider), isEmpty);
+  });
+}

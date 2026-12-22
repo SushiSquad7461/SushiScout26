@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../core/logger.dart';
 import '../models/event.dart';
 import '../models/match_report.dart';
+import 'rejected_writes.dart';
 import 'scouting_repository.dart';
 
 /// A snapshot of an event's matches plus whether it came from the local cache.
@@ -23,7 +24,13 @@ class FirestoreRepository implements ScoutingRepository {
   final String? teamId;
   final Logger _logger = const Logger('FIRESTORE');
 
-  FirestoreRepository(this._firestore, {this.teamId});
+  final void Function(RejectedWrite write)? _onWriteRejected;
+
+  FirestoreRepository(
+    this._firestore, {
+    this.teamId,
+    void Function(RejectedWrite write)? onWriteRejected,
+  }) : _onWriteRejected = onWriteRejected;
 
   /// Issues a Firestore write WITHOUT blocking on the server acknowledgement.
   ///
@@ -32,18 +39,40 @@ class FirestoreRepository implements ScoutingRepository {
   /// fire right away. The returned Future only completes when the SERVER acks
   /// the write — which never happens while offline — so `await`-ing it hangs
   /// the UI forever (the scouting form's "Saving…" spinner never stops at a
-  /// venue with no connectivity). We fire the write and log any eventual
-  /// failure instead. This is the offline-first contract the deleted
+  /// venue with no connectivity). We fire the write and report any eventual
+  /// failure later instead. This is the offline-first contract the deleted
   /// SyncManager used to provide with its local queue; without it, collapsing
   /// to Firestore-only would regress offline saves. Verified on-device
   /// (airplane mode) because no mock can reproduce the offline-never-resolves
   /// behaviour — fake_cloud_firestore always resolves writes immediately.
-  void _fireWrite(Future<void> write) {
+  ///
+  /// Firestore retries connection problems by itself, so an error here means
+  /// the server refused the write and the local copy is already rolled back.
+  /// [failure] is what to tell the scout about it. Omit it only for writes the
+  /// scout did not ask for.
+  void _fireWrite(Future<void> Function() write, {String? failure}) {
     unawaited(
-      write.catchError((Object e) {
-        _logger.w('Deferred Firestore write failed', error: e);
+      write().catchError((Object e) {
+        _logger.e('Firestore rejected a write', error: e);
+        if (failure == null) return;
+        _onWriteRejected?.call(
+          RejectedWrite(
+            message: failure,
+            retry: () => _fireWrite(write, failure: failure),
+          ),
+        );
       }),
     );
+  }
+
+  static String _reportLabel(int matchNumber, int teamNumber) =>
+      'Match $matchNumber · Team $teamNumber';
+
+  /// Report ids end in `_qm{match}_{robot}` (see the scouting forms).
+  static String _reportLabelFromId(String reportId) {
+    final parts = RegExp(r'_qm(\d+)_(\d+)$').firstMatch(reportId);
+    if (parts == null) return 'A report';
+    return _reportLabel(int.parse(parts[1]!), int.parse(parts[2]!));
   }
 
   /// Builds a base query on the matches collection, filtered by eventId and
@@ -118,11 +147,14 @@ class FirestoreRepository implements ScoutingRepository {
       programType,
       teamId: teamId,
     );
+    final payload = _withTeamId(prepared.toFirestore());
     _fireWrite(
-      _firestore
+      () => _firestore
           .collection('matches')
           .doc(match.id)
-          .set(_withTeamId(prepared.toFirestore()), SetOptions(merge: true)),
+          .set(payload, SetOptions(merge: true)),
+      failure:
+          '${_reportLabel(match.matchNumber, match.teamNumber)} was not saved',
     );
   }
 
@@ -211,7 +243,7 @@ class FirestoreRepository implements ScoutingRepository {
     _logger.i('Auto-creating event $eventId in Firestore');
     final rawCode = Event.rawCodeFromComposite(eventId, teamId);
     _fireWrite(
-      eventDoc.set({
+      () => eventDoc.set({
         'name': rawCode,
         'programType': fallbackProgramType,
         'tbaKey': rawCode,
@@ -246,12 +278,15 @@ class FirestoreRepository implements ScoutingRepository {
     // merge:true leaving the field untouched server-side — stops a slow
     // edit from silently resurrecting a match another scout trashed in the
     // meantime; trashMatch/restoreMatch remain the only writers of isDeleted.
-    final payload = prepared.toFirestore()..remove('isDeleted');
+    final payload = _withTeamId(prepared.toFirestore()..remove('isDeleted'));
     _fireWrite(
-      _firestore
+      () => _firestore
           .collection('matches')
           .doc(match.id)
-          .set(_withTeamId(payload), SetOptions(merge: true)),
+          .set(payload, SetOptions(merge: true)),
+      failure:
+          'Changes to ${_reportLabel(match.matchNumber, match.teamNumber)} '
+          'were not saved',
     );
   }
 
@@ -263,26 +298,31 @@ class FirestoreRepository implements ScoutingRepository {
     // hard-deleted the doc. The on_match_written trigger keys off
     // isDeleted, so a self-healing re-creation here is acceptable.
     _fireWrite(
-      _firestore
+      () => _firestore
           .collection('matches')
           .doc(matchId)
           .set(_withTeamId({'isDeleted': true}), SetOptions(merge: true)),
+      failure: '${_reportLabelFromId(matchId)} was not moved to trash',
     );
   }
 
   @override
   Future<void> restoreMatch(String eventId, String matchId) async {
     _fireWrite(
-      _firestore
+      () => _firestore
           .collection('matches')
           .doc(matchId)
           .set(_withTeamId({'isDeleted': false}), SetOptions(merge: true)),
+      failure: '${_reportLabelFromId(matchId)} was not restored',
     );
   }
 
   @override
   Future<void> deleteMatch(String eventId, String matchId) async {
-    _fireWrite(_firestore.collection('matches').doc(matchId).delete());
+    _fireWrite(
+      () => _firestore.collection('matches').doc(matchId).delete(),
+      failure: '${_reportLabelFromId(matchId)} was not deleted',
+    );
   }
 
   @override

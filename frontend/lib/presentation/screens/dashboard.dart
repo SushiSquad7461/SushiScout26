@@ -441,6 +441,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
     if (matches.isEmpty) {
       return SliverFillRemaining(
+        // Scroll instead of overflow when a banner takes part of the screen.
+        hasScrollBody: false,
         child: Center(
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
