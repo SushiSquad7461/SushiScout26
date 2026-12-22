@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/data/local/preferences.dart';
 import 'package:frontend/data/models/event.dart';
+import 'package:frontend/data/models/match_report.dart';
 import 'package:frontend/data/repositories/firestore_repository.dart';
 import 'package:frontend/data/repositories/providers.dart';
 import 'package:frontend/data/repositories/rejected_writes.dart';
@@ -216,6 +217,7 @@ void main() {
     Future<ProviderContainer> openSignOutDialog(
       WidgetTester tester, {
       required int rejectedCount,
+      int pendingCount = 0,
     }) async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
@@ -229,7 +231,22 @@ void main() {
           currentEventIdProvider.overrideWithValue('teamA_2026test'),
           matchesViewProvider.overrideWith(
             (ref) => Stream.value(
-              const MatchesView(matches: [], isFromCache: false),
+              MatchesView(
+                matches: [
+                  for (var i = 1; i <= pendingCount; i++)
+                    MatchReport(
+                      id: 'teamA_2026test_qm${i}_4198',
+                      matchId: 'teamA_2026test_qm$i',
+                      matchNumber: i,
+                      teamNumber: 4198,
+                      alliance: 'Red',
+                      scouterName: 'alice',
+                      gameData: const {},
+                      createdAt: DateTime(2026, 7, 22),
+                    ),
+                ],
+                isFromCache: pendingCount > 0,
+              ),
             ),
           ),
         ],
@@ -275,6 +292,52 @@ void main() {
       await openSignOutDialog(tester, rejectedCount: 0);
 
       expect(find.textContaining('not saved'), findsNothing);
+    });
+
+    // Firestore keeps its offline write queue per user, so these reports do
+    // not upload while somebody else is signed in.
+    testWidgets('warns while reports wait to upload', (tester) async {
+      await openSignOutDialog(tester, rejectedCount: 0, pendingCount: 2);
+
+      expect(
+        find.textContaining(
+          '2 reports are still waiting to upload. If you sign out now, they '
+          'stay on this device until you sign in here again. Wait for the '
+          'upload first, or sign back in on this device later.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('not saved'), findsNothing);
+    });
+
+    testWidgets('uses the singular for one waiting report', (tester) async {
+      await openSignOutDialog(tester, rejectedCount: 0, pendingCount: 1);
+
+      expect(
+        find.textContaining(
+          '1 report is still waiting to upload. If you sign out now, it '
+          'stays on this device',
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('shows both warnings when both apply', (tester) async {
+      await openSignOutDialog(tester, rejectedCount: 1, pendingCount: 3);
+
+      expect(find.textContaining('1 change was not saved'), findsOneWidget);
+      expect(
+        find.textContaining('3 reports are still waiting to upload'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('does not mention uploads when all is uploaded', (
+      tester,
+    ) async {
+      await openSignOutDialog(tester, rejectedCount: 0);
+
+      expect(find.textContaining('waiting to upload'), findsNothing);
     });
 
     testWidgets('cancel keeps the rejected saves', (tester) async {
