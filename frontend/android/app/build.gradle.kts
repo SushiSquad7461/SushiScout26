@@ -12,7 +12,7 @@ plugins {
 }
 
 // Load release signing config from key.properties (gitignored). Absent on a fresh
-// checkout / CI without secrets, in which case release falls back to debug signing.
+// checkout / CI without secrets, in which case only debug and profile can be built.
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
 val hasReleaseKeystore = keystorePropertiesFile.exists()
@@ -58,13 +58,11 @@ android {
 
     buildTypes {
         release {
-            // Use the release upload key when key.properties is present; otherwise fall
-            // back to debug signing so a keyless checkout can still produce a build.
-            signingConfig = if (hasReleaseKeystore) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            // Never fall back to the debug key. It differs on every machine and has a
+            // well-known password, and Android refuses to update an app signed with it
+            // to a real release. With no key.properties this is null, and the check at
+            // the end of this file stops the build.
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -91,4 +89,22 @@ android {
 
 flutter {
     source = "../.."
+}
+
+// Without a signing config, Gradle reports success and leaves an unsigned release.
+// Fail before anything compiles instead. Only packaging is blocked, so debug builds,
+// profile builds, and release lint still work without the key.
+if (!hasReleaseKeystore) {
+    gradle.taskGraph.whenReady {
+        val packagesRelease = allTasks.any {
+            it.project == project && it.name in setOf("packageRelease", "packageReleaseBundle")
+        }
+        if (packagesRelease) {
+            throw GradleException(
+                "Cannot build a release: ${keystorePropertiesFile.path} is missing. " +
+                    "Create it with storeFile, storePassword, keyAlias, and keyPassword " +
+                    "for the release key, or use a debug or profile build."
+            )
+        }
+    }
 }
