@@ -1,4 +1,4 @@
-# ProGuard rules for SushiScout 26
+# ProGuard rules for SushiScout
 # These rules prevent code obfuscation from breaking Firebase, Drift, and other dependencies
 
 # Flutter

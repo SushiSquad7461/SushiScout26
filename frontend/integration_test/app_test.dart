@@ -13,7 +13,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Verify dashboard loads with correct title
-      expect(find.text('SushiScout 26'), findsOneWidget);
+      expect(find.text('SushiScout'), findsOneWidget);
 
       // Verify the Scout Match FAB is present
       expect(find.text('Scout Match'), findsOneWidget);
@@ -73,7 +73,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Should be back on dashboard
-      expect(find.text('SushiScout 26'), findsOneWidget);
+      expect(find.text('SushiScout'), findsOneWidget);
     });
 
     testWidgets('overflow menu opens and shows Settings, Trash, Clear options',

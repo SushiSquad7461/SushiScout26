@@ -1,6 +1,6 @@
 @echo off
 cd /d "%~dp0..\..\frontend"
-echo Building SushiScout 26 for Windows (release)...
+echo Building SushiScout for Windows (release)...
 echo.
 flutter build windows --release
 echo.

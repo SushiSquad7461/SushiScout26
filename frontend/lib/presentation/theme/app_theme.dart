@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'team_brand.dart';
 
-/// Theme configuration for SushiScout 26.
+/// Theme configuration for SushiScout.
 ///
 /// Material 3 bones, Sushi Squad skin. Three things changed from the previous
 /// seed-based theme and they are the whole rebrand:

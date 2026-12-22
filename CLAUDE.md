@@ -5,7 +5,7 @@ repository.
 
 ## Project Overview
 
-SushiScout 26 is an FRC/FTC robotics scouting app. Scouts use the Flutter
+SushiScout is an FRC/FTC robotics scouting app. Scouts use the Flutter
 app to record match data at competitions. The app syncs this data to
 Firestore and to Google Sheets for analysis.
 

@@ -102,7 +102,7 @@ class SushiScoutApp extends ConsumerWidget {
     final brand = AppTheme.brandFor(colorSeedStr);
 
     return MaterialApp(
-      title: 'SushiScout 26',
+      title: 'SushiScout',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light(brand),
       darkTheme: AppTheme.dark(brand),

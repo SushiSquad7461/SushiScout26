@@ -3,7 +3,7 @@ name: repo-ai-setup
 description: Use when a collaborator asks how to set up Claude Code for this repo, or wants the recommended plugins installed. Not needed for day-to-day work.
 ---
 
-# Setting up Claude Code for SushiScout 26
+# Setting up Claude Code for SushiScout
 
 This repo ships shared Claude Code config in `.claude/` (hooks, agents, skills)
 so collaborators get a consistent AI setup on clone. Plugins live in

@@ -1,6 +1,6 @@
 @echo off
 cd /d "%~dp0..\..\frontend"
-echo Building SushiScout 26 for Android (release)...
+echo Building SushiScout for Android (release)...
 echo.
 flutter build apk --release
 echo.
