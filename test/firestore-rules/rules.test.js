@@ -67,7 +67,7 @@ test('member can create a match for own team', async () => {
 
 test('member cannot create a match stamped for another team', async () => {
   await assertFails(
-    setDoc(doc(alice(), 'matches/teamA_2026casf_m3'), {
+    setDoc(doc(alice(), 'matches/teamB_2026casf_m3'), {
       eventId: 'teamB_2026casf',
       teamId: 'teamB',
       isDeleted: false,
