@@ -412,6 +412,8 @@ class FakeSpreadsheet:
                 'sheetId': self.tabs[props['title']]['id'], 'title': props['title']}}}
         if kind == 'updateCells':
             tab, left = self._by_id(request['start']['sheetId']), request['start'].get('columnIndex', 0)
+            if tab.get('header_is_protected') and not request['start'].get('rowIndex', 0):
+                raise http_error(400, 'You are trying to edit a protected cell or object.')
             for i, row in enumerate(request['rows'], start=request['start'].get('rowIndex', 0)):
                 self._write(tab, i, [None] * left + [
                     v['userEnteredValue']['stringValue'] for v in row['values']])
@@ -472,7 +474,12 @@ class _Values:
                 # As if somebody gave the numbers a format with separators.
                 rows = [[f'{c:,}' if isinstance(c, int) else str(c) for c in r] for r in rows]
             rows = copy.deepcopy(rows)
-            while rows and not any(c != '' for c in rows[-1]):
+            # The API leaves out the empty cells at the end of a row, and the
+            # empty rows at the end.
+            for row in rows:
+                while row and row[-1] == '':
+                    row.pop()
+            while rows and not rows[-1]:
                 rows.pop()
             return {'values': rows} if rows else {}
         return _Request(self.book, 'values.get', fn)

@@ -23,6 +23,10 @@ class SheetsCredentialsError(Exception):
     a credentials failure is the operator's. Conflating them tells the
     admin to re-share a sheet they already shared correctly."""
 
+# Put a new column in front of "Comments", in both lists. After it, a column that
+# a team added on the right looks the same as a renamed one (_missing_columns),
+# and our values would replace theirs.
+
 # Column headers for FRC match reports
 FRC_HEADERS = [
     "Timestamp",
@@ -171,8 +175,10 @@ def _cell(value: Any) -> Any:
 
 
 def _missing_columns(current: List[Any], headers: List[str]) -> List[tuple]:
-    """The (index, header) of each column that a tab from before a new release
-    does not have. Empty if the tab is up to date.
+    """The (index, header, move) of each column that a tab from before a new
+    release does not have. Empty if the tab is up to date. `move` is False at the
+    end of the header row: nothing stands to the right of it, and if a person only
+    cleared the header cell, the data below it is ours.
 
     Also empty if a person renamed or moved our columns. Such a column still
     holds our data, so a new one beside it would move the data away from it."""
@@ -185,7 +191,7 @@ def _missing_columns(current: List[Any], headers: List[str]) -> List[tuple]:
         if at < len(plain) and plain[at] == name:
             at += 1
         elif name not in plain[at:] and (at == len(plain) or plain[at] in wanted):
-            missing.append((index, headers[index]))
+            missing.append((index, headers[index], at < len(plain)))
         else:
             return []
     return missing
@@ -379,22 +385,21 @@ class SheetsService:
         ).execute()
 
     def _insert_columns(self, spreadsheet_id: str, sheet_id: int, columns: List[tuple]):
-        """Insert each (index, header), from left to right. The API moves the data
-        to the right of it, so every value stays under its own header."""
+        """Insert the _missing_columns, from left to right. The API moves the data
+        to the right of each one, so every value stays under its own header."""
         requests = []
-        for index, header in columns:
-            requests += [
-                {'insertDimension': {
+        for index, header, move in columns:
+            if move:
+                requests.append({'insertDimension': {
                     'range': {'sheetId': sheet_id, 'dimension': 'COLUMNS',
                               'startIndex': index, 'endIndex': index + 1},
                     'inheritFromBefore': True,
-                }},
-                {'updateCells': {
-                    'start': {'sheetId': sheet_id, 'rowIndex': 0, 'columnIndex': index},
-                    'rows': [{'values': [{'userEnteredValue': {'stringValue': header}}]}],
-                    'fields': 'userEnteredValue',
-                }},
-            ]
+                }})
+            requests.append({'updateCells': {
+                'start': {'sheetId': sheet_id, 'rowIndex': 0, 'columnIndex': index},
+                'rows': [{'values': [{'userEnteredValue': {'stringValue': header}}]}],
+                'fields': 'userEnteredValue',
+            }})
         self.service.spreadsheets().batchUpdate(
             spreadsheetId=spreadsheet_id, body={'requests': requests}).execute()
 
@@ -586,9 +591,10 @@ class SheetsService:
             # The tab is not what we thought: someone deleted it since we last
             # looked, or created it just before we did. Look again, once.
             self._known_tabs.pop((spreadsheet_id, sheet_name), None)
-            return self._sync_rows(*args)
+            return self._sync_rows(*args, last_try=True)
 
-    def _sync_rows(self, spreadsheet_id, sheet_name, program_type, rows_by_key, before_write) -> int:
+    def _sync_rows(self, spreadsheet_id, sheet_name, program_type, rows_by_key, before_write,
+                   last_try=False) -> int:
         tab = (spreadsheet_id, sheet_name)
         sheet_id = self._known_tabs.get(tab)
         if sheet_id is None and any(rows_by_key.values()):
@@ -627,7 +633,15 @@ class SheetsService:
         missing = _missing_columns(header[0] if header else [], self.get_headers(program_type))
         if missing and (updates or appends):
             before_write()
-            self._insert_columns(spreadsheet_id, sheet_id, missing)
+            try:
+                self._insert_columns(spreadsheet_id, sheet_id, missing)
+            except HttpError as e:
+                if e.resp.status != 400 or not last_try:
+                    raise
+                # The team protected the header row. A row under old headers is
+                # better than no row.
+                import logging
+                logging.warning(f"Could not add columns to {sheet_name!r}: {e}")
 
         last_col = _col_letter(len(self.get_headers(program_type)))
         values = self.service.spreadsheets().values()

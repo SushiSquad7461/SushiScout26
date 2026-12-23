@@ -424,6 +424,24 @@ class TestQuotaCost(ExportTestCase):
                 self.export(self.save(2, 118))
                 self.assertEqual(self.book.rows(TAB)[0], header)
 
+    def test_a_cleared_last_header_comes_back_over_its_own_data(self):
+        self.seed((1, 254, 'fast'))
+        self.book.rows(TAB)[0][-1] = ''
+        self.export(self.save(2, 118, comments='slow'))
+
+        self.assertEqual(self.book.rows(TAB)[0], FRC_HEADERS)
+        self.assertEqual(self.summary(), [(1, 254, 'fast'), (2, 118, 'slow')])
+
+    def test_a_protected_header_row_does_not_stop_the_export(self):
+        """Google refuses the whole batch with a 400. A row under old headers is
+        better than no row, and a backfill can repair it later."""
+        header = self._old_tab()
+        self.book.tabs[TAB]['header_is_protected'] = True
+        self.export(self.save(2, 118))
+
+        self.assertEqual(self.book.rows(TAB)[0], header)
+        self.assertEqual([row[3] for row in self.book.rows(TAB)[1:]], [254, 118])
+
     def test_new_columns_need_the_lease(self):
         header = self._old_tab()
         with self.assertRaises(LeaseLostError):
