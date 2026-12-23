@@ -48,7 +48,7 @@ class _ScheduleCase:
     def test_a_code_that_is_not_plain_text_is_refused(self):
         """The code becomes a URL segment and a document id. A slash would send
         the write to a subcollection, and the request to another TBA path."""
-        for code in (None, '', '2026casj/../evil', 'A/B', '2026 casj', 'x' * 33, ['2026casj']):
+        for code in (None, '', '2026casj/../evil', 'A/B', '2026 casj', 'x' * 33, '2026casj\n', ['2026casj']):
             with self.subTest(code=code):
                 self.assertRefused('INVALID_ARGUMENT', code)
         self.get.assert_not_called()
