@@ -150,7 +150,7 @@ class TestReportRow(unittest.TestCase):
                               ('ftc_biobuzz_form.dart', self.FTC)):
             with self.subTest(form=form):
                 source = (screens / form).read_text(encoding='utf-8')
-                game_data = re.search(r'final gameData = \{(.*?)\};', source, re.DOTALL)
+                game_data = re.search(r'get _gameData => \{(.*?)\};', source, re.DOTALL)
                 self.assertIsNotNone(game_data, 'the form changed, so find its fields again')
                 self.assertEqual(set(re.findall(r"^\s*'(\w+)':", game_data[1], re.MULTILINE)),
                                  {key for key, *_ in columns.values()})

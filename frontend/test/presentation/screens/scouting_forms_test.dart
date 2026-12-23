@@ -413,8 +413,8 @@ void _formTests(_Form form) {
       await driver.openEdit(report);
       await driver.finish('save');
 
-      // Not the stored document: a merge write keeps an old key there even
-      // when the form drops it.
+      // An edit replaces the whole stored map, so a key that the form drops is
+      // lost.
       expect(driver.repo.lastReport!.gameData, {
         ...form.untouched,
         'key_of_an_older_season': 4,
