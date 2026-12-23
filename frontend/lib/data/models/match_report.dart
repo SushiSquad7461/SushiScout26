@@ -117,28 +117,6 @@ class MatchReport {
     );
   }
 
-  factory MatchReport.fromJson(Map<String, dynamic> json) {
-    final gameData = json['gameData'] as Map<String, dynamic>? ?? {};
-    return MatchReport(
-      id: json['id'] ?? '',
-      matchId: json['matchId'] ?? '',
-      matchNumber: json['matchNumber'] ?? 0,
-      teamNumber: json['teamNumber'] ?? 0,
-      alliance: json['alliance'] ?? 'Red',
-      scouterName: json['scouterName'] ?? '',
-      gameData: gameData,
-      comments: json['comments'] ?? '',
-      createdAt: DateTime.parse(
-        json['createdAt'] ?? DateTime.now().toIso8601String(),
-      ),
-      isSynced: json['isSynced'] ?? false,
-      isDeleted: json['isDeleted'] ?? false,
-      eventId: json['eventId'] ?? '',
-      teamId: json['teamId'] ?? '',
-      programType: json['programType'] ?? 'FRC',
-    );
-  }
-
   Map<String, dynamic> toFirestore() {
     return {
       'matchId': matchId,
@@ -190,22 +168,4 @@ class MatchReport {
     );
   }
 
-  Map<String, dynamic> toJson() {
-    return {
-      'id': id,
-      'matchId': matchId,
-      'matchNumber': matchNumber,
-      'teamNumber': teamNumber,
-      'alliance': alliance,
-      'scouterName': scouterName,
-      'gameData': gameData,
-      'comments': comments,
-      'createdAt': createdAt.toIso8601String(),
-      'isSynced': isSynced,
-      'isDeleted': isDeleted,
-      'eventId': eventId,
-      'teamId': teamId,
-      'programType': programType,
-    };
-  }
 }

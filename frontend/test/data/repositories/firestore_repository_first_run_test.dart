@@ -32,9 +32,9 @@ void main() {
     });
 
     test(
-      'getDeletedMatches returns an empty list rather than throwing',
+      'watchTrash returns an empty list rather than throwing',
       () async {
-        expect(await repo.getDeletedMatches('teamA_evt'), isEmpty);
+        expect(await repo.watchTrash('teamA_evt').first, isEmpty);
       },
     );
 

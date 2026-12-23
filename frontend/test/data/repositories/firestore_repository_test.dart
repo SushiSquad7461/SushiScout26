@@ -241,7 +241,7 @@ void main() {
 
       await repo.trashMatch('teamA_evt', 'm1');
 
-      final trashed = await repo.getDeletedMatches('teamA_evt');
+      final trashed = await repo.watchTrash('teamA_evt').first;
       expect(trashed, hasLength(1));
       expect(trashed.single.id, 'm1');
     });
@@ -253,7 +253,7 @@ void main() {
       await repo.restoreMatch('teamA_evt', 'm1');
 
       expect(await repo.getMatches('teamA_evt'), hasLength(1));
-      expect(await repo.getDeletedMatches('teamA_evt'), isEmpty);
+      expect(await repo.watchTrash('teamA_evt').first, isEmpty);
     });
 
     test('deleteMatch removes the document entirely', () async {
@@ -262,7 +262,7 @@ void main() {
 
       await repo.deleteMatch('teamA_evt', 'm1');
 
-      expect(await repo.getDeletedMatches('teamA_evt'), isEmpty);
+      expect(await repo.watchTrash('teamA_evt').first, isEmpty);
       final raw = await fake.collection('matches').doc('m1').get();
       expect(raw.exists, isFalse);
     });
@@ -296,14 +296,12 @@ void main() {
         final results = {
           'getMatches': await repo.getMatches(event),
           'watchMatches': await repo.watchMatches(event).first,
-          'getDeletedMatches': await repo.getDeletedMatches(event),
           'watchTrash': await repo.watchTrash(event).first,
         };
 
         expect(results.map((k, v) => MapEntry(k, [for (final m in v) m.id])), {
           'getMatches': ['teamA shared_evt'],
           'watchMatches': ['teamA shared_evt'],
-          'getDeletedMatches': ['teamA shared_evt trash'],
           'watchTrash': ['teamA shared_evt trash'],
         });
       },

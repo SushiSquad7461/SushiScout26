@@ -192,10 +192,6 @@ class ExportService {
   // CSV
   // ---------------------------------------------------------------------------
 
-  /// Detects whether a match was scouted for FTC ([MatchReport.isFtc]).
-  /// Exposed for tests.
-  static bool isFtc(MatchReport m) => _isFtc(m);
-
   /// Returns the column headers used for the given program type.
   /// Exposed for tests.
   static List<String> headers({required bool ftc}) => _headers(ftc);

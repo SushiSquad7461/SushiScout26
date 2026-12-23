@@ -41,42 +41,6 @@ class Team {
     );
   }
 
-  Map<String, dynamic> toFirestore() {
-    return {
-      'name': name,
-      'inviteCode': inviteCode,
-      'createdBy': createdBy,
-      'ownerId': ownerId,
-      'createdAt': Timestamp.fromDate(createdAt),
-      'isMasterTeam': isMasterTeam,
-      'memberCount': memberCount,
-      'updatedAt': Timestamp.fromDate(DateTime.now()),
-    };
-  }
-
-  Team copyWith({
-    String? id,
-    String? name,
-    String? inviteCode,
-    String? createdBy,
-    String? ownerId,
-    DateTime? createdAt,
-    bool? isMasterTeam,
-    int? memberCount,
-    DateTime? updatedAt,
-  }) {
-    return Team(
-      id: id ?? this.id,
-      name: name ?? this.name,
-      inviteCode: inviteCode ?? this.inviteCode,
-      createdBy: createdBy ?? this.createdBy,
-      ownerId: ownerId ?? this.ownerId,
-      createdAt: createdAt ?? this.createdAt,
-      isMasterTeam: isMasterTeam ?? this.isMasterTeam,
-      memberCount: memberCount ?? this.memberCount,
-      updatedAt: updatedAt ?? this.updatedAt,
-    );
-  }
 }
 
 /// One person in a team, as the admin-only `list_team_members` callable
@@ -146,20 +110,4 @@ class TeamSettings {
     );
   }
 
-  Map<String, dynamic> toFirestore() {
-    // googleSheetId is deliberately NOT emitted here: it is server-authoritative
-    // and written only by the set_team_sheet callable (Admin SDK). Emitting
-    // it as `googleSheetId: null` here (when a client's own copy doesn't
-    // have it) used to be a landmine — the teamSettings update rule denies
-    // any write that even touches this key, and null vs. an existing string
-    // still shows up in diff().affectedKeys(). Any future
-    // `set(settings.toFirestore(), merge: true)` from a client would be
-    // denied outright. Omitting the key entirely avoids that.
-    return {
-      'defaultEventCode': defaultEventCode,
-      'customFormConfig': customFormConfig,
-      'createdBy': createdBy,
-      'updatedAt': Timestamp.fromDate(DateTime.now()),
-    };
-  }
 }
