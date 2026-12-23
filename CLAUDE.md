@@ -437,18 +437,23 @@ or fewer.
 ## Testing
 
 - Run `flutter test` from `frontend/` to run the full Dart suite
-  (currently 671 tests). The repository tests use `fake_cloud_firestore`.
+  (currently 759 tests). The repository tests use `fake_cloud_firestore`.
+- `flutter test` skips `test/core/web_error_text_web_test.dart`, because it
+  needs a browser. CI runs it. To run it yourself, use this command from
+  `frontend/`: `dart run test:test -p chrome
+  test/core/web_error_text_web_test.dart`.
 - Run `./venv/bin/python -m pytest tests/` from `functions/` to run the
-  Python suite (currently 261 tests). Ten of these tests need the Firestore
-  emulator, and pytest skips them without it. They make calls overlap, which
-  the in-memory fakes cannot do. CI does not run them. After you change a
-  membership callable or the Sheets lease, run them from the repo root:
+  Python suite (currently 263 tests). Twenty of these tests need the
+  Firestore emulator, and pytest skips them without it. They make calls
+  overlap, which the in-memory fakes cannot do. CI runs them in the
+  `firestore-rules-test` job. After you change a membership callable or the
+  Sheets lease, run them from the repo root:
   `firebase emulators:exec --only firestore --project demo-sushiscout "cd
   functions && ./venv/bin/python -m pytest tests/test_membership_emulator.py
   tests/test_sheet_lease_emulator.py"`.
 - The Firestore emulator needs JDK 21 or later. If it does not start, check
   `java -version` and set `JAVA_HOME`.
-- The Firestore rules have an automated isolation suite (58 tests). Run
+- The Firestore rules have an automated isolation suite (107 tests). Run
   it with `firebase emulators:exec --only firestore "cd
   test/firestore-rules && ./node_modules/.bin/jest --runInBand"`, from
   the repo root. Do not run `npm test` inside `emulators:exec` — that
