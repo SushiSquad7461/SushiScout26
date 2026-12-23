@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../core/auth/auth_exceptions.dart';
 import '../../data/models/team.dart';
 import '../../core/validation/form_validators.dart';
 import '../providers/auth_provider.dart';
@@ -39,7 +40,7 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
     try {
       await ref.read(authProvider.notifier).switchTeam(teamId);
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted) setState(() => _error = userMessageFor(e));
     }
   }
 
@@ -56,7 +57,7 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
       _joinCtrl.clear();
       ref.invalidate(userTeamsProvider);
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted) setState(() => _error = userMessageFor(e));
     } finally {
       if (mounted) setState(() => _joining = false);
     }
@@ -79,7 +80,7 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
       _createCtrl.clear();
       ref.invalidate(userTeamsProvider);
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted) setState(() => _error = userMessageFor(e));
     } finally {
       if (mounted) setState(() => _creating = false);
     }
@@ -121,7 +122,7 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
       if (!mounted) return;
       ref.invalidate(userTeamsProvider);
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted) setState(() => _error = userMessageFor(e));
     } finally {
       if (mounted) setState(() => _regenerating = false);
     }

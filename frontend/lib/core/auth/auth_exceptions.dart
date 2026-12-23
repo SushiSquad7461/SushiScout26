@@ -1,3 +1,26 @@
+import 'package:cloud_functions/cloud_functions.dart';
+import '../errors/error_mapper.dart';
+
+/// The text to show a person for [error]: our own or the server's message, or
+/// else a plain sentence. `toString()` would add exception names and codes.
+String userMessageFor(Object error) {
+  final message = switch (error) {
+    // The sign-in puts the text of any unknown error in this one.
+    AuthExceptionNetworkError() => null,
+    AuthException(:final message) => message,
+    FirebaseFunctionsException(:final message) => message,
+    _ => null,
+  };
+  // With no server message, the functions SDK sends the bare code: "INTERNAL",
+  // "DEADLINE EXCEEDED", or on the web "internal".
+  if (message == null ||
+      !message.contains(' ') ||
+      message == message.toUpperCase()) {
+    return ErrorMapper.toUserMessage(error);
+  }
+  return message;
+}
+
 class AuthException implements Exception {
   final String message;
   final String? code;

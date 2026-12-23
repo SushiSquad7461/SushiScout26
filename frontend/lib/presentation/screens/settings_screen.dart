@@ -1,7 +1,7 @@
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../core/errors/error_mapper.dart';
+import '../../core/auth/auth_exceptions.dart';
 import '../../core/validation/form_validators.dart';
 import '../../data/local/preferences.dart';
 import '../providers/auth_provider.dart';
@@ -167,14 +167,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       });
     } catch (e) {
       // The callable's failed-precondition message names the service
-      // account to share the sheet with — surface it verbatim, without the
-      // technical "[firebase_functions/<code>]" prefix FirebaseFunctionsException
-      // adds to toString().
+      // account to share the sheet with, so this must keep server messages.
       if (!mounted || _sheetTeamId != teamId) return;
-      final message = e is FirebaseFunctionsException
-          ? (e.message ?? e.toString())
-          : e.toString();
-      setState(() => _sheetError = message);
+      setState(() => _sheetError = userMessageFor(e));
     } finally {
       // After a team switch, _saving belongs to the new team's save, if any.
       if (mounted && _sheetTeamId == teamId) setState(() => _saving = false);
@@ -222,20 +217,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   static String _backfillError(Object error) {
-    if (error is FirebaseFunctionsException) {
-      // The server can still be exporting, so do not suggest a second run yet.
-      if (error.code == 'deadline-exceeded') {
-        return 'Backfill took too long. Check the sheet in a few minutes, '
-            'then try again.';
-      }
-      // With no server message, the SDK sends the bare code ("INTERNAL").
-      final message = error.message ?? '';
-      if (error.code != 'unavailable' && message != message.toUpperCase()) {
-        return 'Backfill failed: '
-            '${message.replaceFirst('Backfill failed: ', '')}';
-      }
+    // The server can still be exporting, so do not suggest a second run yet.
+    if (error is FirebaseFunctionsException &&
+        error.code == 'deadline-exceeded') {
+      return 'Backfill took too long. Check the sheet in a few minutes, '
+          'then try again.';
     }
-    return 'Backfill failed: ${ErrorMapper.toUserMessage(error)}';
+    final message = userMessageFor(error);
+    return 'Backfill failed: ${message.replaceFirst('Backfill failed: ', '')}';
   }
 
   @override

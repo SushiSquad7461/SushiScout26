@@ -78,7 +78,26 @@ void main() {
       await notifier().signInWithEmailAndPassword('test@example.com', 'x');
 
       expect(state().status, AuthStatus.error);
-      expect(state().errorMessage, startsWith('Sign in failed'));
+      expect(
+        state().errorMessage,
+        'Sign in failed: An unexpected error occurred. Please try again.',
+      );
+    });
+
+    // The service puts the text of any other error in this exception.
+    test('no network shows no technical text', () async {
+      serviceAnswers(
+        () async => throw const AuthExceptionNetworkError(
+          '[cloud_firestore/unavailable] The client is offline.',
+        ),
+      );
+
+      await notifier().signInWithEmailAndPassword('test@example.com', 'x');
+
+      expect(
+        state().errorMessage,
+        'Network connection error. Please check your internet and try again.',
+      );
     });
   });
 
@@ -102,6 +121,25 @@ void main() {
       await notifier().signInWithGoogle();
 
       expect(state().status, AuthStatus.error);
+      expect(
+        state().errorMessage,
+        'Sign in failed: An unexpected error occurred. Please try again.',
+      );
+    });
+
+    test('no network shows no technical text', () async {
+      when(mockAuthRepository.signInWithGoogle()).thenAnswer(
+        (_) async => throw const AuthExceptionNetworkError(
+          'PlatformException(network_error, ApiException: 7: , null, null)',
+        ),
+      );
+
+      await notifier().signInWithGoogle();
+
+      expect(
+        state().errorMessage,
+        'Network connection error. Please check your internet and try again.',
+      );
     });
   });
 

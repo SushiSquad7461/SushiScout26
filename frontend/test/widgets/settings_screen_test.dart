@@ -198,6 +198,41 @@ void main() {
     expect(find.widgetWithText(FilledButton, 'save'), findsOneWidget);
   });
 
+  for (final (error, shown) in [
+    // The server uses this code too, so its own words must stay.
+    (
+      FirebaseFunctionsException(
+        code: 'unavailable',
+        message: 'Google Sheets is busy. Wait a minute, then try again.',
+      ),
+      'Google Sheets is busy. Wait a minute, then try again.',
+    ),
+    // With no server message, the SDK sends the bare code.
+    (
+      FirebaseFunctionsException(code: 'unavailable', message: 'UNAVAILABLE'),
+      'Network connection error. Please check your internet and try again.',
+    ),
+    (Exception('boom'), 'An unexpected error occurred. Please try again.'),
+  ]) {
+    testWidgets('a failed save shows plain words for $error', (tester) async {
+      await growViewport(tester);
+      when(
+        mockTeamRepository.setTeamSheet(
+          teamId: anyNamed('teamId'),
+          sheetId: anyNamed('sheetId'),
+        ),
+      ).thenAnswer((_) async => throw error);
+      await tester.pumpWidget(wrap(await baseOverrides()));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(sheetField, 'abc123');
+      await tester.tap(find.widgetWithText(FilledButton, 'save'));
+      await tester.pumpAndSettle();
+
+      expect(find.text(shown), findsOneWidget);
+    });
+  }
+
   testWidgets('Connected status links to the spreadsheet', (tester) async {
     await growViewport(tester);
     when(
@@ -621,22 +656,27 @@ void main() {
     });
 
     // With no server message, the SDK sends the bare code as the message.
-    testWidgets('replaces a bare code with plain words', (tester) async {
-      await runBackfill(
+    // On the web it is in lower case.
+    for (final message in ['INTERNAL', 'internal']) {
+      testWidgets('replaces a bare "$message" with plain words', (
         tester,
-        () async => throw FirebaseFunctionsException(
-          code: 'internal',
-          message: 'INTERNAL',
-        ),
-      );
+      ) async {
+        await runBackfill(
+          tester,
+          () async => throw FirebaseFunctionsException(
+            code: 'internal',
+            message: message,
+          ),
+        );
 
-      expect(
-        find.text(
-          'Backfill failed: An unexpected error occurred. Please try again.',
-        ),
-        findsOneWidget,
-      );
-    });
+        expect(
+          find.text(
+            'Backfill failed: An unexpected error occurred. Please try again.',
+          ),
+          findsOneWidget,
+        );
+      });
+    }
 
     // A backfill can run for minutes, so the admin often leaves this screen.
     testWidgets('still reports after the screen is closed', (tester) async {

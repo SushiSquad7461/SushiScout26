@@ -26,6 +26,8 @@ import 'team_settings_section_test.mocks.dart';
   MockSpec<User>(),
 ])
 void main() {
+  const noNetwork =
+      'Network connection error. Please check your internet and try again.';
   late MockTeamRepository mockTeamRepository;
   late MockAuthService mockAuthService;
   late MockAuthRepository mockAuthRepository;
@@ -222,7 +224,7 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, 'regenerate'));
       await tester.pumpAndSettle();
 
-      expect(find.textContaining(reason), findsOneWidget);
+      expect(find.text(reason), findsOneWidget);
       expect(find.text('OLDCODE1'), findsOneWidget);
       final button = tester.widget<TextButton>(
         find.widgetWithText(TextButton, 'regenerate'),
@@ -328,10 +330,41 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'join'));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('Invalid invite code'), findsOneWidget);
+    // An exact match, so no exception name is in front of it.
+    expect(find.text('Invalid invite code'), findsOneWidget);
     expect(find.widgetWithText(FilledButton, 'join'), findsOneWidget);
     expect(c.read(authProvider).status, AuthStatus.authenticated);
   });
+
+  // With no network, the functions SDK gives a bare code as the message.
+  for (final code in ['UNAVAILABLE', 'unavailable']) {
+    testWidgets('a failed create shows plain words for "$code"', (
+      tester,
+    ) async {
+      await grow(tester);
+      when(
+        mockTeamRepository.getUserTeams('alice'),
+      ).thenAnswer((_) async => [team('teamA')]);
+      when(
+        mockTeamRepository.createTeam(
+          name: anyNamed('name'),
+          createdBy: anyNamed('createdBy'),
+          isMasterTeam: anyNamed('isMasterTeam'),
+        ),
+      ).thenAnswer((_) async => throw AuthException(code));
+      await tester.pumpWidget(wrap(authedContainer()));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextField, 'new team number'),
+        '254',
+      );
+      await tester.tap(find.widgetWithText(OutlinedButton, 'create'));
+      await tester.pumpAndSettle();
+
+      expect(find.text(noNetwork), findsOneWidget);
+    });
+  }
 
   testWidgets('a failed switch shows an inline error, not a screen swap', (
     tester,
@@ -340,7 +373,12 @@ void main() {
     when(
       mockTeamRepository.getUserTeams('alice'),
     ).thenAnswer((_) async => [team('teamA'), team('teamB')]);
-    when(mockTeamRepository.getTeam('teamB')).thenThrow(Exception('offline'));
+    when(mockTeamRepository.getTeam('teamB')).thenAnswer(
+      (_) async => throw FirebaseException(
+        plugin: 'cloud_firestore',
+        code: 'permission-denied',
+      ),
+    );
 
     final c = authedContainer(current: 'teamA');
     await tester.pumpWidget(wrap(c));
@@ -349,7 +387,10 @@ void main() {
     await tester.tap(find.text('Team teamB'));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('offline'), findsOneWidget);
+    expect(
+      find.text("You don't have permission to perform this action."),
+      findsOneWidget,
+    );
     expect(c.read(authProvider).status, AuthStatus.authenticated);
     expect(c.read(authProvider).currentTeamId, 'teamA');
   });
@@ -751,6 +792,20 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Dana'), findsOneWidget);
+    });
+
+    testWidgets('an unexpected error shows no technical text', (tester) async {
+      when(
+        mockTeamRepository.removeMember(
+          teamId: anyNamed('teamId'),
+          userId: anyNamed('userId'),
+        ),
+      ).thenAnswer((_) async => throw const AuthException('UNAVAILABLE'));
+      await openMembers(tester);
+      await choose(tester, 'Dana', 'remove from team');
+      await confirm(tester, 'remove');
+
+      expect(find.text(noNetwork), findsOneWidget);
     });
 
     testWidgets(

@@ -36,6 +36,8 @@ class _OfflineAuthRepository extends AuthRepository {
   MockSpec<User>(),
 ])
 void main() {
+  const noNetwork =
+      'Network connection error. Please check your internet and try again.';
   late ProviderContainer container;
   late MockAuthService authService;
   late MockAuthRepository authRepository;
@@ -186,11 +188,11 @@ void main() {
     test('shows an error if the profile cannot be read', () async {
       when(
         authRepository.getCurrentUserProfile(),
-      ).thenAnswer((_) async => throw Exception('unavailable'));
+      ).thenAnswer((_) async => throw firestoreError('unavailable'));
       await open();
 
       expect(state().status, AuthStatus.error);
-      expect(state().errorMessage, isNotNull);
+      expect(state().errorMessage, noNetwork);
     });
 
     // Another admin promoted this person, so their token is out of date.
@@ -284,6 +286,10 @@ void main() {
       await notifier().signOut();
 
       expect(state().status, AuthStatus.error);
+      expect(
+        state().errorMessage,
+        'Sign out failed: An unexpected error occurred. Please try again.',
+      );
       expect(state().userId, 'alice');
       expect(state().currentTeamId, 'teamA');
     });
@@ -396,6 +402,37 @@ void main() {
       expect(state().userId, 'alice');
       verifyNever(authService.forceRefreshClaims());
     });
+
+    // The functions SDK gives a bare code as the message, and the token
+    // refresh throws an error of its own.
+    for (final error in [
+      const AuthException('UNAVAILABLE'),
+      FirebaseAuthException(code: 'network-request-failed'),
+    ]) {
+      test('no network shows plain words for ${error.runtimeType}', () async {
+        await openWithNoTeam();
+        when(
+          teamRepository.joinTeamByCode(
+            inviteCode: anyNamed('inviteCode'),
+            userId: anyNamed('userId'),
+          ),
+        ).thenAnswer((_) async => throw error);
+        when(
+          teamRepository.createTeam(
+            name: anyNamed('name'),
+            createdBy: anyNamed('createdBy'),
+            isMasterTeam: anyNamed('isMasterTeam'),
+          ),
+        ).thenAnswer((_) async => throw error);
+
+        await notifier().joinTeam('CODE');
+        expect(state().errorMessage, endsWith(noNetwork));
+        expect(state().errorMessage, isNot(contains('network-request')));
+        await notifier().createTeam('254');
+        expect(state().errorMessage, endsWith(noNetwork));
+        expect(state().errorMessage, isNot(contains('network-request')));
+      });
+    }
 
     test('a failed createTeam keeps the user', () async {
       await openWithNoTeam();
@@ -876,6 +913,10 @@ void main() {
       await leaveTeamA();
 
       expect(state().status, AuthStatus.error);
+      expect(
+        state().errorMessage,
+        'Transfer ownership before you leave the team',
+      );
       expect(state().userId, 'alice');
       expect(state().currentTeamId, 'teamA');
       verifyNever(authService.forceRefreshClaims());

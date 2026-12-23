@@ -139,7 +139,7 @@ class AuthNotifier extends Notifier<AuthState> {
       if (sessionEnded()) return;
       state = AuthState(
         status: AuthStatus.error,
-        errorMessage: e.toString(),
+        errorMessage: userMessageFor(e),
       );
     }
   }
@@ -181,12 +181,12 @@ class AuthNotifier extends Notifier<AuthState> {
     } on AuthException catch (e) {
       state = AuthState(
         status: AuthStatus.error,
-        errorMessage: e.message,
+        errorMessage: userMessageFor(e),
       );
     } catch (e) {
       state = AuthState(
         status: AuthStatus.error,
-        errorMessage: 'Sign in failed: ${e.toString()}',
+        errorMessage: 'Sign in failed: ${userMessageFor(e)}',
       );
     }
   }
@@ -203,12 +203,12 @@ class AuthNotifier extends Notifier<AuthState> {
     } on AuthException catch (e) {
       state = AuthState(
         status: AuthStatus.error,
-        errorMessage: e.message,
+        errorMessage: userMessageFor(e),
       );
     } catch (e) {
       state = AuthState(
         status: AuthStatus.error,
-        errorMessage: 'Sign in failed: ${e.toString()}',
+        errorMessage: 'Sign in failed: ${userMessageFor(e)}',
       );
     }
   }
@@ -228,7 +228,7 @@ class AuthNotifier extends Notifier<AuthState> {
       // Preserve identity — the user is still signed in if signOut threw.
       state = state.copyWith(
         status: AuthStatus.error,
-        errorMessage: 'Sign out failed: ${e.toString()}',
+        errorMessage: 'Sign out failed: ${userMessageFor(e)}',
       );
     }
   }
@@ -259,7 +259,7 @@ class AuthNotifier extends Notifier<AuthState> {
     } on AuthException catch (e) {
       state = AuthState(
         status: AuthStatus.error,
-        errorMessage: e.message,
+        errorMessage: userMessageFor(e),
         userId: state.userId,
         userEmail: state.userEmail,
         displayName: state.displayName,
@@ -269,7 +269,7 @@ class AuthNotifier extends Notifier<AuthState> {
     } catch (e) {
       state = AuthState(
         status: AuthStatus.error,
-        errorMessage: 'Failed to create team: ${e.toString()}',
+        errorMessage: 'Failed to create team: ${userMessageFor(e)}',
         userId: state.userId,
         userEmail: state.userEmail,
         displayName: state.displayName,
@@ -306,7 +306,7 @@ class AuthNotifier extends Notifier<AuthState> {
     } on AuthException catch (e) {
       state = AuthState(
         status: AuthStatus.error,
-        errorMessage: e.message,
+        errorMessage: userMessageFor(e),
         userId: state.userId,
         userEmail: state.userEmail,
         displayName: state.displayName,
@@ -316,7 +316,7 @@ class AuthNotifier extends Notifier<AuthState> {
     } catch (e) {
       state = AuthState(
         status: AuthStatus.error,
-        errorMessage: 'Failed to join team: ${e.toString()}',
+        errorMessage: 'Failed to join team: ${userMessageFor(e)}',
         userId: state.userId,
         userEmail: state.userEmail,
         displayName: state.displayName,
@@ -353,7 +353,7 @@ class AuthNotifier extends Notifier<AuthState> {
       // Preserve identity — leave failed so the user is still in their teams.
       state = state.copyWith(
         status: AuthStatus.error,
-        errorMessage: e.toString(),
+        errorMessage: userMessageFor(e),
       );
     }
   }

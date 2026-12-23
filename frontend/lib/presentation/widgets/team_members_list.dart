@@ -139,9 +139,7 @@ class _TeamMembersListState extends ConsumerState<TeamMembersList> {
     try {
       await call(container.read(teamRepositoryProvider));
     } catch (e) {
-      if (mounted) {
-        setState(() => _error = e is AuthException ? e.message : e.toString());
-      }
+      if (mounted) setState(() => _error = userMessageFor(e));
     } finally {
       if (mounted) setState(() => _busyId = null);
       // Reload after a failure too: another person may have changed the team.
