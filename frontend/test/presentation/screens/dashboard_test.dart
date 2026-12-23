@@ -231,6 +231,42 @@ void main() {
       expect(find.text(readFailed), findsOneWidget);
     });
 
+    // The first form would be under the second one, with all its input.
+    testWidgets('two taps open one form', (tester) async {
+      final answer = Completer<Event?>();
+      await tapStart(tester, () => answer.future);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.tap(find.text('start scouting'));
+      await tester.pump();
+      answer.complete(null);
+      await tester.pumpAndSettle();
+      expect(find.byType(FrcRebuiltForm), findsOneWidget);
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(FrcRebuiltForm), findsNothing);
+
+      await tester.tap(find.text('start scouting'));
+      await tester.pumpAndSettle();
+      expect(find.byType(FrcRebuiltForm), findsOneWidget);
+    });
+
+    testWidgets('a change of the event during the read opens the new event', (
+      tester,
+    ) async {
+      final answer = Completer<Event?>();
+      await tapStart(tester, () => answer.future);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(DashboardScreen)),
+      );
+      await container.read(settingsProvider.notifier).setEventCode('2026wasno');
+      answer.complete(null);
+      await tester.pumpAndSettle();
+
+      final form = tester.widget<FrcRebuiltForm>(find.byType(FrcRebuiltForm));
+      expect(form.eventId, 'teamA_2026wasno');
+    });
+
     // Settings can close while the new event code is still being saved. The
     // match would otherwise go to the old event.
     testWidgets('waits for an event code that is still being saved', (

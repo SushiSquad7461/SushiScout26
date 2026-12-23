@@ -396,90 +396,110 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       bottomNavigationBar: BrandActionBar(
         brand: BrandScope.of(context),
         label: 'start scouting',
-        onPressed: () async {
-          try {
-            AppHaptics.medium();
-            // Settings can close while a new event code is still being saved.
-            await ref.read(eventCodeSaverProvider).pending;
-            if (!context.mounted) return;
-            final eventId = ref.read(currentEventIdProvider);
-            final eventCode = ref.read(currentEventCodeProvider);
-            final programType =
-                ref.read(settingsProvider)[PrefKeys.programType] ?? "FRC";
-
-            // This read only picks the form, so no failure of it may stop a
-            // scout. Offline, Firestore throws when the event is not cached.
-            Event? event;
-            var readFailed = false;
-            try {
-              event = await ref
-                  .read(firestoreRepositoryProvider)
-                  .getEvent(eventId)
-                  .timeout(const Duration(seconds: 5));
-            } catch (e) {
-              debugPrint('Event read failed: $e');
-              readFailed = true;
-            }
-
-            if (!context.mounted) return;
-
-            if (event == null) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    readFailed
-                        ? "Couldn't load event $eventCode. Using the "
-                              '$programType form. You can keep scouting.'
-                        : "Event $eventCode isn't set up yet. The next match "
-                              'you save sets it up as $programType.',
-                  ),
-                ),
-              );
-              final dummyEvent = Event(
-                id: eventId, // composite: events/matches
-                name: eventCode,
-                programType: programType,
-                tbaKey: eventCode, // raw code: schedule/TBA
-                startDate: DateTime.now(),
-                teamId: ref.read(currentTeamIdProvider) ?? '',
-              );
-
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (context) => ScoutingFormFactory.create(dummyEvent),
-                ),
-              );
-              return;
-            }
-
-            // Firestore-wins: sync local preference to match event
-            if (event.programType != programType) {
-              ref
-                  .read(settingsProvider.notifier)
-                  .setProgramType(event.programType);
-            }
-
-            Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (context) => ScoutingFormFactory.create(event!),
-              ),
-            );
-          } catch (e, stackTrace) {
-            debugPrint('Scout Match error: $e\n$stackTrace');
-            if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    "Failed to open scouting form. "
-                    "${ErrorMapper.toUserMessage(e)}",
-                  ),
-                ),
-              );
-            }
-          }
-        },
+        onPressed: _startScouting,
       ),
     );
+  }
+
+  bool _openingForm = false;
+
+  /// The event read can take 5 s. A second tap in that time opened a second,
+  /// empty form over the one that the scout already filled in.
+  Future<void> _startScouting() async {
+    if (_openingForm) return;
+    _openingForm = true;
+    AppHaptics.medium();
+    try {
+      await _openForm();
+    } finally {
+      _openingForm = false;
+    }
+  }
+
+  Future<void> _openForm() async {
+    try {
+      // Settings can close while a new event code is still being saved.
+      await ref.read(eventCodeSaverProvider).pending;
+      if (!mounted) return;
+      final eventId = ref.read(currentEventIdProvider);
+      final eventCode = ref.read(currentEventCodeProvider);
+      final programType =
+          ref.read(settingsProvider)[PrefKeys.programType] ?? "FRC";
+
+      // This read only picks the form, so no failure of it may stop a
+      // scout. Offline, Firestore throws when the event is not cached.
+      Event? event;
+      var readFailed = false;
+      try {
+        event = await ref
+            .read(firestoreRepositoryProvider)
+            .getEvent(eventId)
+            .timeout(const Duration(seconds: 5));
+      } catch (e) {
+        debugPrint('Event read failed: $e');
+        readFailed = true;
+      }
+
+      if (!mounted) return;
+
+      // A slow team switch ended during the read. The report must belong to
+      // the team that the dashboard shows now.
+      if (ref.read(currentEventIdProvider) != eventId) return await _openForm();
+
+      if (event == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              readFailed
+                  ? "Couldn't load event $eventCode. Using the "
+                        '$programType form. You can keep scouting.'
+                  : "Event $eventCode isn't set up yet. The next match "
+                        'you save sets it up as $programType.',
+            ),
+          ),
+        );
+        final dummyEvent = Event(
+          id: eventId, // composite: events/matches
+          name: eventCode,
+          programType: programType,
+          tbaKey: eventCode, // raw code: schedule/TBA
+          startDate: DateTime.now(),
+          teamId: ref.read(currentTeamIdProvider) ?? '',
+        );
+
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (context) => ScoutingFormFactory.create(dummyEvent),
+          ),
+        );
+        return;
+      }
+
+      // Firestore-wins: sync local preference to match event
+      if (event.programType != programType) {
+        ref
+            .read(settingsProvider.notifier)
+            .setProgramType(event.programType);
+      }
+
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (context) => ScoutingFormFactory.create(event!),
+        ),
+      );
+    } catch (e, stackTrace) {
+      debugPrint('Scout Match error: $e\n$stackTrace');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              "Failed to open scouting form. "
+              "${ErrorMapper.toUserMessage(e)}",
+            ),
+          ),
+        );
+      }
+    }
   }
 
   Widget _buildLoadError(BuildContext context, Object error) {
