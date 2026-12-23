@@ -21,7 +21,7 @@ cd SushiScout26
 # Frontend
 cd frontend
 flutter pub get
-dart run build_runner build --delete-conflicting-outputs  # Generate Riverpod code
+dart run build_runner build --delete-conflicting-outputs  # Generate the test mocks
 
 # Cloud Functions
 cd ../functions
@@ -80,15 +80,15 @@ has the commands. CI also runs them on each pull request.
 
 ## Code Generation
 
-Riverpod uses code generation. After you change an annotated provider, run
-this command:
+Only the test mocks are generated. After you change a `@GenerateMocks`
+annotation, or a class that a test mocks, run this command:
 
 ```bash
 cd frontend
 dart run build_runner build --delete-conflicting-outputs
 ```
 
-**Do not hand-edit** `*.g.dart` or `*.mocks.dart` files. The build tool
+**Do not hand-edit** `*.mocks.dart` files. The build tool
 regenerates them automatically.
 
 ## Commit Message Convention

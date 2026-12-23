@@ -95,7 +95,7 @@ match list and the connection-status widgets share this subscription.
 - **The server, not the client, owns membership.** Firestore rules trust
   only the `{teams: {teamId: role}}` custom auth claim. Only the
   membership callables can mint this claim, and they do so through the
-  Admin SDK: `create_team`, `join_team`, `leave_team`,
+  Admin SDK: `create_team`, `join_team`, `leave_team`, `delete_team`,
   `remove_team_member`, `set_team_member_role`, and
   `transfer_team_ownership`. A client **cannot** write
   `users/{uid}.teamMemberships` or `teams/{tid}/members/**` — rules deny
@@ -145,6 +145,12 @@ match list and the connection-status widgets share this subscription.
   change. It locks each document that it reads, so calls at the same
   moment block each other, and all of them can fail. A whole team joins at
   the same time.
+- **A leave waits for the uploads first** (`TeamRepository.leaveTeam`). The
+  server refuses the reports of a person who left, and their only copy is on
+  the device.
+- **A form and the trash keep the team that they were opened for.** A slow
+  team switch can end while they are open. A save for the new team with an
+  event of the old team is refused, and the report is lost.
 - `switchTeam` needs no token refresh. The claim already lists every
   team the user belongs to. The active team is separate state. Only if the
   server refuses the team does the app get a new token and try one more
@@ -187,6 +193,18 @@ match list and the connection-status widgets share this subscription.
 - `transfer_team_ownership` — an owner-only callable that gives the team to
   another member. The new owner becomes an admin, and the old owner stays an
   admin. It refuses a deleted account.
+- `delete_team` — an owner-only callable that deletes a team with its members,
+  reports, events, and settings. The owner types the team number, and the
+  server compares it too. Do not change the order of the steps:
+  1. It clears the invite code and deletes `teamSettings/{teamId}`. Each
+     deleted report runs `on_match_written`. With the sheet still connected,
+     that function would delete the row. The rows in the sheet must stay.
+  2. It removes the other people. Each one gets a `removedMembers` marker,
+     which stays after the team is gone. Without it, an old token can still
+     upload reports that nobody can see.
+  3. It deletes the reports and the events.
+  4. It removes the owner and the team document in one commit. If a step
+     before that fails, the owner still has the team and can try again.
 - `list_team_members` — an admin-only callable that returns the names,
   email addresses, and roles of a team's members. Do not open it to plain
   members, because it returns email addresses.
@@ -293,8 +311,7 @@ or fewer.
 - **Do not show `error.toString()` to a person.** Use `userMessageFor`
   (`core/auth/auth_exceptions.dart`) for the server functions and the team
   screens. Use `ErrorMapper.toUserMessage` for all other errors.
-- `core/result/result.dart` defines a sealed `Result<T, E>` type. Only
-  `core/network/retry.dart` uses it. The repositories throw exceptions.
+- The repositories throw exceptions. There is no `Result` type.
 - After you merge branches, check `pubspec.yaml` for duplicate
   dependencies and for leftover conflict markers (`>>>>>>>`).
 - Never hand-edit a generated file (`*.g.dart`, `*.mocks.dart`). Run
@@ -302,6 +319,9 @@ or fewer.
 - A Riverpod provider that must react to state changes needs
   `overrideWith((ref) =>)`. Do not use `overrideWithValue()` for this
   case.
+- **`MatchTiming` holds the match lengths from the game manual.** Check them
+  for each new game. Before 1.0.0, the FRC values were wrong
+  (15 s and 2:15, not 20 s and 2:20), so a "died at" time was 10 s off.
 - **Sentry reports must hold no personal data and no scouting data.** This
   rule applies to the app and to the functions:
   - `Logger.i`, `w`, `e`, and `f` send their `message` to Sentry. Keep it a

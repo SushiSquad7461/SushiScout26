@@ -258,9 +258,14 @@ competition.
   | Remove an admin | | | Yes |
   | Make a person an admin, or a regular member again | | | Yes |
   | Transfer the team to another person | | | Yes |
+  | Delete the team | | | Yes |
 
 - The person who creates a team is its owner. A team has exactly one owner.
 - When a person is removed, the invite code changes too.
+- Each member can leave a team in the settings. The owner transfers the team
+  first.
+- The owner can delete the team. This deletes all its reports. Rows that are
+  already in the Google Sheet stay there.
 
 ### App versions
 
