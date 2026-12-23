@@ -185,6 +185,16 @@ class TestExtractSheetId(unittest.TestCase):
         url = 'https://docs.google.com/spreadsheets/d/1AbC-dEf_123'
         self.assertEqual(main._extract_sheet_id(url), '1AbC-dEf_123')
 
+    def test_extracts_from_the_url_of_a_second_google_account(self):
+        url = 'https://docs.google.com/spreadsheets/u/1/d/1AbC-dEf_123/edit'
+        self.assertEqual(main._extract_sheet_id(url), '1AbC-dEf_123')
+
+    def test_a_publish_to_web_link_does_not_name_the_sheet(self):
+        """Its id is another one, and "e" is not an id at all."""
+        for account in ('', 'u/1/'):
+            url = f'https://docs.google.com/spreadsheets/{account}d/e/2PACX-1vT/pubhtml'
+            self.assertEqual(main._extract_sheet_id(url), '')
+
     def test_passes_through_bare_id(self):
         self.assertEqual(main._extract_sheet_id('1AbC-dEf_123'), '1AbC-dEf_123')
 

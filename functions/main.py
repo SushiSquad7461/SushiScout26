@@ -752,7 +752,9 @@ def regenerate_invite_code(req: https_fn.CallableRequest) -> dict:
     return {'inviteCode': new_code}
 
 
-_SHEET_URL_RE = re.compile(r'/spreadsheets/d/([a-zA-Z0-9-_]+)')
+# A browser with more than one Google account puts "u/1/" in the link. A "publish
+# to web" link (/d/e/...) does not hold the id of the sheet.
+_SHEET_URL_RE = re.compile(r'/spreadsheets/(?:u/\d+/)?d/(?!e/)([a-zA-Z0-9-_]+)')
 _SHEET_ID_RE = re.compile(r'^[a-zA-Z0-9-_]+$')
 
 
