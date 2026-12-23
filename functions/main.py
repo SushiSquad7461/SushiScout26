@@ -569,7 +569,7 @@ def join_team(req: https_fn.CallableRequest) -> dict:
     invalid_code = https_fn.HttpsError(
         https_fn.FunctionsErrorCode.NOT_FOUND, "Invalid invite code")
 
-    def already_member() -> https_fn.HttpsError:
+    def already_member(team_id: str) -> https_fn.HttpsError:
         # An earlier call can commit the join and then fail to set the claim.
         # Repair the claim here, or that person can never use the team.
         if team_id in _user_memberships(db, uid):
@@ -577,38 +577,42 @@ def join_team(req: https_fn.CallableRequest) -> dict:
         return https_fn.HttpsError(
             https_fn.FunctionsErrorCode.ALREADY_EXISTS, "Already a member of this team")
 
-    teams = list(db.collection('teams').where('inviteCode', '==', code).limit(1).get())
-    if not teams:
-        raise invalid_code
-    team_id = teams[0].id
-    team_ref = db.collection('teams').document(team_id)
-    member_ref = team_ref.collection('members').document(uid)
-    if member_ref.get().exists:
-        raise already_member()
-    # Check the code again, and keep this read after the member read.
-    # remove_team_member deletes the member document and changes the code in
-    # one commit. If that commit is what cleared the member document, this read
-    # finds the new code, and the removed person does not get back in.
-    team = team_ref.get().to_dict() or {}
-    if team.get('inviteCode') != code:
-        raise invalid_code
-    _require_room_in_claim(db, uid, team_id, 'member')
+    def join() -> tuple[str, dict]:
+        teams = list(db.collection('teams').where('inviteCode', '==', code).limit(1).get())
+        if not teams:
+            raise invalid_code
+        team_id = teams[0].id
+        team_ref = db.collection('teams').document(team_id)
+        member_ref = team_ref.collection('members').document(uid)
+        if member_ref.get().exists:
+            raise already_member(team_id)
+        # Check the code again, and keep this read after the member read.
+        # remove_team_member deletes the member document and changes the code in
+        # one commit. If that commit is what cleared the member document, this read
+        # finds the new code, and the removed person does not get back in.
+        team = team_ref.get().to_dict() or {}
+        if team.get('inviteCode') != code:
+            raise invalid_code
+        _require_room_in_claim(db, uid, team_id, 'member')
 
-    batch = db.batch()
-    # `create` fails if the document exists, so a double tap counts once. Do
-    # not use a transaction that reads the team: a whole team joins at the same
-    # time, and the calls would block each other.
-    batch.create(member_ref, {'role': 'member', 'userId': uid,
-                              'joinedAt': firestore.SERVER_TIMESTAMP})
-    batch.update(team_ref, {'memberCount': firestore.Increment(1)})
-    # A removed member who has the new code was invited back.
-    batch.delete(team_ref.collection('removedMembers').document(uid))
-    batch.set(db.collection('users').document(uid),
-              {'currentTeamId': team_id, 'teamMemberships': {team_id: 'member'}}, merge=True)
-    try:
-        batch.commit()
-    except AlreadyExists:
-        raise already_member()
+        batch = db.batch()
+        # `create` fails if the document exists, so a double tap counts once. Do
+        # not use a transaction that reads the team: a whole team joins at the same
+        # time, and the calls would block each other.
+        batch.create(member_ref, {'role': 'member', 'userId': uid,
+                                  'joinedAt': firestore.SERVER_TIMESTAMP})
+        batch.update(team_ref, {'memberCount': firestore.Increment(1)})
+        # A removed member who has the new code was invited back.
+        batch.delete(team_ref.collection('removedMembers').document(uid))
+        batch.set(db.collection('users').document(uid),
+                  {'currentTeamId': team_id, 'teamMemberships': {team_id: 'member'}}, merge=True)
+        try:
+            batch.commit()
+        except AlreadyExists:
+            raise already_member(team_id)
+        return team_id, team
+
+    team_id, team = _retry_on_conflict(join)
 
     _sync_team_claims(db, uid)
     return {'teamId': team_id, 'name': team.get('name'), 'inviteCode': code,

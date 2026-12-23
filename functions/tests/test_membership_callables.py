@@ -318,6 +318,7 @@ class TestLeaveTeam(_MemberManagementCase):
         real_commit, person = FakeBatch.commit, {'teamId': 'teamA', 'userId': 'bob'}
         start = copy.deepcopy(self.db.docs)
         for name, uid, data in (
+                ('join_team', 'carol', {'inviteCode': 'OLDCODE1'}),
                 ('leave_team', 'bob', {'teamId': 'teamA'}),
                 ('remove_team_member', 'alice', person),
                 ('set_team_member_role', 'alice', {**person, 'role': 'admin'}),
@@ -325,7 +326,7 @@ class TestLeaveTeam(_MemberManagementCase):
             with self.subTest(callable=name):
                 self.db.docs.clear()
                 self.db.docs.update(copy.deepcopy(start))
-                self.claims['bob'] = {'teamA': 'member', 'teamB': 'member'}
+                self.claims.update(bob={'teamA': 'member', 'teamB': 'member'}, carol={})
                 stops = [Aborted('Transaction lock timeout.')]
 
                 def commit(batch):
@@ -333,7 +334,8 @@ class TestLeaveTeam(_MemberManagementCase):
                         raise stops.pop()
                     real_commit(batch)
                 with patch.object(FakeBatch, 'commit', commit), patch('main.fb_auth.get_user'):
-                    self.assertTrue(self.call(name, uid, data)['success'])
+                    self.call(name, uid, data)
+                self.assertEqual(stops, [])
                 self.assertNotEqual(self.db.docs, start)
 
     def test_a_missing_team_is_refused(self):
