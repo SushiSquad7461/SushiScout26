@@ -1370,8 +1370,7 @@ def backfill_event_to_sheets(req: https_fn.CallableRequest) -> dict:
             )
 
         reports_ref = db.collection('matches').where('eventId', '==', event_id)
-        if event_team_id:
-            reports_ref = reports_ref.where('teamId', '==', event_team_id)
+        reports_ref = reports_ref.where('teamId', '==', event_team_id)
 
         tab = _event_tab_name(event_id, event_team_id)
 

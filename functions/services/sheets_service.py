@@ -699,8 +699,6 @@ class SheetsService:
         created_at = report_data.get('createdAt', '')
         if isinstance(created_at, datetime):
             timestamp_str = created_at.strftime('%Y-%m-%d %H:%M:%S')
-        elif hasattr(created_at, 'isoformat'):
-            timestamp_str = created_at.isoformat()
         else:
             timestamp_str = str(created_at)
         
