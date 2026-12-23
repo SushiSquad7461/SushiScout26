@@ -60,6 +60,7 @@ void main() {
       ('12', ['Team 971', 'Team 1254']), // match 12, and team 1254
       ('30', ['Team 1254']),
       ('bOB', ['Team 971']),
+      (' 971 ', ['Team 971']), // a phone keyboard adds a space after a word
     ]) {
       await tester.enterText(find.byType(TextField), query);
       await tester.pumpAndSettle();

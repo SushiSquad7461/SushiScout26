@@ -42,8 +42,8 @@ class MatchSearchDelegate extends SearchDelegate<MatchReport?> {
   }
 
   Widget _buildMatchList(BuildContext context) {
+    final q = query.trim().toLowerCase();
     final filteredMatches = matches.where((match) {
-      final q = query.toLowerCase();
       return match.matchNumber.toString().contains(q) ||
           match.teamNumber.toString().contains(q) ||
           match.scouterName.toLowerCase().contains(q);
