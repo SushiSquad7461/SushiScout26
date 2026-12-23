@@ -1,0 +1,152 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:excel/excel.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:frontend/data/models/match_report.dart';
+import 'package:frontend/data/services/export_service.dart';
+
+/// Runs the real export functions down to the share plugin's channel, so the
+/// file name, type and bytes checked here are the ones the phone receives.
+/// The browser path cannot run on the VM.
+const _shareChannel = MethodChannel('dev.fluttercommunity.plus/share');
+const _pathChannel = MethodChannel('plugins.flutter.io/path_provider');
+
+MatchReport _match({String scouter = 'Zoë Nuñez', String comments = 'ok'}) {
+  return MatchReport(
+    id: 'id-1',
+    matchId: 'qm1',
+    matchNumber: 1,
+    teamNumber: 7461,
+    alliance: 'Red',
+    scouterName: scouter,
+    gameData: const {'auto_fuel': 3},
+    comments: comments,
+    createdAt: DateTime(2026, 1, 1),
+  );
+}
+
+void main() {
+  final binding = TestWidgetsFlutterBinding.ensureInitialized();
+  final messenger = binding.defaultBinaryMessenger;
+  late Directory temp;
+  late List<Map<Object?, Object?>> shares;
+  Object? shareReply;
+
+  setUp(() {
+    temp = Directory.systemTemp.createTempSync('export_test');
+    shares = [];
+    shareReply = 'some.app';
+    messenger.setMockMethodCallHandler(_pathChannel, (_) async => temp.path);
+    messenger.setMockMethodCallHandler(_shareChannel, (call) async {
+      shares.add(call.arguments as Map<Object?, Object?>);
+      final reply = shareReply;
+      if (reply is Exception) throw reply;
+      return reply;
+    });
+  });
+
+  tearDown(() {
+    messenger.setMockMethodCallHandler(_pathChannel, null);
+    messenger.setMockMethodCallHandler(_shareChannel, null);
+    temp.deleteSync(recursive: true);
+  });
+
+  String sharedPath() => (shares.single['paths'] as List).single as String;
+  Uint8List sharedBytes() => File(sharedPath()).readAsBytesSync();
+
+  final exports =
+      <String, (Future<void> Function(List<MatchReport>), String, List<int>)>{
+        'csv': (
+          ExportService.exportToCsv,
+          'text/csv',
+          [0xEF, 0xBB, 0xBF], // UTF-8 byte order mark
+        ),
+        'xlsx': (
+          ExportService.exportToExcel,
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          ascii.encode('PK'),
+        ),
+        'pdf': (
+          ExportService.exportToPdf,
+          'application/pdf',
+          ascii.encode('%PDF'),
+        ),
+      };
+
+  exports.forEach((extension, export) {
+    final (run, mimeType, signature) = export;
+
+    test('$extension: shares one named, typed, non-empty file', () async {
+      await run([_match()]);
+
+      expect(
+        sharedPath().split(RegExp(r'[/\\]')).last,
+        'sushiscout_export.$extension',
+      );
+      expect(shares.single['mimeTypes'], [mimeType]);
+      expect(sharedBytes().take(signature.length), signature);
+      expect(sharedBytes().length, greaterThan(100));
+    });
+
+    test('$extension: a cancelled share is not an error', () async {
+      shareReply = ''; // what the plugin returns for a dismissed sheet
+      await expectLater(run([_match()]), completes);
+    });
+
+    test('$extension: a share that fails is an error', () async {
+      shareReply = PlatformException(code: 'boom');
+      await expectLater(run([_match()]), throwsException);
+    });
+
+    test('$extension: an empty list is an ArgumentError', () async {
+      await expectLater(run(const []), throwsArgumentError);
+      expect(shares, isEmpty);
+    });
+
+    test('$extension: Windows gets a path and a title it can use', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      await run([_match()]);
+
+      // The Windows share API opens no path with a forward slash, and shows
+      // no share window without a title.
+      expect(sharedPath(), '${temp.path}\\sushiscout_export.$extension');
+      expect(shares.single['title'], 'sushiscout_export.$extension');
+      expect(sharedBytes().take(signature.length), signature);
+      File(sharedPath()).deleteSync();
+    });
+  });
+
+  test('csv: is UTF-8 with one byte order mark, so Excel keeps accents', () async {
+    final matches = [_match(comments: 'café, "fast"')];
+    await ExportService.exportToCsv(matches);
+
+    final bytes = sharedBytes();
+    expect(utf8.decode(bytes.sublist(3)), ExportService.buildCsvString(matches));
+    expect(utf8.decode(bytes.sublist(3)), contains('Zoë Nuñez'));
+    expect(bytes[3], ascii.encode('M').single, reason: 'only one mark');
+  });
+
+  test('csv: the shared file still neutralizes formulas', () async {
+    await ExportService.exportToCsv([
+      _match(scouter: '@SUM(A1)', comments: '=1+1'),
+    ]);
+    final text = utf8.decode(sharedBytes().sublist(3));
+    expect(text, contains("'@SUM(A1)"));
+    expect(text, contains("'=1+1"));
+  });
+
+  test('xlsx: the shared file opens and holds the match', () async {
+    await ExportService.exportToExcel([_match()]);
+    final file = Excel.decodeBytes(sharedBytes());
+    // An empty first sheet makes the whole export look empty in a preview.
+    expect(file.tables.keys, ['Matches']);
+    final rows = file['Matches'].rows;
+    expect(rows, hasLength(2));
+    expect(rows[1][3]?.value.toString(), 'Zoë Nuñez');
+  });
+}

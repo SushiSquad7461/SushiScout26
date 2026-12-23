@@ -5,7 +5,13 @@ from unittest.mock import Mock, patch, MagicMock
 import json
 from datetime import datetime
 
-from services.sheets_service import SheetsService, get_sheets_service, FRC_HEADERS, FTC_HEADERS, _col_letter, _rating
+from google.auth.exceptions import TransportError
+from googleapiclient.errors import HttpError
+
+from services.sheets_service import (
+    SheetsService, get_sheets_service, FRC_HEADERS, FTC_HEADERS,
+    ids_with_same_key, report_key, _col_letter, _rating, _row_keys)
+from tests.fakes import http_error
 
 
 class TestColLetter(unittest.TestCase):
@@ -277,105 +283,40 @@ class TestSheetsService(unittest.TestCase):
         result = service.transform_match_report(report_data)
         self.assertEqual(result[12], 'Yes')  # Robot Died
 
-    def test_delete_row(self):
-        """Test deleting a row from the sheet."""
-        with patch('services.sheets_service.build') as mock_build, \
-             patch('services.sheets_service.service_account.Credentials'):
-            mock_service = Mock()
-            mock_build.return_value = mock_service
 
-            mock_get = Mock()
-            mock_get.execute.return_value = {
-                'sheets': [{'properties': {'title': '2026test', 'sheetId': 0}}]
-            }
-            mock_service.spreadsheets().get.return_value = mock_get
+class TestReportKeys(unittest.TestCase):
+    """A row is tied to a report by its Match ID and team number columns."""
 
-            mock_batch = Mock()
-            mock_batch.execute.return_value = {}
-            mock_service.spreadsheets().batchUpdate.return_value = mock_batch
+    def test_only_the_team_number_loses_its_leading_zeros(self):
+        for report_id, key in (
+            ('t1_evt_qm1_254', 't1_evt_qm1_254'),
+            ('t1_evt_qm1_0254', 't1_evt_qm1_254'),
+            ('t1_evt_qm01_254', 't1_evt_qm01_254'),
+            ('t1_evt_qm1_2540', 't1_evt_qm1_2540'),
+            ('t1_evt_00_7', 't1_evt_00_7'),
+            ('t1_evt_qm1_000', 't1_evt_qm1_0'),
+            ('t1_evt_qm1_0a', 't1_evt_qm1_0a'),
+        ):
+            self.assertEqual(report_key(report_id), key)
 
-            service = SheetsService(self.mock_credentials)
-            result = service.delete_row('spreadsheet_id', '2026test', 5)
+    def test_ids_with_same_key(self):
+        self.assertEqual(ids_with_same_key('e_qm1_0254'),
+                         {'e_qm1_254', 'e_qm1_0254', 'e_qm1_00254'})
+        self.assertEqual(ids_with_same_key('e_qm1_12345'), {'e_qm1_12345'})
+        self.assertEqual(ids_with_same_key('no-number'), {'no-number'})
 
-            self.assertTrue(result)
-            mock_service.spreadsheets().batchUpdate.assert_called_once()
+    def test_row_keys(self):
+        for row, key in (
+            (['', '2026waore_qm2', 2, 118], '2026waore_qm2_118'),
+            (['', '2026waore_qm2', 2, 118.0], '2026waore_qm2_118'),
+            (['', '2026waore_qm2', '2', '0118'], '2026waore_qm2_118'),
+            (['', 'legacy_qm1_254', '1', '254'], 'legacy_qm1_254'),
+        ):
+            self.assertIn(key, _row_keys(row))
 
-    def test_find_row_by_report_id(self):
-        """Reconstructs report_id from (matchId, teamNumber) columns.
-
-        Real sheet rows store matchId in column B and teamNumber in
-        column D — the Firestore report_id is the concatenation of the
-        two, never written as-is into any single column.
-        """
-        with patch('services.sheets_service.build') as mock_build, \
-             patch('services.sheets_service.service_account.Credentials'):
-            mock_service = Mock()
-            mock_build.return_value = mock_service
-
-            mock_values = Mock()
-            mock_values.execute.return_value = {
-                'values': [
-                    ['Timestamp', 'Match ID', 'Match #', 'Team #'],
-                    ['2026-02-17 10:00:00', '2026waore_qm1', '1', '254'],
-                    ['2026-02-17 10:15:00', '2026waore_qm2', '2', '118'],
-                    ['2026-02-17 10:30:00', '2026waore_qm3', '3', '254'],
-                ]
-            }
-            mock_service.spreadsheets().values().get.return_value = mock_values
-
-            service = SheetsService(self.mock_credentials)
-            result = service.find_row_by_report_id(
-                'spreadsheet_id', '2026waore', '2026waore_qm2_118'
-            )
-
-            self.assertEqual(result, 3)  # Row 3 (1-indexed, header is row 1)
-
-    def test_find_row_by_report_id_legacy_matchid_column(self):
-        """Falls back to a direct column-B match for any legacy rows
-        that stored the report_id verbatim in the Match ID column."""
-        with patch('services.sheets_service.build') as mock_build, \
-             patch('services.sheets_service.service_account.Credentials'):
-            mock_service = Mock()
-            mock_build.return_value = mock_service
-
-            mock_values = Mock()
-            mock_values.execute.return_value = {
-                'values': [
-                    ['Timestamp', 'Match ID', 'Match #', 'Team #'],
-                    ['2026-02-17 10:00:00', 'legacy_qm1_254', '1', '254'],
-                ]
-            }
-            mock_service.spreadsheets().values().get.return_value = mock_values
-
-            service = SheetsService(self.mock_credentials)
-            result = service.find_row_by_report_id(
-                'spreadsheet_id', '2026waore', 'legacy_qm1_254'
-            )
-
-            self.assertEqual(result, 2)
-
-    def test_find_row_by_report_id_not_found(self):
-        """Test finding a row that doesn't exist."""
-        with patch('services.sheets_service.build') as mock_build, \
-             patch('services.sheets_service.service_account.Credentials'):
-            mock_service = Mock()
-            mock_build.return_value = mock_service
-
-            mock_values = Mock()
-            mock_values.execute.return_value = {
-                'values': [
-                    ['Timestamp', 'Match ID', 'Match #', 'Team #'],
-                    ['2026-02-17 10:00:00', '2026waore_qm1', '1', '254'],
-                ]
-            }
-            mock_service.spreadsheets().values().get.return_value = mock_values
-
-            service = SheetsService(self.mock_credentials)
-            result = service.find_row_by_report_id(
-                'spreadsheet_id', '2026waore', 'nonexistent'
-            )
-
-            self.assertIsNone(result)
+    def test_a_row_without_a_match_id_belongs_to_no_report(self):
+        for row in ([], ['note'], ['', '', 1, 254], ['', None, 1, 254]):
+            self.assertEqual(_row_keys(row), set())
 
 
 class TestGetSheetsService(unittest.TestCase):
@@ -466,6 +407,25 @@ class TestVerifyWriteAccess(unittest.TestCase):
         )
 
         self.assertFalse(svc.verify_write_access('sheet-abc'))
+
+    def test_false_only_for_no_access_and_not_found(self):
+        svc = self._service()
+        execute = svc.service.spreadsheets.return_value.get.return_value.execute
+        for status in (403, 404):
+            execute.side_effect = http_error(status)
+            self.assertFalse(svc.verify_write_access('sheet-abc'))
+        for error in (http_error(429), http_error(500), http_error(503), http_error(400),
+                      http_error(403, reason='rateLimitExceeded')):
+            execute.side_effect = error
+            with self.assertRaises(HttpError):
+                svc.verify_write_access('sheet-abc')
+
+    def test_a_network_error_is_not_a_credentials_error(self):
+        svc = self._service()
+        svc.service.spreadsheets.return_value.get.return_value.execute.side_effect = (
+            TransportError('connection reset'))
+        with self.assertRaises(TransportError):
+            svc.verify_write_access('sheet-abc')
 
 
 if __name__ == '__main__':
@@ -588,7 +548,6 @@ class TestSheetStyling(unittest.TestCase):
     def test_existing_unstyled_tab_gets_styled_once(self):
         svc = self._service()
         svc._style_existing_sheet = Mock()
-        svc._ensure_column_count = Mock()
         get = svc.service.spreadsheets().get
         get().execute.return_value = {'sheets': [{'properties': {
             'title': 'evt', 'sheetId': 3, 'gridProperties': {'columnCount': 25}}}]}
@@ -631,7 +590,7 @@ class TestSheetStyling(unittest.TestCase):
             svc = self._service()
             svc._style_sheet('sid', 7, program)
             col = headers.index('Match ID')
-            self.assertEqual(col, 1)  # find_row_by_report_id reads column B
+            self.assertEqual(col, 1)  # _row_keys reads column B
             hidden = [r['updateDimensionProperties'] for r in self._requests(svc)
                       if r.get('updateDimensionProperties', {}).get('properties', {}).get('hiddenByUser')]
             self.assertEqual([h['range']['startIndex'] for h in hidden], [col])
@@ -639,7 +598,6 @@ class TestSheetStyling(unittest.TestCase):
     def test_unfrozen_tab_with_our_color_is_not_restyled(self):
         svc = self._service()
         svc._style_existing_sheet = Mock()
-        svc._ensure_column_count = Mock()
         svc.service.spreadsheets().get().execute.return_value = {'sheets': [{'properties': {
             'title': 'evt', 'sheetId': 3,
             'gridProperties': {'columnCount': 25},  # user unfroze the header
@@ -651,7 +609,6 @@ class TestSheetStyling(unittest.TestCase):
     def test_a_foreign_tab_color_does_not_count_as_styled(self):
         svc = self._service()
         svc._style_existing_sheet = Mock()
-        svc._ensure_column_count = Mock()
         svc.service.spreadsheets().get().execute.return_value = {'sheets': [{'properties': {
             'title': 'evt', 'sheetId': 3,
             'gridProperties': {'columnCount': 25},

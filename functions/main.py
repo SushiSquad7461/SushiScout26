@@ -1,56 +1,83 @@
 """Main entry point for Firebase Cloud Functions."""
 
 import http.client as _http_client
+import json
+import random
 import re
 import secrets
 import ssl
 import time
 from firebase_functions import https_fn, firestore_fn, logger, options
 from firebase_admin import initialize_app, firestore, auth as fb_auth
-from google.api_core.exceptions import GoogleAPIError
+from google.api_core.exceptions import (
+    Aborted, AlreadyExists, FailedPrecondition, GoogleAPIError, NotFound,
+    RetryError, ServerError, TooManyRequests)
+from google.auth.exceptions import GoogleAuthError, TransportError
 from googleapiclient.errors import HttpError
+from httplib2 import ServerNotFoundError
 
 # Initialize Firebase Admin
 initialize_app()
 
-# Lower-level network failures that a retry usually clears. `retry=True` on the
-# Firestore trigger would be the natural home for this, but firebase-functions
-# 0.6.0 doesn't expose it for firestore_fn, so we self-heal in-code instead.
-# Safe because every sheet operation is idempotent: row identity is resolved by
-# looking the report id up in the sheet on each attempt, so a retry updates the
-# existing row rather than appending a duplicate.
+# Failures that a retry usually clears. `retry=True` on the Firestore trigger
+# would be the natural home for this, but firebase-functions 0.7.0 does not
+# expose it for firestore_fn, so we self-heal in-code instead. Safe because
+# every attempt reads the sheet again: it updates a row that an earlier attempt
+# already wrote, and does not append a duplicate.
 _TRANSIENT_EXCEPTIONS = (
     ssl.SSLError,
     ConnectionError,
     TimeoutError,
     _http_client.RemoteDisconnected,
     _http_client.IncompleteRead,
+    ServerNotFoundError,  # DNS
+    TransportError,       # the network, during a token refresh
+    # Firestore, which the export reads between Sheets calls.
+    Aborted,
+    RetryError,
+    ServerError,
+    TooManyRequests,
 )
 _RETRYABLE_HTTP_STATUS = {429, 500, 502, 503, 504}
 
+# A Firestore trigger can run for 540 s at most. Stop earlier, so that the
+# failure is logged and the lease is released.
+_TRIGGER_BUDGET_SECONDS = 450
+_BACKFILL_BUDGET_SECONDS = 240
+
 
 def _is_transient(exc: Exception) -> bool:
-    """True for network/SSL/5xx errors worth retrying (vs. a permanent failure
-    like bad credentials or an unshared sheet, which a retry can't fix)."""
+    """True for network/SSL/quota/5xx errors worth retrying (vs. a permanent
+    failure like bad credentials or an unshared sheet, which a retry can't fix)."""
     if isinstance(exc, _TRANSIENT_EXCEPTIONS):
         return True
+    if isinstance(exc, GoogleAuthError):
+        return exc.retryable
     if isinstance(exc, HttpError):
-        return getattr(exc.resp, "status", None) in _RETRYABLE_HTTP_STATUS
+        from services.sheets_service import is_rate_limit
+        return exc.resp.status in _RETRYABLE_HTTP_STATUS or is_rate_limit(exc)
     return False
 
 
-def _retry_transient(fn, *, attempts: int = 3, base_delay: float = 0.5):
-    """Run fn(), retrying on transient errors with exponential backoff.
+def _retry_transient(fn, *, attempts: int = 8, base_delay: float = 1.0,
+                     max_delay: float = 32.0, deadline: float | None = None):
+    """Run fn(), retrying on transient errors.
 
-    Re-raises immediately for non-transient errors and after the final attempt.
+    Uses the truncated exponential backoff with jitter that Google documents
+    for the Sheets quota. That quota refills once per minute, and the default
+    attempts wait for about 95 seconds in total, so they outlast an empty one.
+
+    Re-raises immediately for non-transient errors, after the final attempt,
+    and when the next attempt would start after `deadline`.
     """
     for attempt in range(1, attempts + 1):
         try:
             return fn()
         except Exception as e:  # noqa: BLE001 — classified by _is_transient
-            if attempt >= attempts or not _is_transient(e):
+            delay = min(base_delay * 2 ** (attempt - 1), max_delay) + random.random()
+            too_late = deadline is not None and time.time() + delay > deadline
+            if attempt >= attempts or too_late or not _is_transient(e):
                 raise
-            delay = base_delay * (2 ** (attempt - 1))
             logger.warn(
                 f"Transient Sheets API error (attempt {attempt}/{attempts}), "
                 f"retrying in {delay:.1f}s: {e}"
@@ -87,15 +114,11 @@ def _resolve_event_program_type(event_id: str, report_data: dict | None = None) 
     """Resolve programType for an event. The event doc is authoritative
     so the sheet schema doesn't get locked to FRC just because a match
     was written without programType."""
-    try:
-        event_doc = get_db().collection('events').document(event_id).get()
-        if event_doc.exists:
-            event_data = event_doc.to_dict() or {}
-            program_type = event_data.get('programType')
-            if program_type:
-                return program_type
-    except Exception as e:
-        logger.warn(f"Failed to read event {event_id} for programType: {e}")
+    event_doc = get_db().collection('events').document(event_id).get()
+    if event_doc.exists:
+        program_type = (event_doc.to_dict() or {}).get('programType')
+        if program_type:
+            return program_type
 
     if report_data:
         return report_data.get('programType') or 'FRC'
@@ -109,12 +132,9 @@ def _resolve_team_id(event_id: str, report_data: dict | None = None) -> str:
     if report_data and report_data.get('teamId'):
         return report_data['teamId']
 
-    try:
-        event_doc = get_db().collection('events').document(event_id).get()
-        if event_doc.exists:
-            return (event_doc.to_dict() or {}).get('teamId') or ''
-    except Exception as e:
-        logger.warn(f"Failed to read event {event_id} for teamId: {e}")
+    event_doc = get_db().collection('events').document(event_id).get()
+    if event_doc.exists:
+        return (event_doc.to_dict() or {}).get('teamId') or ''
 
     return ''
 
@@ -139,16 +159,15 @@ def _team_id_from_claim(event_id: str, auth_token: dict | None) -> str:
 def _get_team_sheet_id(team_id: str) -> str:
     """The team's own spreadsheet id, or '' when export isn't configured.
 
-    Sheets export is opt-in: an unset id is a normal state, not an error."""
+    Sheets export is opt-in: an unset id is a normal state, not an error. A
+    failed read is an error: to report it as "not configured" would skip the
+    export without a trace."""
     if not team_id:
         return ''
 
-    try:
-        doc = get_db().collection('teamSettings').document(team_id).get()
-        if doc.exists:
-            return (doc.to_dict() or {}).get('googleSheetId') or ''
-    except Exception as e:
-        logger.warn(f"Failed to read teamSettings/{team_id}: {e}")
+    doc = get_db().collection('teamSettings').document(team_id).get()
+    if doc.exists:
+        return (doc.to_dict() or {}).get('googleSheetId') or ''
 
     return ''
 
@@ -164,57 +183,134 @@ def _event_tab_name(event_id: str, team_id: str) -> str:
     return event_id
 
 
-def _delete_sheet_row_for_report(
-    event_id: str, report_id: str, report_data: dict | None = None
-) -> None:
-    """Remove a report's row from its team's sheet.
-    Used for hard deletes and for soft-delete transitions."""
-    from services.sheets_service import get_sheets_service
+def _is_schedule_shaped(report_data: dict) -> bool:
+    """True for a schedule entry in /matches. TBA/FTC sync used to write them
+    there (now /schedules), and legacy deploys may have left some behind."""
+    return bool(report_data.get('compLevel')) and not report_data.get('scouterName')
 
-    team_id = _resolve_team_id(event_id, report_data)
-    spreadsheet_id = _get_team_sheet_id(team_id)
 
-    if not spreadsheet_id:
-        logger.debug(
-            f"No sheet configured for team {team_id!r}; skipping delete of {report_id}"
-        )
-        return
+def _load_reports(report_ids) -> dict:
+    """The current data of each report, by document id. None means no document.
 
-    tab = _event_tab_name(event_id, team_id)
-    sheets_service = get_sheets_service()
+    Includes the documents whose rows look the same as a requested one."""
+    from services.sheets_service import ids_with_same_key
 
-    # A team that connects a sheet mid-competition can be asked to delete a
-    # match that predates the tab's existence. Unlike sync_report_to_sheets,
-    # this path must not create the tab just to look inside it — a missing
-    # tab means there is nothing to delete, not an error.
-    if not sheets_service.sheet_exists(spreadsheet_id, tab):
-        logger.debug(
-            f"Sheet tab {tab!r} does not exist; nothing to delete for {report_id}"
-        )
-        return
+    db = get_db()
+    ids = {same for report_id in report_ids for same in ids_with_same_key(report_id)}
+    refs = [db.collection('matches').document(i) for i in sorted(ids)]
+    return {snap.id: snap.to_dict() for snap in db.get_all(refs)} if refs else {}
 
-    row_number = sheets_service.find_row_by_report_id(spreadsheet_id, tab, report_id)
 
-    if row_number is None:
-        logger.info(f"Report {report_id} not present in sheet tab {tab}; nothing to delete")
-        return
+def _export_documents(spreadsheet_id: str, tab: str, event_id: str, team_id: str,
+                      docs: dict, check) -> dict:
+    """Make a tab agree with `docs` (document id -> data, or None if deleted).
 
-    if sheets_service.delete_row(spreadsheet_id, tab, row_number):
-        logger.info(f"Deleted row {row_number} for report {report_id}")
-    else:
-        logger.warn(f"Failed to delete row {row_number} for report {report_id}")
+    A live report gets exactly one row. A trashed or deleted one gets none. The
+    caller must hold the tab's lease; `check` raises if it is gone."""
+    from services.sheets_service import get_sheets_service, report_key
+
+    live = {
+        report_id: data for report_id, data in docs.items()
+        if data and not data.get('isDeleted') and not _is_schedule_shaped(data)
+        and (data.get('teamId') or team_id) == team_id
+        and _event_tab_name(data.get('eventId') or '', team_id) == tab
+    }
+    # The event doc is authoritative for programType — the match doc's field
+    # may be missing (legacy writes, external admin writes) which used to
+    # silently force the sheet to FRC columns on first sync of an FTC event.
+    program_type = _resolve_event_program_type(event_id, next(iter(live.values()), None))
+    service = get_sheets_service()
+
+    rows, unreadable = {}, set()
+    for report_id, data in sorted(docs.items()):
+        # The id of a schedule entry can equal the Match ID of real rows.
+        if data and _is_schedule_shaped(data):
+            continue
+        key = report_key(report_id)
+        rows.setdefault(key, [])
+        if report_id in live:
+            try:
+                rows[key].append(service.report_row(
+                    report_id, {**data, 'programType': program_type}))
+            except Exception as e:
+                logger.error(f"Failed to sync report {report_id}: {e}")
+                unreadable.add(key)
+    # A report we cannot convert keeps the row it has.
+    for key in unreadable:
+        del rows[key]
+
+    removed = service.sync_rows(spreadsheet_id, tab, program_type, rows, check)
+    synced = sum(map(len, rows.values()))
+    return {'synced': synced, 'failed': len(live) - synced, 'removed': removed}
+
+
+def _export_in_lease(spreadsheet_id: str, tab: str, export, *, budget: float,
+                     report_id: str | None = None) -> dict | None:
+    """Run `export(waiting_report_ids, check)` as the only writer of a tab.
+
+    With a `report_id`, returns None if another instance exported that report
+    while we waited for the lease."""
+    from services.sheet_lease import LeaseLostError, TabLease
+
+    deadline = time.time() + budget
+    lease = TabLease(get_db(), spreadsheet_id, tab)
+    if report_id:
+        _retry_transient(lambda: lease.mark(report_id), deadline=deadline)
+
+    def run(report_ids):
+        def attempt():
+            lease.check()
+            return export(report_ids, lease.check)
+        # The deadline is the limit, not the number of attempts: no other event
+        # may come to repeat this export.
+        return _retry_transient(attempt, attempts=100, deadline=deadline)
+
+    while True:
+        waiting = lease.acquire(deadline, report_id)
+        if waiting is None:
+            return None
+        # Marks that stay behind after a failure are exported with the next
+        # report of this tab, so an outage delays rows but does not lose them.
+        done = {}
+        try:
+            try:
+                result = run(list(waiting))
+                done = waiting
+            except Exception as e:
+                if (isinstance(e, LeaseLostError) or _is_transient(e)
+                        or report_id not in waiting):
+                    raise
+                # Sheets refused the batch. That can be the fault of another
+                # report, so try ours alone. Drop our mark either way: a report
+                # that Sheets always refuses must not block the others.
+                done = {report_id: waiting[report_id]}
+                if len(waiting) == 1:
+                    raise
+                result = run([report_id])
+            return result
+        except LeaseLostError:
+            logger.warn(f"Lost the lease on tab {tab}; waiting for it again")
+        finally:
+            try:
+                _retry_transient(lambda: lease.release(done), attempts=4)
+            except Exception as e:
+                # The lease expires on its own, and a second export of the same
+                # reports changes nothing.
+                logger.warn(f"Could not release the lease on tab {tab}: {e}")
 
 
 def sync_report_to_sheets(event_id: str, report_id: str, report_data: dict) -> None:
-    """Push a single match report to its team's spreadsheet.
+    """Bring a report's row in its team's spreadsheet up to date.
+
+    `report_data` only tells which team owns the report. What gets written is
+    the document as it is NOW, because Firestore events can arrive late and out
+    of order: a live report gets one row, a trashed or deleted one gets none.
 
     Row identity is resolved against the sheet itself rather than a tracker
     collection: the sheet is the only record of what is in the sheet, so
     there is no second store that can drift out of agreement with it."""
-    from services.sheets_service import get_sheets_service
-
-    team_id = _resolve_team_id(event_id, report_data)
-    spreadsheet_id = _get_team_sheet_id(team_id)
+    team_id = _retry_transient(lambda: _resolve_team_id(event_id, report_data))
+    spreadsheet_id = _retry_transient(lambda: _get_team_sheet_id(team_id))
 
     if not spreadsheet_id:
         logger.debug(
@@ -224,30 +320,19 @@ def sync_report_to_sheets(event_id: str, report_id: str, report_data: dict) -> N
 
     tab = _event_tab_name(event_id, team_id)
 
-    # The event doc is authoritative for programType — the match doc's field
-    # may be missing (legacy writes, external admin writes) which used to
-    # silently force the sheet to FRC columns on first sync of an FTC event.
-    program_type = _resolve_event_program_type(event_id, report_data)
-
-    def _do_sync():
-        sheets_service = get_sheets_service()
-        sheets_service.get_or_create_sheet(spreadsheet_id, tab, program_type)
-
-        row_data = sheets_service.transform_match_report(report_data)
-        row_number = sheets_service.find_row_by_report_id(spreadsheet_id, tab, report_id)
-
-        if row_number is not None:
-            sheets_service.update_row(spreadsheet_id, tab, row_number, row_data)
-            logger.info(f"Updated report {report_id} in row {row_number}")
-        else:
-            row_number = sheets_service.append_row(spreadsheet_id, tab, row_data)
-            logger.info(f"Appended report {report_id} to row {row_number}")
+    def export(report_ids, check):
+        return _export_documents(
+            spreadsheet_id, tab, event_id, team_id, _load_reports(report_ids), check)
 
     try:
-        _retry_transient(_do_sync)
+        result = _export_in_lease(
+            spreadsheet_id, tab, export,
+            budget=_TRIGGER_BUDGET_SECONDS, report_id=report_id)
     except Exception as e:
         logger.error(f"Failed to sync report {report_id}: {str(e)}")
         raise
+    logger.info(f"Report {report_id} is up to date in tab {tab}: "
+                f"{result or 'exported by another instance'}")
 
 
 @firestore_fn.on_document_written(
@@ -268,7 +353,14 @@ def sync_report_to_sheets(event_id: str, report_id: str, report_data: dict) -> N
     # row from the sheet). concurrency=1 means only one thread ever touches
     # the connection; Firebase scales OUT to more instances for parallel load,
     # each with its own process and its own connection.
+    #
+    # Do not cap max_instances to make the writers of a tab take turns: this
+    # trigger has no redelivery, so an event that finds every instance busy can
+    # be lost. The lease in services/sheet_lease.py makes them take turns.
     concurrency=1,
+    # The maximum for a trigger. An instance can wait for the lease, and for
+    # the Sheets quota, which refills once per minute.
+    timeout_sec=540,
 )
 def on_match_written(event: firestore_fn.Event):
     """Trigger when a match report is created, updated, or deleted in Firestore."""
@@ -288,55 +380,24 @@ def on_match_written(event: firestore_fn.Event):
         logger.warn(f"Match {report_id} has no eventId, skipping sync")
         return
 
-    # Schedule docs from TBA/FTC sync now live in /schedules, but legacy
-    # deploys may have left schedule entries (identified by compLevel and
-    # no scouterName) in /matches. Don't push them to Sheets.
     payload = data_after or data_before or {}
-    if payload.get('compLevel') and not payload.get('scouterName'):
+    if _is_schedule_shaped(payload):
         logger.info(
             f"Skipping schedule-shaped doc {report_id} in matches collection"
         )
         return
 
-    if data_before and not data_after:
-        logger.info(f"Processing hard-deleted match report: {report_id} for event {event_id}")
-        try:
-            _delete_sheet_row_for_report(event_id, report_id, data_before)
-        except Exception as e:
-            logger.error(f"Failed to sync delete for report {report_id}: {str(e)}")
-    elif not data_before and data_after:
-        # Newly created document. If it's created already-deleted (rare,
-        # e.g. import of a soft-deleted record), skip pushing it to Sheets.
-        if data_after.get('isDeleted'):
-            logger.info(f"New match {report_id} is soft-deleted, skipping Sheets sync")
-            return
+    if data_after and data_after.get('isDeleted') and (
+            not data_before or data_before.get('isDeleted')):
+        # Created in the trash (rare, e.g. an import), or edited while in the
+        # trash. The move to the trash removed the row already.
+        logger.info(f"Match {report_id} is in the trash, skipping Sheets sync")
+        return
 
-        logger.info(f"Processing new match report: {report_id} for event {event_id}")
-        sync_report_to_sheets(event_id, report_id, data_after)
-    elif data_before and data_after:
-        was_deleted = bool(data_before.get('isDeleted'))
-        is_deleted = bool(data_after.get('isDeleted'))
-
-        if is_deleted and not was_deleted:
-            # Soft delete (trash): remove the row from Sheets so trashed
-            # matches don't keep showing up in analysis views.
-            logger.info(f"Processing soft-deleted match report: {report_id} for event {event_id}")
-            try:
-                _delete_sheet_row_for_report(event_id, report_id, data_after)
-            except Exception as e:
-                logger.error(f"Failed to sync soft delete for report {report_id}: {str(e)}")
-            return
-
-        if is_deleted:
-            # Already soft-deleted; ignore further updates (e.g. metadata
-            # edits on a trashed match) instead of re-appending the row.
-            logger.info(f"Ignoring update to soft-deleted match {report_id}")
-            return
-
-        # Restore (was_deleted -> not is_deleted) lands here too: the row was
-        # removed on trash, so find_row_by_report_id misses and re-appends.
-        logger.info(f"Processing updated match report: {report_id} for event {event_id}")
-        sync_report_to_sheets(event_id, report_id, data_after)
+    # Create, edit, trash, restore, and hard delete all end here: the export
+    # looks at the document itself to decide whether it gets a row.
+    logger.info(f"Processing match report: {report_id} for event {event_id}")
+    sync_report_to_sheets(event_id, report_id, payload)
 
 
 def _generate_invite_code() -> str:
@@ -344,11 +405,39 @@ def _generate_invite_code() -> str:
     return ''.join(secrets.choice(chars) for _ in range(8))
 
 
+_MAX_CLAIMS_LENGTH = 1000
+
+
 def _set_team_claims(uid: str, memberships: dict) -> None:
     """Mirror a user's team memberships into their auth token. The claim is
     the ONLY membership signal Firestore rules trust, and it is written only
     here (server-side) — clients cannot forge it."""
-    fb_auth.set_custom_user_claims(uid, {'teams': memberships})
+    # Auth rejects a claim over 1000 characters, which is about 30 teams. Drop
+    # the teams that do not fit instead of failing: otherwise a member could
+    # create that many teams, and nobody could remove them from this one.
+    memberships = dict(memberships)
+    while len(json.dumps({'teams': memberships})) > _MAX_CLAIMS_LENGTH:
+        dropped, _ = memberships.popitem()
+        logger.warn(f"Claim for {uid} is full; left out team {dropped}")
+    try:
+        fb_auth.set_custom_user_claims(uid, {'teams': memberships})
+    except fb_auth.UserNotFoundError:
+        # The account was deleted, so it holds no claim. An admin must still
+        # be able to remove that member from the team.
+        logger.info(f"No account for {uid}; no claim to update")
+
+
+def _require_room_in_claim(db, uid: str, team_id: str, role: str) -> None:
+    """Refuse a create or join that would not fit in the user's claim.
+
+    _set_team_claims drops teams from a claim that is too long, and the team
+    it drops can be one the user relies on. Call this before the write."""
+    memberships = {**_user_memberships(db, uid), team_id: role}
+    if len(json.dumps({'teams': memberships})) > _MAX_CLAIMS_LENGTH:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.RESOURCE_EXHAUSTED,
+            "You are in too many teams. Ask an admin of one to remove you, "
+            "then try again.")
 
 
 def _user_memberships(db, uid: str) -> dict:
@@ -358,9 +447,26 @@ def _user_memberships(db, uid: str) -> dict:
     return dict((snap.to_dict() or {}).get('teamMemberships') or {})
 
 
+def _sync_team_claims(db, uid: str) -> None:
+    """Set a user's claim to the memberships stored in their user document.
+
+    Call this after the write commits. It reads the document again after it
+    sets the claim, and repeats if the memberships changed in between. Without
+    that check, a create or join that overlaps a removal could write its older
+    list last, and give the removed team back."""
+    memberships = _user_memberships(db, uid)
+    for _ in range(5):
+        _set_team_claims(uid, memberships)
+        latest = _user_memberships(db, uid)
+        if latest == memberships:
+            return
+        memberships = latest
+    logger.warn(f"Memberships of {uid} kept changing while the claim was set")
+
+
 @https_fn.on_call()
 def create_team(req: https_fn.CallableRequest) -> dict:
-    """Create a team, make the caller its admin, and set their claim."""
+    """Create a team, make the caller its owner, and set their claim."""
     if not req.auth:
         raise https_fn.HttpsError(https_fn.FunctionsErrorCode.UNAUTHENTICATED, "Must be authenticated")
     data = req.data or {}
@@ -377,24 +483,26 @@ def create_team(req: https_fn.CallableRequest) -> dict:
 
     team_ref = db.collection('teams').document()
     team_id = team_ref.id
+    _require_room_in_claim(db, uid, team_id, 'admin')
     now = firestore.SERVER_TIMESTAMP
-    memberships = _user_memberships(db, uid)
-    memberships[team_id] = 'admin'
 
     batch = db.batch()
     batch.set(team_ref, {
         'name': name, 'inviteCode': invite_code, 'createdBy': uid,
-        'createdAt': now, 'isMasterTeam': is_master, 'memberCount': 1,
+        'ownerId': uid, 'createdAt': now, 'isMasterTeam': is_master, 'memberCount': 1,
     })
     batch.set(team_ref.collection('members').document(uid),
               {'role': 'admin', 'userId': uid, 'joinedAt': now})
+    # merge=True merges the nested map, so this adds one entry. Do not write
+    # the whole map: a stale copy would restore a team the user just left.
     batch.set(db.collection('users').document(uid),
-              {'currentTeamId': team_id, 'teamMemberships': memberships}, merge=True)
+              {'currentTeamId': team_id, 'teamMemberships': {team_id: 'admin'}}, merge=True)
     batch.commit()
 
-    _set_team_claims(uid, memberships)
+    _sync_team_claims(db, uid)
     return {'teamId': team_id, 'name': name, 'inviteCode': invite_code,
-            'createdBy': uid, 'isMasterTeam': is_master, 'memberCount': 1}
+            'createdBy': uid, 'ownerId': uid, 'isMasterTeam': is_master,
+            'memberCount': 1}
 
 
 @https_fn.on_call()
@@ -409,38 +517,101 @@ def join_team(req: https_fn.CallableRequest) -> dict:
     uid = req.auth.uid
     db = get_db()
 
+    invalid_code = https_fn.HttpsError(
+        https_fn.FunctionsErrorCode.NOT_FOUND, "Invalid invite code")
+
+    def already_member() -> https_fn.HttpsError:
+        # An earlier call can commit the join and then fail to set the claim.
+        # Repair the claim here, or that person can never use the team.
+        if team_id in _user_memberships(db, uid):
+            _sync_team_claims(db, uid)
+        return https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.ALREADY_EXISTS, "Already a member of this team")
+
     teams = list(db.collection('teams').where('inviteCode', '==', code).limit(1).get())
     if not teams:
-        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "Invalid invite code")
-    team_doc = teams[0]
-    team_id = team_doc.id
-    team = team_doc.to_dict() or {}
-
+        raise invalid_code
+    team_id = teams[0].id
     team_ref = db.collection('teams').document(team_id)
     member_ref = team_ref.collection('members').document(uid)
     if member_ref.get().exists:
-        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.ALREADY_EXISTS, "Already a member of this team")
-
-    memberships = _user_memberships(db, uid)
-    memberships[team_id] = 'member'
+        raise already_member()
+    # Check the code again, and keep this read after the member read.
+    # remove_team_member deletes the member document and changes the code in
+    # one commit. If that commit is what cleared the member document, this read
+    # finds the new code, and the removed person does not get back in.
+    team = team_ref.get().to_dict() or {}
+    if team.get('inviteCode') != code:
+        raise invalid_code
+    _require_room_in_claim(db, uid, team_id, 'member')
 
     batch = db.batch()
-    batch.set(member_ref, {'role': 'member', 'userId': uid, 'joinedAt': firestore.SERVER_TIMESTAMP})
+    # `create` fails if the document exists, so a double tap counts once. Do
+    # not use a transaction that reads the team: a whole team joins at the same
+    # time, and the calls would block each other.
+    batch.create(member_ref, {'role': 'member', 'userId': uid,
+                              'joinedAt': firestore.SERVER_TIMESTAMP})
     batch.update(team_ref, {'memberCount': firestore.Increment(1)})
+    # A removed member who has the new code was invited back.
+    batch.delete(team_ref.collection('removedMembers').document(uid))
     batch.set(db.collection('users').document(uid),
-              {'currentTeamId': team_id, 'teamMemberships': memberships}, merge=True)
-    batch.commit()
+              {'currentTeamId': team_id, 'teamMemberships': {team_id: 'member'}}, merge=True)
+    try:
+        batch.commit()
+    except AlreadyExists:
+        raise already_member()
 
-    _set_team_claims(uid, memberships)
+    _sync_team_claims(db, uid)
     return {'teamId': team_id, 'name': team.get('name'), 'inviteCode': code,
-            'createdBy': team.get('createdBy'),
+            'createdBy': team.get('createdBy'), 'ownerId': _team_owner(team),
             'isMasterTeam': team.get('isMasterTeam', False),
             'memberCount': team.get('memberCount', 0) + 1}
 
 
+def _user_without_team(user_snap, team_id: str) -> dict:
+    """The write that takes one team out of a user document. Use merge=True.
+
+    The team's entry needs an explicit DELETE_FIELD. A merge write combines
+    nested maps, so writing back a map without the team keeps the stored
+    entry, and the next create_team or join_team puts it in the claim again."""
+    user = (user_snap.to_dict() or {}) if user_snap.exists else {}
+    current = user.get('currentTeamId')
+    if current == team_id:
+        others = (t for t in user.get('teamMemberships') or {} if t != team_id)
+        current = next(others, None)
+    return {
+        'currentTeamId': current,
+        'teamMemberships': {team_id: firestore.DELETE_FIELD},
+    }
+
+
+def _team_owner(team: dict) -> str | None:
+    """The uid of the person who owns a team.
+
+    The owner is also an admin, and only they can change who the admins are.
+    A team from before the owner role has no ownerId. Its creator owns it: at
+    that time only the creator could be an admin, and could not leave."""
+    return team.get('ownerId') or team.get('createdBy')
+
+
+def _retry_on_conflict(attempt):
+    """Run `attempt`, and run it again if its write precondition fails.
+
+    That happens when another call changed a document after `attempt` read it.
+    `attempt` must read and check everything itself."""
+    for _ in range(5):
+        try:
+            return attempt()
+        except (FailedPrecondition, NotFound):
+            continue
+    raise https_fn.HttpsError(https_fn.FunctionsErrorCode.ABORTED,
+                              "The team is busy. Try again in a moment.")
+
+
 @https_fn.on_call()
 def leave_team(req: https_fn.CallableRequest) -> dict:
-    """Leave a team. Blocks the last admin from orphaning the team."""
+    """Leave a team. The owner must transfer the team first, so that a team
+    always has somebody who can manage it."""
     if not req.auth:
         raise https_fn.HttpsError(https_fn.FunctionsErrorCode.UNAUTHENTICATED, "Must be authenticated")
     team_id = (req.data or {}).get('teamId')
@@ -450,37 +621,39 @@ def leave_team(req: https_fn.CallableRequest) -> dict:
     db = get_db()
 
     team_ref = db.collection('teams').document(team_id)
-    team_snap = team_ref.get()
-    if not team_snap.exists:
-        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "Team not found")
-    team = team_snap.to_dict() or {}
-
     member_ref = team_ref.collection('members').document(uid)
-    member_snap = member_ref.get()
-    if not member_snap.exists:
-        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.PERMISSION_DENIED, "Not a member of this team")
-    if (member_snap.to_dict() or {}).get('role') == 'admin':
-        admins = list(team_ref.collection('members').where('role', '==', 'admin').get())
-        if len(admins) <= 1:
+    user_ref = db.collection('users').document(uid)
+
+    def leave() -> str | None:
+        # Read the member before the team. A transfer changes both in one
+        # commit, so this either finds the new owner here or fails below.
+        member_snap = member_ref.get()
+        team_snap = team_ref.get()
+        if not team_snap.exists:
+            raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "Team not found")
+        if not member_snap.exists:
+            # An earlier call can commit the leave and then fail to set the
+            # claim, which would keep this person's access to the team.
+            _sync_team_claims(db, uid)
+            raise https_fn.HttpsError(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                                      "Not a member of this team")
+        if _team_owner(team_snap.to_dict() or {}) == uid:
             raise https_fn.HttpsError(https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
-                                      "The last admin cannot leave the team")
+                                      "Transfer ownership before you leave the team")
+        user_update = _user_without_team(user_ref.get(), team_id)
 
-    user_snap = db.collection('users').document(uid).get()
-    user_data = user_snap.to_dict() or {} if user_snap.exists else {}
-    memberships = dict(user_data.get('teamMemberships') or {})
-    memberships.pop(team_id, None)
-    current = user_data.get('currentTeamId')
-    new_current = current if current != team_id else next(iter(memberships), None)
+        batch = db.batch()
+        # The precondition also makes a double tap count once.
+        batch.delete(member_ref, option=db.write_option(
+            last_update_time=member_snap.update_time))
+        batch.update(team_ref, {'memberCount': firestore.Increment(-1)})
+        batch.set(user_ref, user_update, merge=True)
+        batch.commit()
+        return user_update['currentTeamId']
 
-    batch = db.batch()
-    batch.delete(member_ref)
-    batch.update(team_ref, {'memberCount': firestore.Increment(-1)})
-    batch.set(db.collection('users').document(uid),
-              {'currentTeamId': new_current, 'teamMemberships': memberships}, merge=True)
-    batch.commit()
-
-    _set_team_claims(uid, memberships)
-    return {'success': True, 'currentTeamId': new_current}
+    current_team_id = _retry_on_conflict(leave)
+    _sync_team_claims(db, uid)
+    return {'success': True, 'currentTeamId': current_team_id}
 
 
 def _unique_invite_code(db) -> str:
@@ -505,19 +678,7 @@ def regenerate_invite_code(req: https_fn.CallableRequest) -> dict:
     isTeamMember(teamId)` with no field allowlist. It also generated the code
     with dart:math Random() over 6 chars and skipped the uniqueness check.
     Rules now deny all client writes to the team doc; this is the only path."""
-    if not req.auth:
-        raise https_fn.HttpsError(
-            https_fn.FunctionsErrorCode.UNAUTHENTICATED, "Must be authenticated")
-
-    team_id = (req.data or {}).get('teamId') or ''
-    if not team_id:
-        raise https_fn.HttpsError(
-            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Missing teamId")
-
-    if not _is_team_admin(req.auth.token, team_id):
-        raise https_fn.HttpsError(
-            https_fn.FunctionsErrorCode.PERMISSION_DENIED,
-            "Only a team admin can regenerate the invite code")
+    team_id = _require_admin_of_team(req)
 
     db = get_db()
     team_ref = db.collection('teams').document(team_id)
@@ -565,6 +726,283 @@ def _is_team_admin(auth_token: dict | None, team_id: str) -> bool:
     return teams.get(team_id) == 'admin'
 
 
+def _is_admin_record(member_snap) -> bool:
+    """True if a team member document names a current admin."""
+    return member_snap.exists and (member_snap.to_dict() or {}).get('role') == 'admin'
+
+
+def _require_admin_of_team(req: https_fn.CallableRequest) -> str:
+    """The request's teamId, once the caller is proven to be its admin.
+
+    Use this in every admin-only callable. A claim can be up to an hour older
+    than the membership, and the owner may have demoted or removed the caller
+    since, so this checks the member document too."""
+    if not req.auth:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.UNAUTHENTICATED, "Must be authenticated")
+
+    team_id = (req.data or {}).get('teamId')
+    if not isinstance(team_id, str) or not team_id:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Missing teamId")
+
+    if not _is_team_admin(req.auth.token, team_id) or not _is_admin_record(
+            get_db().collection('teams').document(team_id)
+            .collection('members').document(req.auth.uid).get()):
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+            "Only a team admin can do that")
+    return team_id
+
+
+def _require_owner(team_ref, uid: str) -> None:
+    """Refuse everybody except the team's owner.
+
+    Read the target's member document before you call this. A transfer changes
+    the team and the new owner's member document in one commit, so a write that
+    requires an unchanged member document then cannot act on a new owner."""
+    if _team_owner(team_ref.get().to_dict() or {}) != uid:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+            "Only the team owner can do that")
+
+
+def _member_argument(req: https_fn.CallableRequest) -> str:
+    """The request's userId. It becomes a document id and an Auth uid."""
+    user_id = req.data.get('userId')
+    if (not isinstance(user_id, str) or not user_id or '/' in user_id
+            or len(user_id) > 128):
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Missing or invalid userId")
+    return user_id
+
+
+@https_fn.on_call()
+def list_team_members(req: https_fn.CallableRequest) -> dict:
+    """List a team's members with names. Admin-only.
+
+    Member documents hold only a user id and a role, and a client can read
+    only its own user document. The names and email addresses come from
+    Firebase Auth, so this must not be open to plain members."""
+    team_id = _require_admin_of_team(req)
+    docs = get_db().collection('teams').document(team_id).collection('members').get()
+    roles = {doc.id: (doc.to_dict() or {}).get('role') or 'member' for doc in docs}
+
+    accounts = {}
+    uids = list(roles)
+    for start in range(0, len(uids), 100):  # get_users accepts at most 100
+        found = fb_auth.get_users(
+            [fb_auth.UidIdentifier(uid) for uid in uids[start:start + 100]])
+        accounts.update({user.uid: user for user in found.users})
+
+    members = [{
+        'userId': uid,
+        'role': role,
+        'displayName': getattr(accounts.get(uid), 'display_name', None) or '',
+        'email': getattr(accounts.get(uid), 'email', None) or '',
+    } for uid, role in roles.items()]
+    members.sort(key=lambda m: (
+        m['role'] != 'admin', (m['displayName'] or m['email']).lower()))
+    return {'members': members}
+
+
+@https_fn.on_call()
+def remove_team_member(req: https_fn.CallableRequest) -> dict:
+    """Remove another person from a team. Admin-only, and only the owner can
+    remove an admin.
+
+    Deleting the member document is not enough, because three things could
+    let the person back in:
+      - The invite code. They know it, so the same commit changes it.
+      - Their claim. It is updated here, but a token they already hold stays
+        valid for up to an hour. The `removedMembers` marker makes the rules
+        refuse that token's writes, and its reads of the new invite code.
+      - The entry in their user document. See _user_without_team."""
+    team_id = _require_admin_of_team(req)
+    user_id = _member_argument(req)
+    if user_id == req.auth.uid:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+            "You can't remove yourself from the team")
+
+    db = get_db()
+    team_ref = db.collection('teams').document(team_id)
+    caller_ref = team_ref.collection('members').document(req.auth.uid)
+    member_ref = team_ref.collection('members').document(user_id)
+    user_ref = db.collection('users').document(user_id)
+    new_code = _unique_invite_code(db)
+
+    def removable_member():
+        """The person's member document, if the caller may remove them."""
+        member_snap = member_ref.get()  # before the team, see _require_owner
+        if not _is_admin_record(caller_ref.get()):
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                "Only a team admin can do that")
+        if not member_snap.exists:
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.NOT_FOUND,
+                "That person is not in this team")
+        # The owner is an admin too, and cannot pass this check for themselves,
+        # because the caller is never the target. So nobody removes the owner.
+        if _is_admin_record(member_snap) and _team_owner(
+                team_ref.get().to_dict() or {}) != req.auth.uid:
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                "Only the team owner can remove an admin")
+        return member_snap
+
+    def remove() -> None:
+        member_snap = removable_member()
+        user_update = _user_without_team(user_ref.get(), team_id)
+
+        now = firestore.SERVER_TIMESTAMP
+        batch = db.batch()
+        # Do not use a transaction here. Two removals of the same person would
+        # each lock the documents that the other one must write.
+        batch.delete(member_ref, option=db.write_option(
+            last_update_time=member_snap.update_time))
+        batch.set(team_ref.collection('removedMembers').document(user_id),
+                  {'removedAt': now, 'removedBy': req.auth.uid})
+        batch.update(team_ref, {
+            'memberCount': firestore.Increment(-1),
+            'inviteCode': new_code,
+            'updatedAt': now,
+        })
+        batch.set(user_ref, user_update, merge=True)
+        batch.commit()
+
+    removable_member()
+
+    # Take the claim away first. If this call fails, nothing changed and the
+    # admin can try again. In the other order, a failure would leave a person
+    # who is no longer listed but still has access.
+    remaining = _user_memberships(db, user_id)
+    remaining.pop(team_id, None)
+    _set_team_claims(user_id, remaining)
+    try:
+        _retry_on_conflict(remove)
+    finally:
+        _sync_team_claims(db, user_id)
+
+    logger.info(f"User {user_id} removed from team {team_id} by {req.auth.uid}")
+    return {'success': True, 'inviteCode': new_code}
+
+
+@https_fn.on_call()
+def set_team_member_role(req: https_fn.CallableRequest) -> dict:
+    """Make a member an admin, or an admin a member. Owner-only.
+
+    The claim changes after the commit. If that step fails, the caller can
+    repeat the call. Until then a demoted person's claim still says admin, but
+    each admin-only callable also checks the member document."""
+    team_id = _require_admin_of_team(req)
+    user_id = _member_argument(req)
+    role = req.data.get('role')
+    if role not in ('admin', 'member'):
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Missing or invalid role")
+
+    db = get_db()
+    team_ref = db.collection('teams').document(team_id)
+    member_ref = team_ref.collection('members').document(user_id)
+
+    def change_role() -> None:
+        member_snap = member_ref.get()
+        _require_owner(team_ref, req.auth.uid)
+        if user_id == req.auth.uid:
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+                "Transfer ownership before you change your own role")
+        if not member_snap.exists:
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.NOT_FOUND, "That person is not in this team")
+        batch = db.batch()
+        batch.update(member_ref, {'role': role}, option=db.write_option(
+            last_update_time=member_snap.update_time))
+        batch.set(db.collection('users').document(user_id),
+                  {'teamMemberships': {team_id: role}}, merge=True)
+        batch.commit()
+
+    _retry_on_conflict(change_role)
+    _sync_team_claims(db, user_id)
+
+    logger.info(f"Role of {user_id} in team {team_id} set to {role} by {req.auth.uid}")
+    return {'success': True}
+
+
+@https_fn.on_call()
+def transfer_team_ownership(req: https_fn.CallableRequest) -> dict:
+    """Give a team to another member. Owner-only.
+
+    The new owner becomes an admin. The old owner stays an admin, and only the
+    new owner can change that.
+
+    A plain member becomes an admin first, claim included, and the owner after
+    that. An owner whose claim does not say admin can use no admin tool, and the
+    old owner cannot repeat the transfer. In this order, a failure leaves the
+    old owner in charge, and they can try again."""
+    team_id = _require_admin_of_team(req)
+    user_id = _member_argument(req)
+
+    db = get_db()
+    team_ref = db.collection('teams').document(team_id)
+    member_ref = team_ref.collection('members').document(user_id)
+
+    def checked_member():
+        """The new owner's member document, if the caller may transfer to them."""
+        member_snap = member_ref.get()
+        _require_owner(team_ref, req.auth.uid)
+        if user_id == req.auth.uid:
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+                "You already own this team")
+        if not member_snap.exists:
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.NOT_FOUND, "That person is not in this team")
+        # Nobody could transfer the team back from a deleted account.
+        try:
+            fb_auth.get_user(user_id)
+        except fb_auth.UserNotFoundError:
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+                "That account was deleted, so it can't own the team")
+        return member_snap
+
+    def promote() -> None:
+        member_snap = checked_member()
+        if _is_admin_record(member_snap):
+            return
+        batch = db.batch()
+        batch.update(member_ref, {'role': 'admin'}, option=db.write_option(
+            last_update_time=member_snap.update_time))
+        batch.set(db.collection('users').document(user_id),
+                  {'teamMemberships': {team_id: 'admin'}}, merge=True)
+        batch.commit()
+
+    def transfer() -> None:
+        checked_member()
+        now = firestore.SERVER_TIMESTAMP
+        batch = db.batch()
+        batch.update(team_ref, {'ownerId': user_id, 'updatedAt': now})
+        # Keep ownerSince. Firestore ignores a write that changes nothing, so
+        # without it, making an admin the owner would not change this document,
+        # and leave_team at the same moment could not detect the transfer.
+        batch.update(member_ref, {'role': 'admin', 'ownerSince': now})
+        batch.set(db.collection('users').document(user_id),
+                  {'teamMemberships': {team_id: 'admin'}}, merge=True)
+        batch.commit()
+
+    _retry_on_conflict(promote)
+    _sync_team_claims(db, user_id)
+    _retry_on_conflict(transfer)
+    # Again, because a demotion can land between the two steps.
+    _sync_team_claims(db, user_id)
+
+    logger.info(f"Team {team_id} transferred from {req.auth.uid} to {user_id}")
+    return {'success': True}
+
+
 def _claim_sheet_for_team(db, team_id: str, sheet_id: str) -> bool:
     """Store the team's sheet id, unless another team already uses that sheet.
 
@@ -594,28 +1032,21 @@ def _claim_sheet_for_team(db, team_id: str, sheet_id: str) -> bool:
     return claim(db.transaction())
 
 
-@https_fn.on_call(secrets=["GOOGLE_SHEETS_CREDENTIALS"])
+@https_fn.on_call(
+    secrets=["GOOGLE_SHEETS_CREDENTIALS"],
+    # The same Sheets client as on_match_written, with the same two limits: it
+    # needs more than 256 MiB, and its connection is not thread-safe.
+    memory=options.MemoryOption.MB_512,
+    concurrency=1,
+)
 def set_team_sheet(req: https_fn.CallableRequest) -> dict:
     """Point a team's Sheets export at a spreadsheet the team owns.
 
     Validated server-side and stored with the Admin SDK: rules deny client
     writes to googleSheetId, the same server-authoritative pattern used for
     team membership."""
-    if not req.auth:
-        raise https_fn.HttpsError(
-            code=https_fn.FunctionsErrorCode.UNAUTHENTICATED,
-            message="Must be authenticated"
-        )
-
-    team_id = (req.data or {}).get('teamId') or ''
-    raw_sheet = (req.data or {}).get('sheetId') or ''
-
-    if not _is_team_admin(req.auth.token, team_id):
-        raise https_fn.HttpsError(
-            code=https_fn.FunctionsErrorCode.PERMISSION_DENIED,
-            message="Only a team admin can configure the team's Google Sheet"
-        )
-
+    team_id = _require_admin_of_team(req)
+    raw_sheet = req.data.get('sheetId') or ''
     sheet_id = _extract_sheet_id(raw_sheet)
     if not sheet_id:
         raise https_fn.HttpsError(
@@ -630,7 +1061,9 @@ def set_team_sheet(req: https_fn.CallableRequest) -> dict:
     sheets_service = get_sheets_service()
 
     try:
-        has_write_access = sheets_service.verify_write_access(sheet_id)
+        # Few attempts, because an admin waits for the answer.
+        has_write_access = _retry_transient(
+            lambda: sheets_service.verify_write_access(sheet_id), attempts=4)
     except SheetsCredentialsError:
         # Our credentials, not their sheet. Saying "share it as Editor"
         # here would send the admin to re-check a setting that is fine.
@@ -642,6 +1075,21 @@ def set_team_sheet(req: https_fn.CallableRequest) -> dict:
                 "— contact whoever maintains this app."
             )
         )
+    except Exception as e:
+        # Not a sharing problem, so do not say "share it as Editor".
+        logger.error(f"Could not check sheet {sheet_id} for team {team_id}: {e}")
+        if _is_transient(e):
+            raise https_fn.HttpsError(
+                code=https_fn.FunctionsErrorCode.UNAVAILABLE,
+                message="Google Sheets is busy. Wait a minute, then try again."
+            ) from e
+        raise https_fn.HttpsError(
+            code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+            message=(
+                "Google Sheets can't use that file. If it is an Excel file, save "
+                "it as a Google Sheet first, then connect the new link."
+            )
+        ) from e
 
     if not has_write_access:
         raise https_fn.HttpsError(
@@ -684,14 +1132,22 @@ def set_team_sheet(req: https_fn.CallableRequest) -> dict:
     # Bulk-exports every match for an event through the same heavy
     # google-api-python-client Sheets stack that OOMs on_match_written at the
     # 256 MiB gen2 default — and this one processes many rows at once, so it is
-    # more exposed. Match the 512 MiB bump.
+    # more exposed. Match the 512 MiB bump, and the concurrency for the reason
+    # given there.
     memory=options.MemoryOption.MB_512,
+    concurrency=1,
+    # Normally a few seconds. The rest is for the lease and the Sheets quota.
+    timeout_sec=300,
 )
 def backfill_event_to_sheets(req: https_fn.CallableRequest) -> dict:
-    """Backfill all live match reports for an event into the team's sheet.
+    """Make the event's tab agree with Firestore, in one batch.
 
-    Idempotent: sync_report_to_sheets updates a row in place when the report
-    is already present, so re-running never duplicates rows."""
+    This is the admin's repair tool. It updates or adds the row of each live
+    report, removes the rows of trashed reports, and collapses duplicates. It
+    leaves every row alone that it cannot tie to a report of this event.
+    Idempotent: a second run changes nothing."""
+    from services.sheet_lease import TabBusyError
+
     try:
         if not req.auth:
             raise https_fn.HttpsError(
@@ -734,7 +1190,8 @@ def backfill_event_to_sheets(req: https_fn.CallableRequest) -> dict:
                 message="Caller is not a member of the team that owns this event"
             )
 
-        if not _get_team_sheet_id(event_team_id):
+        spreadsheet_id = _get_team_sheet_id(event_team_id)
+        if not spreadsheet_id:
             raise https_fn.HttpsError(
                 code=https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
                 message="This team has no Google Sheet configured"
@@ -744,43 +1201,48 @@ def backfill_event_to_sheets(req: https_fn.CallableRequest) -> dict:
         if event_team_id:
             reports_ref = reports_ref.where('teamId', '==', event_team_id)
 
-        synced_count = 0
-        failed_count = 0
+        tab = _event_tab_name(event_id, event_team_id)
 
-        for report_doc in reports_ref.stream():
-            report_id = report_doc.id
-            report_data = report_doc.to_dict()
+        def export(waiting, check):
+            docs = {doc.id: doc.to_dict() for doc in reports_ref.stream()}
+            # A waiting report can be deleted already, so the query misses it.
+            # Its row must still go, because this export clears its mark.
+            docs = {**_load_reports([i for i in waiting if i not in docs]), **docs}
+            return _export_documents(
+                spreadsheet_id, tab, event_id, event_team_id, docs, check)
 
-            if report_data.get('isDeleted'):
-                continue
-
-            # Skip legacy schedule-shaped docs the same way on_match_written
-            # does. TBA/FTC sync used to write schedule entries into /matches
-            # (now /schedules); old data would otherwise appear as garbage rows.
-            if report_data.get('compLevel') and not report_data.get('scouterName'):
-                logger.info(f"Skipping schedule-shaped doc {report_id} during backfill")
-                continue
-
-            try:
-                sync_report_to_sheets(event_id, report_id, report_data)
-                synced_count += 1
-            except Exception as e:
-                failed_count += 1
-                logger.error(f"Failed to sync report {report_id}: {str(e)}")
-
-        logger.info(f"Backfill complete. Synced: {synced_count}, Failed: {failed_count}")
+        result = _export_in_lease(
+            spreadsheet_id, tab, export, budget=_BACKFILL_BUDGET_SECONDS)
+        logger.info(f"Backfill complete for {event_id}: {result}")
 
         return {
             'success': True,
             'eventId': event_id,
-            'syncedCount': synced_count,
-            'failedCount': failed_count
+            'syncedCount': result['synced'],
+            'failedCount': result['failed'],
+            'removedCount': result['removed'],
         }
 
     except https_fn.HttpsError:
         raise
     except Exception as e:
         logger.error(f"Backfill failed: {str(e)}")
+        if isinstance(e, TabBusyError) or _is_transient(e):
+            # Not UNAVAILABLE: the app takes that for a problem with its own
+            # connection, and would hide this message.
+            raise https_fn.HttpsError(
+                code=https_fn.FunctionsErrorCode.RESOURCE_EXHAUSTED,
+                message="Google Sheets is busy. Wait a minute, then try again."
+            ) from e
+        if isinstance(e, HttpError) and e.resp.status in (403, 404):
+            from services.sheets_service import get_sheets_service
+            raise https_fn.HttpsError(
+                code=https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+                message=(
+                    "Can't open the team's sheet. Share it as Editor with "
+                    f"{get_sheets_service().service_account_email}, then try again."
+                )
+            ) from e
         raise https_fn.HttpsError(
             code=https_fn.FunctionsErrorCode.INTERNAL,
             message=f"Backfill failed: {str(e)}"

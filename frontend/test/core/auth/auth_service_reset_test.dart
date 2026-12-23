@@ -50,13 +50,47 @@ void main() {
       );
     });
 
-    test('maps FirebaseAuthException user-not-found to AuthException', () async {
+    test('accepts a plus address', () async {
+      await authService.sendPasswordResetEmail('scout+frc@gmail.com');
+
+      verify(mockAuth.sendPasswordResetEmail(email: 'scout+frc@gmail.com'))
+          .called(1);
+    });
+
+    // An error here would tell a stranger which emails have an account.
+    test('treats user-not-found like success', () async {
       when(mockAuth.sendPasswordResetEmail(email: anyNamed('email')))
           .thenThrow(FirebaseAuthException(code: 'user-not-found'));
 
       await expectLater(
         authService.sendPasswordResetEmail('test@example.com'),
-        throwsA(isA<AuthException>()),
+        completes,
+      );
+    });
+
+    test('maps other Firebase errors to a plain message', () async {
+      when(mockAuth.sendPasswordResetEmail(email: anyNamed('email')))
+          .thenThrow(FirebaseAuthException(code: 'network-request-failed'));
+
+      await expectLater(
+        authService.sendPasswordResetEmail('test@example.com'),
+        throwsA(
+          isA<AuthException>().having(
+            (e) => e.message,
+            'message',
+            'Network error. Please check your connection',
+          ),
+        ),
+      );
+    });
+
+    test('maps too-many-requests to AuthExceptionTooManyAttempts', () async {
+      when(mockAuth.sendPasswordResetEmail(email: anyNamed('email')))
+          .thenThrow(FirebaseAuthException(code: 'too-many-requests'));
+
+      await expectLater(
+        authService.sendPasswordResetEmail('test@example.com'),
+        throwsA(isA<AuthExceptionTooManyAttempts>()),
       );
     });
 

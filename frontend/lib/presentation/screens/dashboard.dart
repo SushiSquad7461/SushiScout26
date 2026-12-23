@@ -44,18 +44,32 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final (lost, them) = rejected == 1
         ? ('1 change was', 'it')
         : ('$rejected changes were', 'them');
+    // Firestore keeps its offline write queue per user, so these reports do
+    // not upload until this scout signs in on this device again. The count
+    // covers the current event only (see connectionStatusProvider).
+    final pending = ref.read(connectionStatusProvider).pendingCount;
+    final (waiting, theyStay) = pending == 1
+        ? ('1 report is', 'it stays')
+        : ('$pending reports are', 'they stay');
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         // '?' has no glyph in Sushi Sans and the dialog title
         // is the display face, so it would render as a gap.
         title: const Text('sign out'),
+        // Both warnings at once can be taller than a small phone.
+        scrollable: true,
         content: Text(
           [
             if (rejected > 0)
               '$lost not saved. If you sign out, the next scout on this device '
                   'can discard $them. Cancel and tap "Try again" first, or '
                   'tell your scouting lead.',
+            if (pending > 0)
+              '$waiting still waiting to upload. If you sign out now, '
+                  '$theyStay on this device until you sign in here again. '
+                  'Wait for the upload first, or sign back in on this device '
+                  'later.',
             'You will need to sign in again to access your team data.',
           ].join('\n\n'),
         ),
@@ -384,16 +398,27 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         onPressed: () async {
           try {
             AppHaptics.medium();
+            // Settings can close while a new event code is still being saved.
+            await ref.read(eventCodeSaverProvider).pending;
+            if (!context.mounted) return;
             final eventId = ref.read(currentEventIdProvider);
             final eventCode = ref.read(currentEventCodeProvider);
             final programType =
                 ref.read(settingsProvider)[PrefKeys.programType] ?? "FRC";
 
-            // Timeout prevents hanging when Firestore is slow/offline
-            final event = await ref
-                .read(firestoreRepositoryProvider)
-                .getEvent(eventId)
-                .timeout(const Duration(seconds: 5), onTimeout: () => null);
+            // This read only picks the form, so no failure of it may stop a
+            // scout. Offline, Firestore throws when the event is not cached.
+            Event? event;
+            var readFailed = false;
+            try {
+              event = await ref
+                  .read(firestoreRepositoryProvider)
+                  .getEvent(eventId)
+                  .timeout(const Duration(seconds: 5));
+            } catch (e) {
+              debugPrint('Event read failed: $e');
+              readFailed = true;
+            }
 
             if (!context.mounted) return;
 
@@ -401,7 +426,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
                   content: Text(
-                    "Event '$eventCode' not found. Defaulting to $programType.",
+                    readFailed
+                        ? "Couldn't load event $eventCode. Using the "
+                              '$programType form. You can keep scouting.'
+                        : "Event $eventCode isn't set up yet. The next match "
+                              'you save sets it up as $programType.',
                   ),
                 ),
               );
@@ -431,7 +460,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
             Navigator.of(context).push(
               MaterialPageRoute(
-                builder: (context) => ScoutingFormFactory.create(event),
+                builder: (context) => ScoutingFormFactory.create(event!),
               ),
             );
           } catch (e, stackTrace) {

@@ -65,6 +65,7 @@ class TeamRepository {
       name: (map['name'] as String?) ?? '',
       inviteCode: (map['inviteCode'] as String?) ?? '',
       createdBy: (map['createdBy'] as String?) ?? '',
+      ownerId: map['ownerId'] as String?,
       createdAt: DateTime.now(),
       isMasterTeam: (map['isMasterTeam'] as bool?) ?? false,
       memberCount: (map['memberCount'] as int?) ?? 1,
@@ -161,10 +162,16 @@ class TeamRepository {
 
   /// Triggers a one-time backfill of an event's existing matches into the
   /// team's connected sheet via the `backfill_event_to_sheets` callable.
+  ///
+  /// Returns `{success, eventId, syncedCount, failedCount}`.
   Future<Map<String, dynamic>> backfillEventToSheets({
     required String eventId,
   }) async {
-    final callable = _functions.httpsCallable('backfill_event_to_sheets');
+    // A full event takes longer than the 60 second default.
+    final callable = _functions.httpsCallable(
+      'backfill_event_to_sheets',
+      options: HttpsCallableOptions(timeout: const Duration(minutes: 9)),
+    );
     final result =
         await callable.call<Map<String, dynamic>>({'eventId': eventId});
     return result.data;
@@ -194,6 +201,74 @@ class TeamRepository {
             'Only a team admin can regenerate the invite code');
       }
       _mapFunctionsError(e);
+    }
+  }
+
+  /// The people in a team. Admin-only: the server refuses plain members,
+  /// because the list holds email addresses.
+  Future<List<TeamMember>> listMembers(String teamId) async {
+    try {
+      final callable = _functions.httpsCallable('list_team_members');
+      final result = await callable.call<dynamic>({'teamId': teamId});
+      final members = (result.data as Map)['members'] as List;
+      return [
+        for (final member in members)
+          TeamMember.fromMap(Map<String, dynamic>.from(member as Map)),
+      ];
+    } on FirebaseFunctionsException catch (e) {
+      throw AuthException(e.message ?? "Couldn't load the team's members");
+    }
+  }
+
+  /// Removes another person from a team via the server-side
+  /// `remove_team_member` callable. The callable also changes the invite
+  /// code, because the removed person knows the current one.
+  ///
+  /// This does not use [_mapFunctionsError]: its messages describe the
+  /// create, join, and leave flows.
+  Future<void> removeMember({
+    required String teamId,
+    required String userId,
+  }) async {
+    try {
+      final callable = _functions.httpsCallable('remove_team_member');
+      await callable.call<dynamic>({'teamId': teamId, 'userId': userId});
+    } on FirebaseFunctionsException catch (e) {
+      throw AuthException(e.message ?? "Couldn't remove that person");
+    }
+  }
+
+  /// Makes another person an admin or a regular member, via the server-side
+  /// `set_team_member_role` callable. Owner-only. [role] is `admin` or
+  /// `member`.
+  Future<void> setMemberRole({
+    required String teamId,
+    required String userId,
+    required String role,
+  }) async {
+    try {
+      final callable = _functions.httpsCallable('set_team_member_role');
+      await callable.call<dynamic>({
+        'teamId': teamId,
+        'userId': userId,
+        'role': role,
+      });
+    } on FirebaseFunctionsException catch (e) {
+      throw AuthException(e.message ?? "Couldn't change that person's role");
+    }
+  }
+
+  /// Gives the team to another member, via the server-side
+  /// `transfer_team_ownership` callable. Owner-only. The caller stays an admin.
+  Future<void> transferOwnership({
+    required String teamId,
+    required String userId,
+  }) async {
+    try {
+      final callable = _functions.httpsCallable('transfer_team_ownership');
+      await callable.call<dynamic>({'teamId': teamId, 'userId': userId});
+    } on FirebaseFunctionsException catch (e) {
+      throw AuthException(e.message ?? "Couldn't transfer the team");
     }
   }
 }

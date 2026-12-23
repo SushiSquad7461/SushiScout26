@@ -8,6 +8,8 @@ import 'package:frontend/data/repositories/auth_repository.dart';
 import 'package:frontend/data/repositories/team_repository.dart';
 import 'package:frontend/presentation/providers/auth_provider.dart';
 import 'package:frontend/presentation/screens/auth/team_select_screen.dart';
+import 'package:frontend/presentation/theme/app_theme.dart';
+import 'package:frontend/presentation/theme/team_brand.dart';
 import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
 
@@ -149,4 +151,116 @@ void main() {
       ).called(1);
     },
   );
+
+  testWidgets('sign out is on screen and signs the user out', (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final c = container();
+    await tester.pumpWidget(wrap(c));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Sign Out'));
+    await tester.pumpAndSettle();
+
+    verify(mockAuthRepository.signOut()).called(1);
+    expect(c.read(authProvider).status, AuthStatus.unauthenticated);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('both tab labels are readable on the ink app bar', (
+    tester,
+  ) async {
+    const brand = TeamBrands.fallback;
+    for (final theme in [AppTheme.light(brand), AppTheme.dark(brand)]) {
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container(),
+          child: MaterialApp(theme: theme, home: const TeamSelectScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (final label in ['Join Team', 'Create Team']) {
+        final text = find.descendant(
+          of: find.byType(TabBar),
+          matching: find.text(label),
+        );
+        final color = DefaultTextStyle.of(tester.element(text)).style.color!;
+        final ink = AppTheme.chrome(brand).computeLuminance();
+        final contrast = (color.computeLuminance() + 0.05) / (ink + 0.05);
+        expect(contrast, greaterThan(4.5), reason: label);
+      }
+    }
+  });
+
+  group('invite code', () {
+    const tooShort = 'That code is too short. Invite codes have 8 characters';
+
+    Future<void> join(WidgetTester tester, String code) async {
+      await tester.pumpWidget(wrap(container()));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Invite Code'),
+        code,
+      );
+      await tester.tap(find.widgetWithText(FilledButton, 'Join Team'));
+      await tester.pumpAndSettle();
+    }
+
+    void verifyJoined(String code, int times) => times == 0
+        ? verifyNever(
+            mockTeamRepository.joinTeamByCode(
+              inviteCode: anyNamed('inviteCode'),
+              userId: anyNamed('userId'),
+            ),
+          )
+        : verify(
+            mockTeamRepository.joinTeamByCode(
+              inviteCode: code,
+              userId: anyNamed('userId'),
+            ),
+          ).called(times);
+
+    testWidgets('the hint gives the real length', (tester) async {
+      await tester.pumpWidget(wrap(container()));
+      await tester.pumpAndSettle();
+      expect(find.text('Enter 8-character code'), findsOneWidget);
+    });
+
+    testWidgets('a short code shows a message until the user types', (
+      tester,
+    ) async {
+      await join(tester, 'ABC12');
+      expect(find.text(tooShort), findsOneWidget);
+      verifyJoined('ABC12', 0);
+
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Invite Code'),
+        'ABC123',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(tooShort), findsNothing);
+    });
+
+    testWidgets('an empty code shows a message', (tester) async {
+      await join(tester, ' ');
+      expect(find.text('Enter an invite code'), findsOneWidget);
+      verifyJoined('', 0);
+    });
+
+    for (final code in ['OLD123', 'ABCD2345']) {
+      testWidgets('${code.length} characters are sent to the server', (
+        tester,
+      ) async {
+        when(
+          mockTeamRepository.joinTeamByCode(
+            inviteCode: anyNamed('inviteCode'),
+            userId: anyNamed('userId'),
+          ),
+        ).thenAnswer((_) async => null);
+        await join(tester, code);
+        verifyJoined(code, 1);
+      });
+    }
+  });
 }

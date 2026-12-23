@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mockito/annotations.dart';
@@ -6,6 +8,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:frontend/core/auth/auth_state.dart';
 import 'package:frontend/core/auth/auth_service.dart';
 import 'package:frontend/data/models/team.dart';
+import 'package:frontend/data/models/user_profile.dart';
 import 'package:frontend/data/repositories/auth_repository.dart';
 import 'package:frontend/data/repositories/team_repository.dart';
 import 'package:frontend/presentation/providers/auth_provider.dart';
@@ -68,6 +71,57 @@ void main() {
           teamMemberships: {'teamA': 'admin'},
         );
   }
+
+  group('opening the app', () {
+    // Another admin promoted this person, so their token is out of date.
+    Future<void> open() async {
+      when(mockAuthRepository.authStateChanges)
+          .thenAnswer((_) => Stream.value(mockAuthRepository.currentUser));
+      when(mockAuthRepository.getCurrentUserProfile())
+          .thenAnswer((_) async => UserProfile(
+                id: 'alice',
+                email: 'alice@x.org',
+                currentTeamId: 'teamA',
+                teamMemberships: const {'teamA': 'admin'},
+                createdAt: DateTime(2026, 1, 1),
+                lastLoginAt: DateTime(2026, 1, 1),
+              ));
+      when(mockTeamRepository.getTeam('teamA'))
+          .thenAnswer((_) async => team('teamA'));
+      container.read(authProvider);
+      await pumpEventQueue();
+    }
+
+    test('refreshes a token that has an old role', () async {
+      await open();
+      verify(mockAuthService.refreshStaleClaims({'teamA': 'admin'})).called(1);
+      expect(container.read(isTeamAdminProvider), isTrue);
+    });
+
+    test('does not wait for a slow network, and neither does a join', () async {
+      when(mockAuthService.refreshStaleClaims(any))
+          .thenAnswer((_) => Completer<void>().future);
+      await open();
+      expect(container.read(authProvider).status, AuthStatus.authenticated);
+
+      when(mockTeamRepository.joinTeamByCode(
+        inviteCode: anyNamed('inviteCode'),
+        userId: anyNamed('userId'),
+      )).thenAnswer((_) async => team('teamB'));
+      await container
+          .read(authProvider.notifier)
+          .joinTeamInApp('CODE')
+          .timeout(const Duration(seconds: 2));
+      expect(container.read(authProvider).currentTeamId, 'teamB');
+    });
+
+    test('works offline', () async {
+      when(mockAuthService.refreshStaleClaims(any))
+          .thenAnswer((_) async => throw Exception('no network'));
+      await open();
+      expect(container.read(authProvider).status, AuthStatus.authenticated);
+    });
+  });
 
   group('joinTeamInApp', () {
     test('joins, then auto-switches active team without ever going loading',

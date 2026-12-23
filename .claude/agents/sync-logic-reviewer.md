@@ -8,7 +8,8 @@ You are a sync-correctness reviewer for an FRC scouting app. Google Sheets is a 
 ## What to check
 
 ### One-way Sheets export idempotency
-- Row identity is resolved by looking the report id up directly in the destination sheet (`find_row_by_report_id`), not via a tracker collection — there is no `sync_tracking` collection anymore. A wrong/missing row number causes duplicate rows or overwritten data.
+- Row identity is resolved by looking the report id up directly in the destination sheet (`sync_rows` in `sheets_service.py`), not via a tracker collection — there is no `sync_tracking` collection anymore. A wrong/missing row number causes duplicate rows or overwritten data.
+- Row numbers are valid only while nobody else writes. Every write to a tab must hold that tab's lease (`services/sheet_lease.py`), and must check it (`before_write`) just before the write.
 - Each team owns exactly one spreadsheet (`teamSettings/{teamId}.googleSheetId`); a report must resolve its `teamId` (from the match doc, falling back to the owning event doc) before any sheet is touched, so one team's matches never land in another team's sheet.
 - Event ids are composite `{teamId}_{eventCode}`; the sheet tab name strips the team prefix (`_event_tab_name`) — verify that stripping is correct and doesn't collide across events.
 - Delete paths (hard delete, soft-delete/trash) must treat a missing sheet, or a missing tab, as a silent no-op — not an error — since export is opt-in and a tab may not exist yet for pre-connection matches.

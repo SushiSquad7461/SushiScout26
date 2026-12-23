@@ -29,7 +29,7 @@ class AuthExceptionAlreadyInTeam extends AuthException {
 }
 
 class AuthExceptionCannotLeaveTeam extends AuthException {
-  const AuthExceptionCannotLeaveTeam() : super('Cannot leave team: transfer admin role first');
+  const AuthExceptionCannotLeaveTeam() : super('Transfer ownership before you leave the team');
 }
 
 class AuthExceptionNetworkError extends AuthException {

@@ -4,6 +4,7 @@ import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:frontend/presentation/providers/auth_provider.dart';
+import 'package:frontend/core/auth/auth_exceptions.dart';
 import 'package:frontend/core/auth/auth_service.dart';
 import 'package:frontend/data/repositories/auth_repository.dart';
 
@@ -63,6 +64,21 @@ void main() {
 
       verify(mockAuthService.sendPasswordResetEmail(any))
           .called(1);
+    });
+
+    test('throws on failure and leaves the auth state alone', () async {
+      when(mockAuthService.sendPasswordResetEmail(any))
+          .thenThrow(const AuthExceptionNetworkError());
+      final before = container.read(authProvider);
+
+      await expectLater(
+        container
+            .read(authProvider.notifier)
+            .sendPasswordResetEmail('test@example.com'),
+        throwsA(isA<AuthExceptionNetworkError>()),
+      );
+
+      expect(container.read(authProvider), same(before));
     });
   });
 }

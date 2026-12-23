@@ -1,7 +1,9 @@
-firebase-functions
-firebase-admin
-requests
-google-auth
-google-auth-oauthlib
-google-auth-httplib2
-google-api-python-client
+# Direct dependencies only, pinned to the versions that CI tested on Python 3.11.
+# An unpinned deploy installs whatever is newest that day, untested.
+firebase-functions==0.7.0
+firebase-admin==7.8.0
+requests==2.34.2
+google-auth==2.63.7
+google-auth-oauthlib==1.6.0
+google-auth-httplib2==0.4.4
+google-api-python-client==2.204.1

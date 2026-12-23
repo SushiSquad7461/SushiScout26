@@ -1,5 +1,6 @@
-import 'dart:io';
+import 'dart:convert';
 import 'package:excel/excel.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
@@ -131,6 +132,40 @@ class ExportService {
   }
 
   // ---------------------------------------------------------------------------
+  // Sharing
+  // ---------------------------------------------------------------------------
+
+  /// Opens the share sheet for one in-memory file. The web build has no file
+  /// system, so nothing here may write to disk on the web. A dismissed sheet
+  /// returns normally.
+  static Future<void> _shareFile(
+    Uint8List bytes, {
+    required String name,
+    required String mimeType,
+  }) async {
+    var file = XFile.fromData(bytes, name: name, mimeType: mimeType);
+    final onWindows =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+    if (onWindows) {
+      // share_plus joins its temporary path with '/', and the Windows share
+      // API cannot open a file by such a path.
+      final path = '${(await getTemporaryDirectory()).path}\\$name';
+      await file.saveTo(path);
+      file = XFile(path, mimeType: mimeType);
+    }
+
+    await SharePlus.instance.share(
+      ShareParams(
+        files: [file],
+        // Native platforms ignore XFile.name and would use a random one.
+        fileNameOverrides: [name],
+        // Windows shows no share window without a title.
+        title: onWindows ? name : null,
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
   // CSV
   // ---------------------------------------------------------------------------
 
@@ -163,16 +198,17 @@ class ExportService {
   /// Exports match reports to a CSV file and opens the share dialog.
   ///
   /// Throws [ArgumentError] if [matches] is empty.
-  /// Throws [Exception] on file-system or sharing errors.
+  /// Throws [Exception] on sharing errors.
   static Future<void> exportToCsv(List<MatchReport> matches) async {
     try {
-      final content = buildCsvString(matches);
-
-      final directory = await getTemporaryDirectory();
-      final file = File('${directory.path}/sushiscout_export.csv');
-      await file.writeAsString(content);
-
-      await SharePlus.instance.share(ShareParams(files: [XFile(file.path)]));
+      // The leading byte order mark tells Excel the file is UTF-8. Without
+      // it, Excel shows an accented name such as "Zoë" as "ZoÃ«".
+      final bytes = utf8.encode('\uFEFF${buildCsvString(matches)}');
+      await _shareFile(
+        bytes,
+        name: 'sushiscout_export.csv',
+        mimeType: 'text/csv',
+      );
     } on ArgumentError {
       rethrow;
     } catch (e) {
@@ -210,7 +246,7 @@ class ExportService {
   /// Exports match reports to an Excel (.xlsx) file and opens the share dialog.
   ///
   /// Throws [ArgumentError] if [matches] is empty.
-  /// Throws [Exception] on file-system or sharing errors.
+  /// Throws [Exception] on sharing errors.
   static Future<void> exportToExcel(List<MatchReport> matches) async {
     if (matches.isEmpty) {
       throw ArgumentError('Cannot export an empty match list to Excel.');
@@ -219,6 +255,9 @@ class ExportService {
     try {
       final ftc = _isFtc(matches.first);
       final excel = Excel.createExcel();
+      // Rename the default sheet. Adding a second one left an empty sheet in
+      // front, and a phone preview shows the first sheet.
+      excel.rename(excel.getDefaultSheet()!, 'Matches');
       final Sheet sheet = excel['Matches'];
 
       // Header
@@ -230,16 +269,18 @@ class ExportService {
         sheet.appendRow(values.map((v) => TextCellValue(v)).toList());
       }
 
-      final fileBytes = excel.save();
+      // Not save(): on the web that also downloads a "FlutterExcel.xlsx".
+      final fileBytes = excel.encode();
       if (fileBytes == null) {
         throw Exception('Excel encoding returned null bytes.');
       }
 
-      final directory = await getTemporaryDirectory();
-      final file = File('${directory.path}/sushiscout_export.xlsx');
-      await file.writeAsBytes(fileBytes);
-
-      await SharePlus.instance.share(ShareParams(files: [XFile(file.path)]));
+      await _shareFile(
+        Uint8List.fromList(fileBytes),
+        name: 'sushiscout_export.xlsx',
+        mimeType:
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
     } on ArgumentError {
       rethrow;
     } catch (e) {
@@ -306,20 +347,18 @@ class ExportService {
   /// Exports match reports to a PDF file and opens the share dialog.
   ///
   /// Throws [ArgumentError] if [matches] is empty.
-  /// Throws [Exception] on font-loading, file-system, or sharing errors.
+  /// Throws [Exception] on font-loading or sharing errors.
   static Future<void> exportToPdf(List<MatchReport> matches) async {
     if (matches.isEmpty) {
       throw ArgumentError('Cannot export an empty match list to PDF.');
     }
 
     try {
-      final bytes = await buildPdfBytes(matches);
-
-      final directory = await getTemporaryDirectory();
-      final file = File('${directory.path}/sushiscout_export.pdf');
-      await file.writeAsBytes(bytes);
-
-      await SharePlus.instance.share(ShareParams(files: [XFile(file.path)]));
+      await _shareFile(
+        await buildPdfBytes(matches),
+        name: 'sushiscout_export.pdf',
+        mimeType: 'application/pdf',
+      );
     } on ArgumentError {
       rethrow;
     } catch (e) {

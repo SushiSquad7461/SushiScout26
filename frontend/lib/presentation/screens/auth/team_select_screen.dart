@@ -5,6 +5,7 @@ import '../../../core/auth/auth_state.dart';
 import '../../../core/validation/form_validators.dart';
 import '../../providers/auth_provider.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/team_brand.dart';
 
 class TeamSelectScreen extends ConsumerStatefulWidget {
   const TeamSelectScreen({super.key});
@@ -19,6 +20,7 @@ class _TeamSelectScreenState extends ConsumerState<TeamSelectScreen>
   final _inviteCodeController = TextEditingController();
   final _teamNameController = TextEditingController();
   String? _createError;
+  String? _joinError;
 
   @override
   void initState() {
@@ -39,12 +41,28 @@ class _TeamSelectScreenState extends ConsumerState<TeamSelectScreen>
     final authState = ref.watch(authProvider);
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final brand = BrandScope.of(context);
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Join or Create Team'),
+        // The only way out for a user who picked the wrong Google account.
+        actions: [
+          TextButton(
+            onPressed: () => ref.read(authProvider.notifier).signOut(),
+            style: TextButton.styleFrom(
+              foregroundColor: AppTheme.onChrome(brand),
+            ),
+            child: const Text('Sign Out'),
+          ),
+        ],
         bottom: TabBar(
           controller: _tabController,
+          // The default colors are made for a light surface. On this ink bar
+          // the selected label was black on black.
+          labelColor: AppTheme.onChrome(brand),
+          unselectedLabelColor: brand.neutralOnInk,
+          indicatorColor: AppTheme.onChrome(brand),
           tabs: const [
             Tab(text: 'Join Team'),
             Tab(text: 'Create Team'),
@@ -61,6 +79,21 @@ class _TeamSelectScreenState extends ConsumerState<TeamSelectScreen>
     );
   }
 
+  void _join() {
+    final code = _inviteCodeController.text.trim();
+    // New codes have 8 characters. Older teams can still have a 6-character
+    // one, so the server decides about 6 and 7.
+    if (code.length < 6) {
+      setState(
+        () => _joinError = code.isEmpty
+            ? 'Enter an invite code'
+            : 'That code is too short. Invite codes have 8 characters',
+      );
+      return;
+    }
+    ref.read(authProvider.notifier).joinTeam(code);
+  }
+
   Widget _buildJoinTab(AuthState authState, ColorScheme colorScheme) {
     return Padding(
       padding: const EdgeInsets.all(AppTheme.spacingLg),
@@ -75,12 +108,17 @@ class _TeamSelectScreenState extends ConsumerState<TeamSelectScreen>
           
           TextField(
             controller: _inviteCodeController,
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
               labelText: 'Invite Code',
-              hintText: 'Enter 6-character code',
-              prefixIcon: Icon(Icons.group_add),
-              border: OutlineInputBorder(),
+              hintText: 'Enter 8-character code',
+              errorText: _joinError,
+              errorMaxLines: 2,
+              prefixIcon: const Icon(Icons.group_add),
+              border: const OutlineInputBorder(),
             ),
+            onChanged: (_) {
+              if (_joinError != null) setState(() => _joinError = null);
+            },
             textCapitalization: TextCapitalization.characters,
             maxLength: 8,
           ),
@@ -103,14 +141,7 @@ class _TeamSelectScreenState extends ConsumerState<TeamSelectScreen>
           ],
           
           FilledButton.icon(
-            onPressed: authState.status == AuthStatus.loading
-                ? null
-                : () {
-                    final code = _inviteCodeController.text.trim();
-                    if (code.length >= 6) {
-                      ref.read(authProvider.notifier).joinTeam(code);
-                    }
-                  },
+            onPressed: authState.status == AuthStatus.loading ? null : _join,
             icon: authState.status == AuthStatus.loading
                 ? const SizedBox(
                     width: 20,

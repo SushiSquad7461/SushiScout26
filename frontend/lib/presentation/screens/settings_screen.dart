@@ -1,6 +1,7 @@
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../core/errors/error_mapper.dart';
 import '../../core/validation/form_validators.dart';
 import '../../data/local/preferences.dart';
 import '../providers/auth_provider.dart';
@@ -15,16 +16,7 @@ import '../widgets/team_settings_section.dart';
 ///
 /// Section order is unchanged: Profile (name, event code, program type),
 /// Appearance (theme mode, then the brand picker where the colour-seed chips
-/// were), Team, Sheets export behind `isTeamAdminProvider`, Done. Every
-/// controller, provider call, `initState`, `_loadTeamSheet`, `_saveSheet`,
-/// `_backfillEvent` and `dispose` is the original verbatim — including the two
-/// `SelectableText`s and the comments explaining why the sheet error is rendered
-/// outside the field's `InputDecoration`.
-///
-/// The only behavioural difference is the container: a `Scaffold` instead of a
-/// `DraggableScrollableSheet`, so the content scrolls the whole screen instead
-/// of a 0.5–0.95 draggable panel. `Navigator.pop(context)` on Done still
-/// dismisses it, so callers are unaffected.
+/// were), Team, Sheets export behind `isTeamAdminProvider`, Done.
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
 
@@ -35,7 +27,15 @@ class SettingsScreen extends ConsumerStatefulWidget {
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   final _scouterNameCtrl = TextEditingController();
   final _eventCodeCtrl = TextEditingController();
+  final _eventCodeFocus = FocusNode();
   final _sheetCtrl = TextEditingController();
+
+  /// Read once, because `dispose` cannot use `ref`.
+  late final EventCodeSaver _eventCodeSaver;
+
+  /// The event code text that is already dealt with.
+  late String _handledEventCode;
+
   String? _sheetId;
   String? _sheetError;
   bool _saving = false;
@@ -55,7 +55,40 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final settings = ref.read(settingsProvider);
     _scouterNameCtrl.text = settings[PrefKeys.scouterName] ?? '';
     _eventCodeCtrl.text = settings[PrefKeys.eventCode] ?? '';
+    _handledEventCode = _eventCodeCtrl.text;
+    _eventCodeSaver = ref.read(eventCodeSaverProvider);
+    _eventCodeFocus.addListener(() {
+      if (!_eventCodeFocus.hasFocus) _saveEventCode();
+    });
     _loadTeamSheet();
+  }
+
+  /// Saves the event code once the scout has finished typing it: on submit, on
+  /// a tap elsewhere, and on every way out of this screen. A save on each
+  /// keystroke would open a new event for "2026", "2026c" and so on.
+  Future<void> _saveEventCode() async {
+    final typed = _eventCodeCtrl.text;
+    if (typed == _handledEventCode) return;
+    _handledEventCode = typed;
+    if (FormValidators.eventCode(typed) != null) return;
+
+    await _eventCodeSaver.save(typed);
+    // Show the spelling that was stored, unless the scout types again.
+    if (!mounted || _eventCodeFocus.hasFocus || _eventCodeCtrl.text != typed) {
+      return;
+    }
+    _handledEventCode = ref.read(currentEventCodeProvider);
+    _eventCodeCtrl.text = _handledEventCode;
+  }
+
+  void _onLeave() {
+    _saveEventCode();
+    final typed = _eventCodeCtrl.text;
+    final stored = ref.read(currentEventCodeProvider);
+    if (typed == stored || FormValidators.eventCode(typed) == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Event code not changed. Still on $stored.')),
+    );
   }
 
   /// Drops every piece of sheet state that belongs to the previous team, then
@@ -137,25 +170,26 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Future<void> _backfillEvent() async {
-    final eventId = ref.read(currentEventIdProvider);
-    // The backfill itself stays on the old team's event, because eventId is
-    // captured here. Only its on-screen result is dropped after a switch.
     final teamId = _sheetTeamId;
+    // Captured now, because a backfill can outlast this screen.
+    final messenger = ScaffoldMessenger.of(context);
 
     setState(() => _backfilling = true);
+    // The tap on this button can also be what saves a new event code.
+    await _eventCodeSaver.pending;
+    if (!mounted || _sheetTeamId != teamId) return;
+    // The backfill itself stays on the old team's event, because eventId is
+    // captured here. Only its on-screen result is dropped after a switch.
+    final eventId = ref.read(currentEventIdProvider);
     try {
-      await ref
+      final result = await ref
           .read(teamRepositoryProvider)
           .backfillEventToSheets(eventId: eventId);
-      if (!mounted || _sheetTeamId != teamId) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text("Backfill complete")));
+      if (!messenger.mounted || _sheetTeamId != teamId) return;
+      messenger.showSnackBar(SnackBar(content: Text(_backfillSummary(result))));
     } catch (e) {
-      if (!mounted || _sheetTeamId != teamId) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text("Backfill failed: $e")));
+      if (!messenger.mounted || _sheetTeamId != teamId) return;
+      messenger.showSnackBar(SnackBar(content: Text(_backfillError(e))));
     } finally {
       if (mounted && _sheetTeamId == teamId) {
         setState(() => _backfilling = false);
@@ -163,10 +197,42 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
   }
 
+  static String _backfillSummary(Map<String, dynamic> result) {
+    // `num`, because the web build can hand a JSON number over as a double.
+    final synced = (result['syncedCount'] as num?)?.toInt() ?? 0;
+    final failed = (result['failedCount'] as num?)?.toInt() ?? 0;
+    final total = synced + failed;
+    if (total == 0) return 'This event has no matches to export.';
+    final noun = total == 1 ? 'match' : 'matches';
+    if (failed == 0) return 'Backfill complete. Exported $synced $noun.';
+    return 'Exported $synced of $total $noun. '
+        '$failed ${failed == 1 ? 'was' : 'were'} not exported. Try again.';
+  }
+
+  static String _backfillError(Object error) {
+    if (error is FirebaseFunctionsException) {
+      // The server can still be exporting, so do not suggest a second run yet.
+      if (error.code == 'deadline-exceeded') {
+        return 'Backfill took too long. Check the sheet in a few minutes, '
+            'then try again.';
+      }
+      // With no server message, the SDK sends the bare code ("INTERNAL").
+      final message = error.message ?? '';
+      if (error.code != 'unavailable' && message != message.toUpperCase()) {
+        return 'Backfill failed: '
+            '${message.replaceFirst('Backfill failed: ', '')}';
+      }
+    }
+    return 'Backfill failed: ${ErrorMapper.toUserMessage(error)}';
+  }
+
   @override
   void dispose() {
+    // The last resort: a route can be removed without a pop.
+    _saveEventCode();
     _scouterNameCtrl.dispose();
     _eventCodeCtrl.dispose();
+    _eventCodeFocus.dispose();
     _sheetCtrl.dispose();
     super.dispose();
   }
@@ -181,183 +247,187 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     // stays open. initState loads the sheet only once, so reload it here.
     // On a provider error, still drop the old team's state. _loadTeamSheet
     // then leaves the section "not configured", as initState does.
-    ref.listen<String?>(
-      currentTeamIdProvider,
-      (previous, next) {
-        if (previous != next) _onActiveTeamChanged();
+    ref.listen<String?>(currentTeamIdProvider, (previous, next) {
+      if (previous != next) _onActiveTeamChanged();
+    }, onError: (_, _) => _onActiveTeamChanged());
+
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) _onLeave();
       },
-      onError: (_, _) => _onActiveTeamChanged(),
-    );
-
-    return Scaffold(
-      appBar: BrandAppBar(
-        brand: brand,
-        title: 'settings',
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
+      child: Scaffold(
+        appBar: BrandAppBar(
+          brand: brand,
+          title: 'settings',
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back),
+            onPressed: () => Navigator.pop(context),
+            tooltip: 'Back',
+          ),
+        ),
+        bottomNavigationBar: BrandActionBar(
+          brand: brand,
+          label: 'done',
           onPressed: () => Navigator.pop(context),
-          tooltip: 'Back',
         ),
-      ),
-      bottomNavigationBar: BrandActionBar(
-        brand: brand,
-        label: 'done',
-        onPressed: () => Navigator.pop(context),
-      ),
-      body: SingleChildScrollView(
-        padding: EdgeInsets.only(
-          left: AppTheme.spacingLg,
-          right: AppTheme.spacingLg,
-          top: AppTheme.spacingLg,
-          bottom: MediaQuery.of(context).viewInsets.bottom + AppTheme.spacingLg,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Profile section
-            BrandSectionLabel(brand: brand, text: "profile"),
-            const SizedBox(height: AppTheme.spacingMd),
+        body: SingleChildScrollView(
+          padding: EdgeInsets.only(
+            left: AppTheme.spacingLg,
+            right: AppTheme.spacingLg,
+            top: AppTheme.spacingLg,
+            bottom:
+                MediaQuery.of(context).viewInsets.bottom + AppTheme.spacingLg,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Profile section
+              BrandSectionLabel(brand: brand, text: "profile"),
+              const SizedBox(height: AppTheme.spacingMd),
 
-            TextField(
-              controller: _scouterNameCtrl,
-              decoration: const InputDecoration(
-                labelText: "your name",
-              ),
-              onChanged: (val) =>
-                  ref.read(settingsProvider.notifier).setScouterName(val),
-            ),
-
-            const SizedBox(height: AppTheme.spacingMd),
-
-            TextFormField(
-              controller: _eventCodeCtrl,
-              autovalidateMode: AutovalidateMode.onUserInteraction,
-              validator: FormValidators.eventCode,
-              decoration: const InputDecoration(
-                labelText: "event code",
-                helperText: "e.g., 2026casj",
-              ),
-              onChanged: (val) =>
-                  ref.read(settingsProvider.notifier).setEventCode(val),
-            ),
-
-            const SizedBox(height: AppTheme.spacingMd),
-
-            _buildProgramTypeSelector(context),
-
-            const SizedBox(height: AppTheme.spacingLg),
-
-            // Appearance section
-            BrandSectionLabel(brand: brand, text: "appearance"),
-            const SizedBox(height: AppTheme.spacingMd),
-
-            _buildThemeSelector(context),
-
-            const SizedBox(height: AppTheme.spacingMd),
-
-            Text(
-              "team brand",
-              style: AppTheme.label(
-                brand,
-                size: 14,
-                color: colorScheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: AppTheme.spacingSm),
-            _buildBrandSelector(context),
-
-            const SizedBox(height: AppTheme.spacingXl),
-
-            // Team section (current team, invite code, switch/join/create).
-            const TeamSettingsSection(),
-
-            if (ref.watch(isTeamAdminProvider)) ...[
-              const SizedBox(height: AppTheme.spacingXl),
-              BrandSectionLabel(brand: brand, text: "sheets export"),
-              const SizedBox(height: AppTheme.spacingSm),
-              Row(
-                children: [
-                  if (!_sheetLoadFailed &&
-                      _sheetId != null &&
-                      _sheetId!.isNotEmpty) ...[
-                    SyncSquare(brand: brand, synced: true),
-                    const SizedBox(width: AppTheme.spacingSm),
-                  ],
-                  Expanded(
-                    child: Text(
-                      _sheetLoadFailed
-                          ? "Couldn't check export status"
-                          : (_sheetId == null || _sheetId!.isEmpty)
-                          ? "Not configured — matches aren't being exported."
-                          : "Connected",
-                      style: theme.textTheme.bodyMedium,
-                    ),
-                  ),
-                ],
-              ),
-              if (!_sheetLoadFailed &&
-                  _sheetId != null &&
-                  _sheetId!.isNotEmpty) ...[
-                const SizedBox(height: AppTheme.spacingXs),
-                // Selectable so an admin can copy the link straight to a
-                // new tab — this is the only place that spreadsheet id is
-                // surfaced in the UI.
-                SelectableText(
-                  'https://docs.google.com/spreadsheets/d/${_sheetId!}',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: brand.accentHighlight,
-                  ),
-                ),
-              ],
-              const SizedBox(height: AppTheme.spacingSm),
               TextField(
-                controller: _sheetCtrl,
+                controller: _scouterNameCtrl,
+                decoration: const InputDecoration(labelText: "your name"),
+                onChanged: (val) =>
+                    ref.read(settingsProvider.notifier).setScouterName(val),
+              ),
+
+              const SizedBox(height: AppTheme.spacingMd),
+
+              TextFormField(
+                controller: _eventCodeCtrl,
+                focusNode: _eventCodeFocus,
+                // Mobile keeps the focus on an outside tap by default.
+                onTapOutside: (_) => _eventCodeFocus.unfocus(),
+                autocorrect: false,
+                autovalidateMode: AutovalidateMode.onUserInteraction,
+                validator: FormValidators.eventCode,
                 decoration: const InputDecoration(
-                  labelText: "google sheet link or id",
+                  labelText: "event code",
+                  helperText: "e.g., 2026casj",
                 ),
               ),
-              // Rendered outside the field's InputDecoration on purpose:
-              // InputDecorator's errorText ellipsizes past a couple of
-              // lines by default, but this message's entire point is the
-              // ~110-char service-account address the admin must copy —
-              // truncating it defeats the message. SelectableText here
-              // also lets them copy it directly instead of retyping.
-              if (_sheetError != null) ...[
-                const SizedBox(height: AppTheme.spacingXs),
-                SelectableText(
-                  _sheetError!,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colorScheme.error,
-                  ),
+
+              const SizedBox(height: AppTheme.spacingMd),
+
+              _buildProgramTypeSelector(context),
+
+              const SizedBox(height: AppTheme.spacingLg),
+
+              // Appearance section
+              BrandSectionLabel(brand: brand, text: "appearance"),
+              const SizedBox(height: AppTheme.spacingMd),
+
+              _buildThemeSelector(context),
+
+              const SizedBox(height: AppTheme.spacingMd),
+
+              Text(
+                "team brand",
+                style: AppTheme.label(
+                  brand,
+                  size: 14,
+                  color: colorScheme.onSurfaceVariant,
                 ),
-              ],
+              ),
               const SizedBox(height: AppTheme.spacingSm),
-              // Wrap, not Row: "Save" + "Backfill this event" side by side
-              // overflowed a phone width by ~139px, which is what made this
-              // section render garbled. They now reflow onto a second line.
-              Wrap(
-                spacing: AppTheme.spacingSm,
-                runSpacing: AppTheme.spacingSm,
-                children: [
-                  FilledButton(
-                    onPressed: _saving ? null : _saveSheet,
-                    child: Text(_saving ? "saving…" : "save"),
-                  ),
-                  OutlinedButton(
-                    onPressed:
-                        (_sheetId == null || _sheetId!.isEmpty || _backfilling)
-                        ? null
-                        : _backfillEvent,
-                    child: Text(
-                      _backfilling ? "backfilling…" : "backfill this event",
+              _buildBrandSelector(context),
+
+              const SizedBox(height: AppTheme.spacingXl),
+
+              // Team section (current team, invite code, switch/join/create).
+              const TeamSettingsSection(),
+
+              if (ref.watch(isTeamAdminProvider)) ...[
+                const SizedBox(height: AppTheme.spacingXl),
+                BrandSectionLabel(brand: brand, text: "sheets export"),
+                const SizedBox(height: AppTheme.spacingSm),
+                Row(
+                  children: [
+                    if (!_sheetLoadFailed &&
+                        _sheetId != null &&
+                        _sheetId!.isNotEmpty) ...[
+                      SyncSquare(brand: brand, synced: true),
+                      const SizedBox(width: AppTheme.spacingSm),
+                    ],
+                    Expanded(
+                      child: Text(
+                        _sheetLoadFailed
+                            ? "Couldn't check export status"
+                            : (_sheetId == null || _sheetId!.isEmpty)
+                            ? "Not configured — matches aren't being exported."
+                            : "Connected",
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                    ),
+                  ],
+                ),
+                if (!_sheetLoadFailed &&
+                    _sheetId != null &&
+                    _sheetId!.isNotEmpty) ...[
+                  const SizedBox(height: AppTheme.spacingXs),
+                  // Selectable so an admin can copy the link straight to a
+                  // new tab — this is the only place that spreadsheet id is
+                  // surfaced in the UI.
+                  SelectableText(
+                    'https://docs.google.com/spreadsheets/d/${_sheetId!}',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: brand.accentHighlight,
                     ),
                   ),
                 ],
-              ),
-            ],
+                const SizedBox(height: AppTheme.spacingSm),
+                TextField(
+                  controller: _sheetCtrl,
+                  decoration: const InputDecoration(
+                    labelText: "google sheet link or id",
+                  ),
+                ),
+                // Rendered outside the field's InputDecoration on purpose:
+                // InputDecorator's errorText ellipsizes past a couple of
+                // lines by default, but this message's entire point is the
+                // ~110-char service-account address the admin must copy —
+                // truncating it defeats the message. SelectableText here
+                // also lets them copy it directly instead of retyping.
+                if (_sheetError != null) ...[
+                  const SizedBox(height: AppTheme.spacingXs),
+                  SelectableText(
+                    _sheetError!,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colorScheme.error,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: AppTheme.spacingSm),
+                // Wrap, not Row: "Save" + "Backfill this event" side by side
+                // overflowed a phone width by ~139px, which is what made this
+                // section render garbled. They now reflow onto a second line.
+                Wrap(
+                  spacing: AppTheme.spacingSm,
+                  runSpacing: AppTheme.spacingSm,
+                  children: [
+                    FilledButton(
+                      onPressed: _saving ? null : _saveSheet,
+                      child: Text(_saving ? "saving…" : "save"),
+                    ),
+                    OutlinedButton(
+                      onPressed:
+                          (_sheetId == null ||
+                              _sheetId!.isEmpty ||
+                              _backfilling)
+                          ? null
+                          : _backfillEvent,
+                      child: Text(
+                        _backfilling ? "backfilling…" : "backfill this event",
+                      ),
+                    ),
+                  ],
+                ),
+              ],
 
-            const SizedBox(height: AppTheme.spacingLg),
-          ],
+              const SizedBox(height: AppTheme.spacingLg),
+            ],
+          ),
         ),
       ),
     );

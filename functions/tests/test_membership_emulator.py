@@ -1,0 +1,176 @@
+"""Membership changes that happen at the same moment, against the real
+Firestore client library. The in-memory fake cannot show a conflict.
+
+Skipped unless the emulator runs. From the repo root:
+
+    firebase emulators:exec --only firestore --project demo-sushiscout \\
+        "cd functions && ./venv/bin/python -m pytest tests/test_membership_emulator.py"
+"""
+
+import os
+import threading
+import unittest
+import uuid
+from unittest.mock import Mock, patch
+
+with patch('firebase_admin.initialize_app'):
+    import main  # noqa: E402
+
+from firebase_functions import https_fn  # noqa: E402
+
+Code = https_fn.FunctionsErrorCode
+
+
+@unittest.skipUnless(os.environ.get('FIRESTORE_EMULATOR_HOST'), 'needs the Firestore emulator')
+class TestMembershipOnEmulator(unittest.TestCase):
+
+    def setUp(self):
+        from google.auth.credentials import AnonymousCredentials
+        from google.cloud import firestore
+
+        self.db = firestore.Client(project='demo-sushiscout', credentials=AnonymousCredentials())
+        self.team_id, self.code = uuid.uuid4().hex, uuid.uuid4().hex[:8].upper()
+        self.team = self.db.collection('teams').document(self.team_id)
+        self.claims = {}
+        for target, value in (
+            ('main.get_db', Mock(return_value=self.db)),
+            ('main._set_team_claims', lambda uid, teams: self.claims.update({uid: dict(teams)})),
+            ('main.fb_auth.get_user', Mock()),
+        ):
+            patcher = patch(target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def seed(self, **roles):
+        """Create a team that alice owns. Each uid gets a suffix, because the
+        tests share one database."""
+        self.team.set({'name': '254', 'inviteCode': self.code, 'memberCount': len(roles),
+                       'ownerId': self.uid('alice')})
+        for name, role in roles.items():
+            uid = self.uid(name)
+            self.team.collection('members').document(uid).set({'role': role, 'userId': uid})
+            self.db.collection('users').document(uid).set(
+                {'currentTeamId': self.team_id, 'teamMemberships': {self.team_id: role}})
+            self.claims[uid] = {self.team_id: role}
+
+    def uid(self, name):
+        return f'{name}-{self.team_id}'
+
+    def at_once(self, *calls):
+        """Run (callable name, person, data) calls together. Returns 'ok' or
+        the error code for each one."""
+        start, results = threading.Barrier(len(calls)), [None] * len(calls)
+
+        def work(i, name, person, data):
+            req = Mock(data=data, auth=Mock(uid=self.uid(person)))
+            req.auth.token = {'teams': {self.team_id: 'admin'}}
+            start.wait()
+            try:
+                getattr(main, name).__wrapped__.__wrapped__(req)
+                results[i] = 'ok'
+            except https_fn.HttpsError as e:
+                results[i] = e.code
+            except Exception as e:  # noqa: BLE001 — a thread cannot fail the test itself
+                results[i] = repr(e)
+
+        threads = [threading.Thread(target=work, args=(i, *call)) for i, call in enumerate(calls)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=60)
+        return results
+
+    def assertCountIsRight(self, expected):
+        self.assertEqual(len(self.team.collection('members').get()), expected)
+        self.assertEqual(self.team.get().get('memberCount'), expected)
+
+    def test_a_double_tap_on_join_counts_once(self):
+        self.seed(alice='admin')
+        results = self.at_once(*[('join_team', 'bob', {'inviteCode': self.code})] * 4)
+        self.assertEqual(sorted(results, key=str),
+                         sorted(['ok'] + [Code.ALREADY_EXISTS] * 3, key=str))
+        self.assertCountIsRight(2)
+
+    def test_a_whole_team_can_join_at_once(self):
+        self.seed(alice='admin')
+        results = self.at_once(
+            *[('join_team', f'scout{i}', {'inviteCode': self.code}) for i in range(20)])
+        self.assertEqual(results, ['ok'] * 20)
+        self.assertCountIsRight(21)
+
+    def test_a_double_tap_on_leave_counts_once(self):
+        self.seed(alice='admin', bob='member')
+        results = self.at_once(*[('leave_team', 'bob', {'teamId': self.team_id})] * 3)
+        self.assertEqual(results.count('ok'), 1, results)
+        self.assertCountIsRight(1)
+
+    def assertOwnerIsAnAdmin(self):
+        owner = self.team.get().get('ownerId')
+        member = self.team.collection('members').document(owner).get()
+        self.assertTrue(member.exists, 'the owner is not in the team')
+        self.assertEqual(member.get('role'), 'admin')
+        self.assertEqual(self.claims[owner], {self.team_id: 'admin'})
+
+    def about(self, name, **extra):
+        return {'teamId': self.team_id, 'userId': self.uid(name), **extra}
+
+    def test_a_double_tap_on_an_owner_action_is_harmless(self):
+        self.seed(alice='admin', bob='member')
+        promote = ('set_team_member_role', 'alice', self.about('bob', role='admin'))
+        self.assertEqual(self.at_once(*[promote] * 3), ['ok'] * 3)
+        self.assertEqual(self.claims[self.uid('bob')], {self.team_id: 'admin'})
+
+        transfer = ('transfer_team_ownership', 'alice', self.about('bob'))
+        results = self.at_once(*[transfer] * 3)
+        self.assertIn('ok', results)
+        self.assertLessEqual(set(results), {'ok', Code.PERMISSION_DENIED})
+        self.assertEqual(self.team.get().get('ownerId'), self.uid('bob'))
+        self.assertOwnerIsAnAdmin()
+
+    def test_the_team_always_has_an_owner(self):
+        """Each call can pick bob as the owner, or take him away. Whatever the
+        order, the owner must be an admin of the team at the end."""
+        for bob in ('member', 'admin'):
+            for rival in (('leave_team', 'bob', {'teamId': None}),
+                          ('remove_team_member', 'alice', self.about('bob')),
+                          ('set_team_member_role', 'alice', self.about('bob', role='member'))):
+                with self.subTest(bob=bob, rival=rival[0]):
+                    self.team_id = uuid.uuid4().hex
+                    self.team = self.db.collection('teams').document(self.team_id)
+                    self.seed(alice='admin', bob=bob)
+                    name, caller, extra = rival
+                    data = self.about('bob', **{k: v for k, v in extra.items() if k == 'role'})
+                    results = self.at_once(
+                        ('transfer_team_ownership', 'alice', self.about('bob')),
+                        (name, caller, data))
+                    self.assertTrue(all(r == 'ok' or isinstance(r, Code) for r in results), results)
+                    self.assertOwnerIsAnAdmin()
+                    self.assertCountIsRight(len(self.team.collection('members').get()))
+
+    def test_a_double_tap_on_remove_applies_once(self):
+        for role in ('member', 'admin'):
+            with self.subTest(role=role):
+                self.team_id = uuid.uuid4().hex
+                self.team = self.db.collection('teams').document(self.team_id)
+                self.seed(alice='admin', bob=role)
+                remove = ('remove_team_member', 'alice', self.about('bob'))
+                results = self.at_once(*[remove] * 3)
+                self.assertEqual(sorted(results, key=str),
+                                 sorted(['ok'] + [Code.NOT_FOUND] * 2, key=str))
+                self.assertEqual(self.claims[self.uid('bob')], {})
+                self.assertCountIsRight(1)
+
+    def test_promote_and_remove_at_once_agree(self):
+        self.seed(alice='admin', bob='member')
+        promoted, removed = self.at_once(
+            ('set_team_member_role', 'alice', self.about('bob', role='admin')),
+            ('remove_team_member', 'alice', self.about('bob')))
+        # The owner may remove an admin, so the removal applies in both orders.
+        self.assertEqual(removed, 'ok')
+        self.assertIn(promoted, ('ok', Code.NOT_FOUND))
+        self.assertEqual(self.claims[self.uid('bob')], {})
+        self.assertCountIsRight(1)
+
+
+if __name__ == '__main__':
+    unittest.main()
