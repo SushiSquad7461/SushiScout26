@@ -1,20 +1,27 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:frontend/core/auth/auth_service.dart';
 import 'package:frontend/data/repositories/rejected_writes.dart';
 import 'package:frontend/presentation/providers/auth_provider.dart';
 import 'package:frontend/presentation/widgets/rejected_write_banner.dart';
-import 'package:mockito/mockito.dart';
 
-import '../providers/auth_provider_email_test.mocks.dart';
+/// An auth service whose claims refresh does whatever the test needs.
+class _FakeAuthService extends Fake implements AuthService {
+  Future<Map<String, dynamic>> Function() onRefresh = () async => {};
+
+  @override
+  Future<Map<String, dynamic>> forceRefreshClaims() => onRefresh();
+}
 
 void main() {
   late ProviderContainer container;
-  late MockAuthService authService;
+  late _FakeAuthService authService;
 
   setUp(() {
-    authService = MockAuthService();
-    when(authService.forceRefreshClaims()).thenAnswer((_) async => {});
+    authService = _FakeAuthService();
     container = ProviderContainer(
       overrides: [authServiceProvider.overrideWithValue(authService)],
     );
@@ -139,10 +146,10 @@ void main() {
     tester,
   ) async {
     final calls = <String>[];
-    when(authService.forceRefreshClaims()).thenAnswer((_) async {
+    authService.onRefresh = () async {
       calls.add('refresh');
       return {};
-    });
+    };
     await pumpApp(tester);
     reject('one', retry: () => calls.add('retry'));
     await tester.pumpAndSettle();
@@ -156,9 +163,7 @@ void main() {
   testWidgets('try again still retries if the claims refresh fails', (
     tester,
   ) async {
-    when(
-      authService.forceRefreshClaims(),
-    ).thenAnswer((_) async => throw Exception('offline'));
+    authService.onRefresh = () async => throw Exception('offline');
     var retried = false;
     await pumpApp(tester);
     reject('one', retry: () => retried = true);
@@ -168,6 +173,25 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(retried, isTrue);
+  });
+
+  // On a captive portal the refresh neither answers nor fails. The banner
+  // holds the only copy of the report, so the retry must not wait for it.
+  testWidgets('try again still retries if the claims refresh never answers', (
+    tester,
+  ) async {
+    authService.onRefresh = () => Completer<Map<String, dynamic>>().future;
+    var retried = false;
+    await pumpApp(tester);
+    reject('one', retry: () => retried = true);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Try again'));
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    expect(retried, isTrue);
+    expect(find.byType(MaterialBanner), findsNothing);
   });
 
   testWidgets('a retry that fails at once shows the banner again', (
