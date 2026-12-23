@@ -1,3 +1,4 @@
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/presentation/theme/app_theme.dart';
@@ -175,6 +176,168 @@ void main() {
       expectTimer('0:21', 'teleop');
       await tester.pump(const Duration(seconds: 1));
       expectTimer('0:20', 'endgame');
+    });
+
+    for (final (program, timing) in [
+      ('FRC', MatchTiming.frc),
+      ('FTC', MatchTiming.ftc),
+    ]) {
+      testWidgets('$program: follows the field clock second by second', (
+        tester,
+      ) async {
+        final controller = MatchTimerController();
+        await pumpTimer(tester, controller: controller, timing: timing);
+        await tapPlay(tester);
+        for (var left = timing.totalSeconds - 1; left >= 0; left--) {
+          await tester.pump(const Duration(seconds: 1));
+          expect(controller.secondsRemaining.value, timing.clockSeconds(left));
+        }
+      });
+    }
+
+    // A phone can suspend the app, and a busy app can be late. Time then
+    // passes with no timer tick, which [skip] simulates.
+    group('when ticks are missing', () {
+      late Duration skipped;
+      late List<Color> flashes;
+      late MatchTimerController controller;
+
+      void skip(Duration time) => skipped += time;
+
+      /// Runs [body] 5 seconds into a match.
+      Future<void> fiveSecondsIn(
+        WidgetTester tester,
+        Future<void> Function() body,
+      ) {
+        skipped = Duration.zero;
+        flashes = [];
+        controller = MatchTimerController();
+        final testClock = clock;
+        return withClock(Clock(() => testClock.now().add(skipped)), () async {
+          await pumpTimer(
+            tester,
+            controller: controller,
+            onPhaseChanged: flashes.add,
+          );
+          await tapPlay(tester);
+          await tester.pump(const Duration(seconds: 5));
+          expectTimer('2:25', 'auto');
+          await body();
+        });
+      }
+
+      void setLifecycle(WidgetTester tester, List<AppLifecycleState> states) =>
+          states.forEach(tester.binding.handleAppLifecycleStateChanged);
+
+      void suspend(WidgetTester tester) => setLifecycle(tester, const [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ]);
+
+      void resume(WidgetTester tester) => setLifecycle(tester, const [
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]);
+
+      for (final (seconds, time, phase, flash) in [
+        (6, '2:18', 'auto', null),
+        (11, '2:15', 'transition', Color(0xFFFFC107)),
+        (60, '1:27', 'teleop', Color(0xFF00C853)),
+        (130, '0:17', 'endgame', Color(0xFFFF6D00)),
+        (600, '0:00', 'finished', Color(0xFFD50000)),
+      ]) {
+        testWidgets('the next tick catches up $seconds s, with one flash at '
+            'most', (tester) async {
+          await fiveSecondsIn(tester, () async {
+            skip(Duration(seconds: seconds));
+            await tester.pump(const Duration(seconds: 1));
+
+            expectTimer(time, phase);
+            expect(flashes, [?flash]);
+          });
+        });
+      }
+
+      testWidgets('the clock is right as soon as the app is back', (
+        tester,
+      ) async {
+        await fiveSecondsIn(tester, () async {
+          suspend(tester);
+          skip(const Duration(milliseconds: 60400));
+          resume(tester);
+          // "mark now" reads this value, also before the next redraw.
+          expect(controller.secondsRemaining.value, 88);
+          await tester.pump();
+          expectTimer('1:28', 'teleop');
+          expect(flashes, [const Color(0xFF00C853)]);
+
+          await tester.pump(const Duration(milliseconds: 600));
+          expectTimer('1:27', 'teleop');
+          await tester.pump(const Duration(seconds: 1));
+          expectTimer('1:26', 'teleop');
+        });
+      });
+
+      testWidgets('a match that ended meanwhile stops, and can start again', (
+        tester,
+      ) async {
+        await fiveSecondsIn(tester, () async {
+          suspend(tester);
+          skip(const Duration(minutes: 10));
+          resume(tester);
+          await tester.pump(const Duration(seconds: 1));
+          expectTimer('0:00', 'finished');
+          expect(flashes, [const Color(0xFFD50000)]);
+
+          await tapPlay(tester);
+          await tester.pump(const Duration(seconds: 1));
+          expectTimer('2:29', 'auto');
+        });
+      });
+
+      testWidgets('time during a pause does not count', (tester) async {
+        await fiveSecondsIn(tester, () async {
+          await tapPause(tester);
+          suspend(tester);
+          skip(const Duration(seconds: 60));
+          resume(tester);
+          await tester.pump(const Duration(seconds: 1));
+          expectTimer('2:25', 'auto');
+
+          await tapPlay(tester);
+          await tester.pump(const Duration(seconds: 1));
+          expectTimer('2:24', 'auto');
+        });
+      });
+
+      testWidgets('a pause stops at the time of the tap', (tester) async {
+        await fiveSecondsIn(tester, () async {
+          skip(const Duration(seconds: 60));
+          await tapPause(tester);
+          expectTimer('1:28', 'teleop');
+        });
+      });
+
+      // The phone can correct its own clock during a match.
+      testWidgets('a device clock that jumps back does not stop the match', (
+        tester,
+      ) async {
+        await fiveSecondsIn(tester, () async {
+          skip(const Duration(hours: -1));
+          await tester.pump(const Duration(seconds: 1));
+          expectTimer('2:24', 'auto');
+          await tester.pump(const Duration(seconds: 4));
+          expectTimer('2:20', 'auto');
+
+          suspend(tester);
+          skip(const Duration(hours: -1));
+          resume(tester);
+          await tester.pump();
+          expectTimer('2:20', 'auto');
+        });
+      });
     });
 
     testWidgets('the start of a match does not flash', (tester) async {

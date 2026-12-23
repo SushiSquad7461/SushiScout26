@@ -53,6 +53,7 @@ dependencies:
   pdf: ^3.10.7
   excel: ^4.0.2
   sentry_flutter: ^9.30.0
+  clock: ^1.1.2
 
 dev_dependencies:
   flutter_test:

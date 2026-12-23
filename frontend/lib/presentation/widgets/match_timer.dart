@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:math';
+
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import '../../core/animations.dart';
 import '../theme/app_theme.dart';
@@ -158,7 +161,15 @@ class MatchTimer extends StatefulWidget implements PreferredSizeWidget {
 
 class _MatchTimerState extends State<MatchTimer> {
   Timer? _timer;
+  late final AppLifecycleListener _lifecycle;
   late int _secondsRemaining = widget.timing.totalSeconds;
+
+  /// How long the match ran up to [_readAt]. A pause does not count.
+  Duration _elapsed = Duration.zero;
+
+  /// When the running timer last read the wall clock.
+  DateTime _readAt = clock.now();
+
   bool _isRunning = false;
   MatchTiming get _timing => widget.timing;
   int get _totalDuration => _timing.totalSeconds;
@@ -234,6 +245,7 @@ class _MatchTimerState extends State<MatchTimer> {
   @override
   void initState() {
     super.initState();
+    _lifecycle = AppLifecycleListener(onResume: _catchUp);
     widget.controller?.addListener(_handleControllerStart);
     _lastNotifiedPhase = _currentPhase;
     widget.controller?.secondsRemaining.value = _timing.clockSeconds(
@@ -265,6 +277,7 @@ class _MatchTimerState extends State<MatchTimer> {
   @override
   void dispose() {
     widget.controller?.removeListener(_handleControllerStart);
+    _lifecycle.dispose();
     _timer?.cancel();
     super.dispose();
   }
@@ -277,6 +290,7 @@ class _MatchTimerState extends State<MatchTimer> {
 
   void _toggleTimer() {
     if (_isRunning) {
+      _readClock();
       _stopTimer();
       AppHaptics.light();
     } else {
@@ -287,18 +301,49 @@ class _MatchTimerState extends State<MatchTimer> {
   }
 
   void _startTimer() {
+    _elapsed = Duration(seconds: _totalDuration - _secondsRemaining);
+    _readAt = clock.now();
     setState(() => _isRunning = true);
-    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+    _scheduleTick();
+  }
+
+  /// Ticks when the next whole second of the match is over.
+  void _scheduleTick() {
+    final wait = Duration(seconds: _elapsed.inSeconds + 1) - _elapsed;
+    _timer = Timer(wait, () {
       if (!mounted) return;
       if (_secondsRemaining > 0) {
-        setState(() => _secondsRemaining--);
+        _readClock(atLeast: wait);
+        _scheduleTick();
       } else {
         _stopTimer();
         AppHaptics.heavy();
         widget.onMatchFinished?.call();
       }
-      _syncControllerAndNotifyPhase();
     });
+  }
+
+  /// Sets the time from the wall clock. To count ticks is not enough: none
+  /// come while the phone suspends the app, and a slow app skips some.
+  ///
+  /// The device clock can jump back. The time then moves on by [atLeast].
+  void _readClock({Duration atLeast = Duration.zero}) {
+    final now = clock.now();
+    final passed = now.difference(_readAt);
+    _readAt = now;
+    _elapsed += passed > atLeast ? passed : atLeast;
+    setState(
+      () => _secondsRemaining = max(0, _totalDuration - _elapsed.inSeconds),
+    );
+    _syncControllerAndNotifyPhase();
+  }
+
+  /// Shows the right time as soon as the app is back.
+  void _catchUp() {
+    if (!_isRunning) return;
+    _timer?.cancel();
+    _readClock();
+    _scheduleTick();
   }
 
   void _stopTimer() {
