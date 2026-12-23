@@ -14,6 +14,20 @@ service cloud.firestore {
       return teamId != '' && teamId in memberTeams();
     }
 
+    // A token stays valid for up to an hour after remove_team_member takes the
+    // claim away. The callable also writes a marker document, and this check
+    // refuses the old token at once. It costs one document read, and only for
+    // a caller whose token names the team.
+    //
+    // Use this for every write, and for each document that shows the invite
+    // code. With the new code, a removed member could join again. The reads of
+    // `matches` and `events` stay on isTeamMember: the match list is a query,
+    // and a removed member already had that data.
+    function isActiveMember(teamId) {
+      return isTeamMember(teamId)
+        && !exists(/databases/$(database)/documents/teams/$(teamId)/removedMembers/$(request.auth.uid));
+    }
+
     match /events/{eventId} {
       // The app's get-or-create flow READS the event before creating it. When
       // the doc doesn't exist `resource` is null, and dereferencing
@@ -25,8 +39,8 @@ service cloud.firestore {
       allow read:         if resource == null
                             ? isTeamMember(eventId.split('_')[0])
                             : isTeamMember(resource.data.teamId);
-      allow delete:       if resource != null && isTeamMember(resource.data.teamId);
-      allow update:       if isTeamMember(resource.data.teamId)
+      allow delete:       if resource != null && isActiveMember(resource.data.teamId);
+      allow update:       if isActiveMember(resource.data.teamId)
                             && request.resource.data.teamId == resource.data.teamId;
       // The document id must carry the creating team's prefix, exactly like
       // the null-`resource` read above trusts it to. Checking only the teamId
@@ -35,15 +49,16 @@ service cloud.firestore {
       // teamId, permanently locking the victim out of an event id they can
       // neither read, update, nor delete (event codes are public, so future
       // competitions were pre-squattable).
-      allow create:       if isTeamMember(request.resource.data.teamId)
+      allow create:       if isActiveMember(request.resource.data.teamId)
                             && eventId.matches('^' + request.resource.data.teamId + '_.*');
     }
 
     match /matches/{reportId} {
-      allow read, delete: if isTeamMember(resource.data.teamId);
+      allow read:         if isTeamMember(resource.data.teamId);
+      allow delete:       if isActiveMember(resource.data.teamId);
       // The eventId prefix is re-checked on update too — enforcing it only on
       // create left the stated defense bypassable by create-then-rewrite.
-      allow update:       if isTeamMember(resource.data.teamId)
+      allow update:       if isActiveMember(resource.data.teamId)
                             && request.resource.data.teamId == resource.data.teamId
                             && request.resource.data.eventId is string
                             && request.resource.data.eventId.matches('^' + request.resource.data.teamId + '_.*');
@@ -55,7 +70,7 @@ service cloud.firestore {
       // without this check another team could claim an id first. The owning
       // team's save was then denied, but the app still showed "Match Saved!".
       // Only create is bound, so a report with an older id stays editable.
-      allow create:       if isTeamMember(request.resource.data.teamId)
+      allow create:       if isActiveMember(request.resource.data.teamId)
                             && reportId.matches('^' + request.resource.data.teamId + '_.*')
                             && request.resource.data.eventId is string
                             && request.resource.data.eventId.matches('^' + request.resource.data.teamId + '_.*');
@@ -75,7 +90,7 @@ service cloud.firestore {
     }
 
     match /teams/{teamId} {
-      allow read:   if isTeamMember(teamId);
+      allow read:   if isActiveMember(teamId);
       allow create: if false;                      // create_team callable only
       // Server-authoritative, like membership and googleSheetId. This used to
       // be `isTeamMember(teamId)` with no field allowlist, which let ANY plain
@@ -95,23 +110,23 @@ service cloud.firestore {
       // which bypasses rules) write member docs. A client-writable member
       // doc would let anyone self-join any team.
       match /members/{memberId} {
-        allow read:  if isTeamMember(teamId);
+        allow read:  if isActiveMember(teamId);
         allow write: if false;
       }
     }
 
     match /teamSettings/{teamId} {
-      allow read: if isTeamMember(teamId);
+      allow read: if isActiveMember(teamId);
 
       // googleSheetId is server-authoritative: only the set_team_sheet callable
       // (Admin SDK, which bypasses rules) may write it, because it validates the
       // sheet is reachable and the caller is an admin first. Clients may write
       // every other field. Note `diff().affectedKeys()` catches field REMOVAL as
       // well as value changes — a plain key check does not.
-      allow create: if isTeamMember(teamId)
+      allow create: if isActiveMember(teamId)
                     && !request.resource.data.keys().hasAny(['googleSheetId']);
 
-      allow update: if isTeamMember(teamId)
+      allow update: if isActiveMember(teamId)
                     && !request.resource.data.diff(resource.data)
                             .affectedKeys().hasAny(['googleSheetId']);
 
