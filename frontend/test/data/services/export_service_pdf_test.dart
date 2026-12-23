@@ -17,7 +17,7 @@ MatchReport _frcMatch({int matchNumber = 5, String scouter = 'Alice'}) {
     scouterName: scouter,
     gameData: const {
       'auto_fuel': 3,
-      'auto_tower_l1': 1,
+      'auto_tower_l1': true,
       'teleop_fuel': 12,
       'teleop_tower_level': 2,
       'defense_rating': 4,
@@ -71,6 +71,9 @@ MatchReport _ftcMatch({int matchNumber = 1}) {
 bool _startsWithPdfMagic(Uint8List bytes) =>
     bytes.length > 5 && ascii.decode(bytes.sublist(0, 5)) == '%PDF-';
 
+int _pageCount(Uint8List bytes) =>
+    RegExp(r'/Type\s*/Page\b').allMatches(latin1.decode(bytes)).length;
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -122,12 +125,20 @@ void main() {
       expect(_startsWithPdfMagic(bytes), isTrue);
     });
 
-    test('builds a multi-page PDF for a long match list', () async {
-      final bytes = await ExportService.buildPdfBytes([
-        for (var i = 1; i <= 80; i++) _frcMatch(matchNumber: i),
-      ]);
+    // The text in the file is compressed, so the page count is what shows that
+    // no match was left out.
+    test('adds pages as the match list grows', () async {
+      Future<int> pagesFor(int matches) async => _pageCount(
+        await ExportService.buildPdfBytes([
+          for (var i = 1; i <= matches; i++) _frcMatch(matchNumber: i),
+        ]),
+      );
 
-      expect(_startsWithPdfMagic(bytes), isTrue);
+      final short = await pagesFor(1);
+      final long = await pagesFor(40);
+      expect(short, 1);
+      expect(long, greaterThan(short));
+      expect(await pagesFor(80), greaterThan(long));
     });
 
     test('throws ArgumentError for an empty match list', () async {

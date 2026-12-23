@@ -121,15 +121,21 @@ void main() {
     });
   });
 
-  test('csv: is UTF-8 with one byte order mark, so Excel keeps accents', () async {
-    final matches = [_match(comments: 'café, "fast"')];
-    await ExportService.exportToCsv(matches);
+  test(
+    'csv: is UTF-8 with one byte order mark, so Excel keeps accents',
+    () async {
+      final matches = [_match(comments: 'café, "fast"')];
+      await ExportService.exportToCsv(matches);
 
-    final bytes = sharedBytes();
-    expect(utf8.decode(bytes.sublist(3)), ExportService.buildCsvString(matches));
-    expect(utf8.decode(bytes.sublist(3)), contains('Zoë Nuñez'));
-    expect(bytes[3], ascii.encode('M').single, reason: 'only one mark');
-  });
+      final bytes = sharedBytes();
+      expect(
+        utf8.decode(bytes.sublist(3)),
+        ExportService.buildCsvString(matches),
+      );
+      expect(utf8.decode(bytes.sublist(3)), contains('Zoë Nuñez'));
+      expect(bytes[3], ascii.encode('M').single, reason: 'only one mark');
+    },
+  );
 
   test('csv: the shared file still neutralizes formulas', () async {
     await ExportService.exportToCsv([
@@ -145,8 +151,25 @@ void main() {
     final file = Excel.decodeBytes(sharedBytes());
     // An empty first sheet makes the whole export look empty in a preview.
     expect(file.tables.keys, ['Matches']);
-    final rows = file['Matches'].rows;
-    expect(rows, hasLength(2));
-    expect(rows[1][3]?.value.toString(), 'Zoë Nuñez');
+    final [headers, row] = [
+      for (final cells in file['Matches'].rows)
+        [for (final cell in cells) cell?.value?.toString() ?? ''],
+    ];
+    expect(headers, ExportService.headers(ftc: false));
+    final values = Map.fromIterables(headers, row);
+    expect(values['Match'], '1');
+    expect(values['Team'], '7461');
+    expect(values['Scouter'], 'Zoë Nuñez');
+    expect(values['Auto Fuel'], '3');
+    expect(values['Comments'], 'ok');
+  });
+
+  // Unlike the CSV, this file holds typed cells, so the text needs no guard.
+  test('xlsx: a formula that a scout types stays text', () async {
+    await ExportService.exportToExcel([_match(comments: '=1+1')]);
+    final row = Excel.decodeBytes(sharedBytes())['Matches'].rows[1];
+
+    expect(row.last?.value, isA<TextCellValue>());
+    expect(row.last?.value.toString(), '=1+1');
   });
 }
