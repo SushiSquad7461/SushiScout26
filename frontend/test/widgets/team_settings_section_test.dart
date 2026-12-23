@@ -31,20 +31,21 @@ void main() {
   late MockAuthRepository mockAuthRepository;
 
   Team team(String id, {String? code}) => Team(
-        id: id,
-        name: 'Team $id',
-        inviteCode: code ?? 'CODE$id',
-        createdBy: 'alice',
-        createdAt: DateTime(2026, 1, 1),
-        memberCount: 3,
-      );
+    id: id,
+    name: 'Team $id',
+    inviteCode: code ?? 'CODE$id',
+    createdBy: 'alice',
+    createdAt: DateTime(2026, 1, 1),
+    memberCount: 3,
+  );
 
   setUp(() {
     mockTeamRepository = MockTeamRepository();
     mockAuthService = MockAuthService();
     mockAuthRepository = MockAuthRepository();
-    when(mockAuthRepository.authStateChanges)
-        .thenAnswer((_) => const Stream.empty());
+    when(
+      mockAuthRepository.authStateChanges,
+    ).thenAnswer((_) => const Stream.empty());
     final mockUser = MockUser();
     when(mockUser.uid).thenReturn('alice');
     // _loadUserProfile runs mid-flow inside joinTeamInApp/createTeamInApp; it
@@ -52,22 +53,30 @@ void main() {
     // auth_provider_in_app_team_test.dart's pattern, so the switchTeam call
     // that follows isn't a no-op on a wiped userId.
     when(mockAuthRepository.currentUser).thenReturn(mockUser);
-    when(mockAuthRepository.getCurrentUserProfile())
-        .thenAnswer((_) async => null);
+    when(
+      mockAuthRepository.getCurrentUserProfile(),
+    ).thenAnswer((_) async => null);
     when(mockAuthRepository.updateCurrentTeamId(any)).thenAnswer((_) async {});
-    when(mockAuthService.forceRefreshClaims())
-        .thenAnswer((_) async => {'teams': {'teamA': 'admin', 'teamB': 'member'}});
+    when(mockAuthService.forceRefreshClaims()).thenAnswer(
+      (_) async => {
+        'teams': {'teamA': 'admin', 'teamB': 'member'},
+      },
+    );
   });
 
   // Real authProvider + mocked repos; seed an authenticated two-team user.
   ProviderContainer authedContainer({String current = 'teamA'}) {
-    final c = ProviderContainer(overrides: [
-      teamRepositoryProvider.overrideWithValue(mockTeamRepository),
-      authServiceProvider.overrideWithValue(mockAuthService),
-      authRepositoryProvider.overrideWithValue(mockAuthRepository),
-    ]);
+    final c = ProviderContainer(
+      overrides: [
+        teamRepositoryProvider.overrideWithValue(mockTeamRepository),
+        authServiceProvider.overrideWithValue(mockAuthService),
+        authRepositoryProvider.overrideWithValue(mockAuthRepository),
+      ],
+    );
     addTearDown(c.dispose);
-    c.read(authProvider.notifier).state = c.read(authProvider).copyWith(
+    c.read(authProvider.notifier).state = c
+        .read(authProvider)
+        .copyWith(
           status: AuthStatus.authenticated,
           userId: 'alice',
           currentTeamId: current,
@@ -77,13 +86,11 @@ void main() {
   }
 
   Widget wrap(ProviderContainer c) => UncontrolledProviderScope(
-        container: c,
-        child: const MaterialApp(
-          home: Scaffold(
-            body: SingleChildScrollView(child: TeamSettingsSection()),
-          ),
-        ),
-      );
+    container: c,
+    child: const MaterialApp(
+      home: Scaffold(body: SingleChildScrollView(child: TeamSettingsSection())),
+    ),
+  );
 
   Future<void> grow(WidgetTester tester) async {
     tester.view.physicalSize = const Size(1200, 2600);
@@ -92,11 +99,13 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
   }
 
-  testWidgets('shows current team name, member count and invite code',
-      (tester) async {
+  testWidgets('shows current team name, member count and invite code', (
+    tester,
+  ) async {
     await grow(tester);
-    when(mockTeamRepository.getUserTeams('alice'))
-        .thenAnswer((_) async => [team('teamA', code: 'ABC123'), team('teamB')]);
+    when(
+      mockTeamRepository.getUserTeams('alice'),
+    ).thenAnswer((_) async => [team('teamA', code: 'ABC123'), team('teamB')]);
 
     await tester.pumpWidget(wrap(authedContainer()));
     await tester.pumpAndSettle();
@@ -107,21 +116,32 @@ void main() {
     expect(find.text('Owner · 3 members'), findsOneWidget);
   });
 
-  testWidgets('copy puts the code of the active team on the clipboard',
-      (tester) async {
+  testWidgets('copy puts the code of the active team on the clipboard', (
+    tester,
+  ) async {
     String? copied;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        SystemChannels.platform, (call) async {
-      if (call.method == 'Clipboard.setData') {
-        copied = (call.arguments as Map)['text'] as String?;
-      }
-      return null;
-    });
-    addTearDown(() => tester.binding.defaultBinaryMessenger
-        .setMockMethodCallHandler(SystemChannels.platform, null));
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String?;
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
     await grow(tester);
-    when(mockTeamRepository.getUserTeams('alice')).thenAnswer((_) async =>
-        [team('teamA', code: 'AAAA1111'), team('teamB', code: 'BBBB2222')]);
+    when(mockTeamRepository.getUserTeams('alice')).thenAnswer(
+      (_) async => [
+        team('teamA', code: 'AAAA1111'),
+        team('teamB', code: 'BBBB2222'),
+      ],
+    );
     await tester.pumpWidget(wrap(authedContainer(current: 'teamB')));
     await tester.pumpAndSettle();
 
@@ -135,8 +155,9 @@ void main() {
     // The old code stops working at once, so a stray tap must not do it.
     testWidgets('asks first, and cancel keeps the code', (tester) async {
       await grow(tester);
-      when(mockTeamRepository.getUserTeams('alice'))
-          .thenAnswer((_) async => [team('teamA', code: 'OLDCODE1')]);
+      when(
+        mockTeamRepository.getUserTeams('alice'),
+      ).thenAnswer((_) async => [team('teamA', code: 'OLDCODE1')]);
       await tester.pumpWidget(wrap(authedContainer()));
       await tester.pumpAndSettle();
 
@@ -146,21 +167,29 @@ void main() {
       await tester.tap(find.text('cancel'));
       await tester.pumpAndSettle();
 
-      verifyNever(mockTeamRepository.regenerateInviteCode(
+      verifyNever(
+        mockTeamRepository.regenerateInviteCode(
           teamId: anyNamed('teamId'),
-          requestingUserId: anyNamed('requestingUserId')));
+          requestingUserId: anyNamed('requestingUserId'),
+        ),
+      );
       expect(find.text('OLDCODE1'), findsOneWidget);
     });
 
-    testWidgets('changes the active team, then shows its new code',
-        (tester) async {
+    testWidgets('changes the active team, then shows its new code', (
+      tester,
+    ) async {
       await grow(tester);
       var code = 'OLDCODE1';
-      when(mockTeamRepository.getUserTeams('alice')).thenAnswer(
-          (_) async => [team('teamB'), team('teamA', code: code)]);
-      when(mockTeamRepository.regenerateInviteCode(
-              teamId: 'teamA', requestingUserId: 'alice'))
-          .thenAnswer((_) async => code = 'NEWCODE2');
+      when(
+        mockTeamRepository.getUserTeams('alice'),
+      ).thenAnswer((_) async => [team('teamB'), team('teamA', code: code)]);
+      when(
+        mockTeamRepository.regenerateInviteCode(
+          teamId: 'teamA',
+          requestingUserId: 'alice',
+        ),
+      ).thenAnswer((_) async => code = 'NEWCODE2');
       await tester.pumpWidget(wrap(authedContainer()));
       await tester.pumpAndSettle();
 
@@ -176,12 +205,15 @@ void main() {
     testWidgets('a refusal shows why, and can be tried again', (tester) async {
       await grow(tester);
       const reason = 'Only a team admin can regenerate the invite code';
-      when(mockTeamRepository.getUserTeams('alice'))
-          .thenAnswer((_) async => [team('teamA', code: 'OLDCODE1')]);
-      when(mockTeamRepository.regenerateInviteCode(
-              teamId: anyNamed('teamId'),
-              requestingUserId: anyNamed('requestingUserId')))
-          .thenAnswer((_) async => throw const AuthException(reason));
+      when(
+        mockTeamRepository.getUserTeams('alice'),
+      ).thenAnswer((_) async => [team('teamA', code: 'OLDCODE1')]);
+      when(
+        mockTeamRepository.regenerateInviteCode(
+          teamId: anyNamed('teamId'),
+          requestingUserId: anyNamed('requestingUserId'),
+        ),
+      ).thenAnswer((_) async => throw const AuthException(reason));
       await tester.pumpWidget(wrap(authedContainer()));
       await tester.pumpAndSettle();
 
@@ -193,15 +225,17 @@ void main() {
       expect(find.textContaining(reason), findsOneWidget);
       expect(find.text('OLDCODE1'), findsOneWidget);
       final button = tester.widget<TextButton>(
-          find.widgetWithText(TextButton, 'regenerate'));
+        find.widgetWithText(TextButton, 'regenerate'),
+      );
       expect(button.onPressed, isNotNull);
     });
   });
 
   testWidgets('Regenerate is hidden for a non-admin member', (tester) async {
     await grow(tester);
-    when(mockTeamRepository.getUserTeams('alice'))
-        .thenAnswer((_) async => [team('teamB', code: 'ABC123')]);
+    when(
+      mockTeamRepository.getUserTeams('alice'),
+    ).thenAnswer((_) async => [team('teamB', code: 'ABC123')]);
 
     await tester.pumpWidget(wrap(authedContainer(current: 'teamB')));
     await tester.pumpAndSettle();
@@ -211,13 +245,16 @@ void main() {
     expect(find.widgetWithText(TextButton, 'regenerate'), findsNothing);
   });
 
-  testWidgets('tapping a non-active team switches the active team',
-      (tester) async {
+  testWidgets('tapping a non-active team switches the active team', (
+    tester,
+  ) async {
     await grow(tester);
-    when(mockTeamRepository.getUserTeams('alice'))
-        .thenAnswer((_) async => [team('teamA'), team('teamB')]);
-    when(mockTeamRepository.getTeam('teamB'))
-        .thenAnswer((_) async => team('teamB'));
+    when(
+      mockTeamRepository.getUserTeams('alice'),
+    ).thenAnswer((_) async => [team('teamA'), team('teamB')]);
+    when(
+      mockTeamRepository.getTeam('teamB'),
+    ).thenAnswer((_) async => team('teamB'));
 
     final c = authedContainer(current: 'teamA');
     await tester.pumpWidget(wrap(c));
@@ -231,17 +268,22 @@ void main() {
     verify(mockAuthRepository.updateCurrentTeamId('teamB')).called(1);
   });
 
-  testWidgets('join with invite code calls the in-app join path',
-      (tester) async {
+  testWidgets('join with invite code calls the in-app join path', (
+    tester,
+  ) async {
     await grow(tester);
-    when(mockTeamRepository.getUserTeams('alice'))
-        .thenAnswer((_) async => [team('teamA')]);
-    when(mockTeamRepository.joinTeamByCode(
-      inviteCode: anyNamed('inviteCode'),
-      userId: anyNamed('userId'),
-    )).thenAnswer((_) async => team('teamB'));
-    when(mockTeamRepository.getTeam('teamB'))
-        .thenAnswer((_) async => team('teamB'));
+    when(
+      mockTeamRepository.getUserTeams('alice'),
+    ).thenAnswer((_) async => [team('teamA')]);
+    when(
+      mockTeamRepository.joinTeamByCode(
+        inviteCode: anyNamed('inviteCode'),
+        userId: anyNamed('userId'),
+      ),
+    ).thenAnswer((_) async => team('teamB'));
+    when(
+      mockTeamRepository.getTeam('teamB'),
+    ).thenAnswer((_) async => team('teamB'));
 
     final c = authedContainer(current: 'teamA');
     await tester.pumpWidget(wrap(c));
@@ -249,32 +291,40 @@ void main() {
 
     // The server does not trim the code, so the app must.
     await tester.enterText(
-        find.widgetWithText(TextField, 'invite code'), ' JOINME ');
+      find.widgetWithText(TextField, 'invite code'),
+      ' JOINME ',
+    );
     await tester.tap(find.widgetWithText(FilledButton, 'join'));
     await tester.pumpAndSettle();
 
-    verify(mockTeamRepository.joinTeamByCode(
-            inviteCode: 'JOINME', userId: 'alice'))
-        .called(1);
+    verify(
+      mockTeamRepository.joinTeamByCode(inviteCode: 'JOINME', userId: 'alice'),
+    ).called(1);
     expect(c.read(authProvider).currentTeamId, 'teamB');
   });
 
-  testWidgets('a failed join shows an inline error, not a screen swap',
-      (tester) async {
+  testWidgets('a failed join shows an inline error, not a screen swap', (
+    tester,
+  ) async {
     await grow(tester);
-    when(mockTeamRepository.getUserTeams('alice'))
-        .thenAnswer((_) async => [team('teamA')]);
-    when(mockTeamRepository.joinTeamByCode(
-      inviteCode: anyNamed('inviteCode'),
-      userId: anyNamed('userId'),
-    )).thenThrow(const AuthExceptionInvalidInviteCode());
+    when(
+      mockTeamRepository.getUserTeams('alice'),
+    ).thenAnswer((_) async => [team('teamA')]);
+    when(
+      mockTeamRepository.joinTeamByCode(
+        inviteCode: anyNamed('inviteCode'),
+        userId: anyNamed('userId'),
+      ),
+    ).thenThrow(const AuthExceptionInvalidInviteCode());
 
     final c = authedContainer(current: 'teamA');
     await tester.pumpWidget(wrap(c));
     await tester.pumpAndSettle();
 
     await tester.enterText(
-        find.widgetWithText(TextField, 'invite code'), 'NOPE');
+      find.widgetWithText(TextField, 'invite code'),
+      'NOPE',
+    );
     await tester.tap(find.widgetWithText(FilledButton, 'join'));
     await tester.pumpAndSettle();
 
@@ -283,11 +333,13 @@ void main() {
     expect(c.read(authProvider).status, AuthStatus.authenticated);
   });
 
-  testWidgets('a failed switch shows an inline error, not a screen swap',
-      (tester) async {
+  testWidgets('a failed switch shows an inline error, not a screen swap', (
+    tester,
+  ) async {
     await grow(tester);
-    when(mockTeamRepository.getUserTeams('alice'))
-        .thenAnswer((_) async => [team('teamA'), team('teamB')]);
+    when(
+      mockTeamRepository.getUserTeams('alice'),
+    ).thenAnswer((_) async => [team('teamA'), team('teamB')]);
     when(mockTeamRepository.getTeam('teamB')).thenThrow(Exception('offline'));
 
     final c = authedContainer(current: 'teamA');
@@ -305,64 +357,95 @@ void main() {
   testWidgets('create rejects a non-numeric team name inline and does not '
       'call createTeam', (tester) async {
     await grow(tester);
-    when(mockTeamRepository.getUserTeams('alice'))
-        .thenAnswer((_) async => [team('teamA')]);
+    when(
+      mockTeamRepository.getUserTeams('alice'),
+    ).thenAnswer((_) async => [team('teamA')]);
 
     final c = authedContainer(current: 'teamA');
     await tester.pumpWidget(wrap(c));
     await tester.pumpAndSettle();
 
     await tester.enterText(
-        find.widgetWithText(TextField, 'new team number'), 'Sushi Robotics');
+      find.widgetWithText(TextField, 'new team number'),
+      'Sushi Robotics',
+    );
     await tester.tap(find.widgetWithText(OutlinedButton, 'create'));
     await tester.pumpAndSettle();
 
     expect(find.text('Team number must be 1-5 digits'), findsOneWidget);
-    verifyNever(mockTeamRepository.createTeam(
-      name: anyNamed('name'),
-      createdBy: anyNamed('createdBy'),
-      isMasterTeam: anyNamed('isMasterTeam'),
-    ));
+    verifyNever(
+      mockTeamRepository.createTeam(
+        name: anyNamed('name'),
+        createdBy: anyNamed('createdBy'),
+        isMasterTeam: anyNamed('isMasterTeam'),
+      ),
+    );
   });
 
-  testWidgets('create accepts a valid team number and calls createTeam',
-      (tester) async {
+  testWidgets('create accepts a valid team number and calls createTeam', (
+    tester,
+  ) async {
     await grow(tester);
-    when(mockTeamRepository.getUserTeams('alice'))
-        .thenAnswer((_) async => [team('teamA')]);
-    when(mockTeamRepository.createTeam(
-      name: anyNamed('name'),
-      createdBy: anyNamed('createdBy'),
-      isMasterTeam: anyNamed('isMasterTeam'),
-    )).thenAnswer((_) async => team('teamB'));
-    when(mockTeamRepository.getTeam('teamB'))
-        .thenAnswer((_) async => team('teamB'));
+    when(
+      mockTeamRepository.getUserTeams('alice'),
+    ).thenAnswer((_) async => [team('teamA')]);
+    when(
+      mockTeamRepository.createTeam(
+        name: anyNamed('name'),
+        createdBy: anyNamed('createdBy'),
+        isMasterTeam: anyNamed('isMasterTeam'),
+      ),
+    ).thenAnswer((_) async => team('teamB'));
+    when(
+      mockTeamRepository.getTeam('teamB'),
+    ).thenAnswer((_) async => team('teamB'));
 
     final c = authedContainer(current: 'teamA');
     await tester.pumpWidget(wrap(c));
     await tester.pumpAndSettle();
 
     await tester.enterText(
-        find.widgetWithText(TextField, 'new team number'), '254');
+      find.widgetWithText(TextField, 'new team number'),
+      '254',
+    );
     await tester.tap(find.widgetWithText(OutlinedButton, 'create'));
     await tester.pumpAndSettle();
 
     expect(find.text('Team number must be 1-5 digits'), findsNothing);
-    verify(mockTeamRepository.createTeam(
-      name: '254', createdBy: 'alice', isMasterTeam: false,
-    )).called(1);
+    verify(
+      mockTeamRepository.createTeam(
+        name: '254',
+        createdBy: 'alice',
+        isMasterTeam: false,
+      ),
+    ).called(1);
     expect(c.read(authProvider).currentTeamId, 'teamB');
   });
 
   group('manage members', () {
     const alice = TeamMember(
-        userId: 'alice', role: 'admin', displayName: 'Alice', email: 'a@x.org');
+      userId: 'alice',
+      role: 'admin',
+      displayName: 'Alice',
+      email: 'a@x.org',
+    );
     const dana = TeamMember(
-        userId: 'dana', role: 'admin', displayName: 'Dana', email: 'dana@x.org');
+      userId: 'dana',
+      role: 'admin',
+      displayName: 'Dana',
+      email: 'dana@x.org',
+    );
     const sam = TeamMember(
-        userId: 'sam', role: 'member', displayName: 'Sam', email: 'sam@x.org');
-    const noName =
-        TeamMember(userId: 'kim', role: 'member', email: 'kim@x.org');
+      userId: 'sam',
+      role: 'member',
+      displayName: 'Sam',
+      email: 'sam@x.org',
+    );
+    const noName = TeamMember(
+      userId: 'kim',
+      role: 'member',
+      email: 'kim@x.org',
+    );
 
     /// The signed-in user is always alice.
     void serve({
@@ -371,9 +454,11 @@ void main() {
       String code = 'OLDCODE1',
     }) {
       when(mockTeamRepository.getUserTeams('alice')).thenAnswer(
-          (_) async => [team('teamA', code: code).copyWith(ownerId: owner)]);
-      when(mockTeamRepository.listMembers('teamA'))
-          .thenAnswer((_) async => members);
+        (_) async => [team('teamA', code: code).copyWith(ownerId: owner)],
+      );
+      when(
+        mockTeamRepository.listMembers('teamA'),
+      ).thenAnswer((_) async => members);
     }
 
     Future<void> openMembers(WidgetTester tester) async {
@@ -388,9 +473,12 @@ void main() {
       await tester.tap(find.byTooltip('Manage $name'));
       await tester.pumpAndSettle();
       return [
-        for (final text in tester.widgetList<Text>(find.descendant(
+        for (final text in tester.widgetList<Text>(
+          find.descendant(
             of: find.byWidgetPredicate((w) => w is PopupMenuItem),
-            matching: find.byType(Text))))
+            matching: find.byType(Text),
+          ),
+        ))
           text.data!,
       ];
     }
@@ -408,11 +496,13 @@ void main() {
 
     setUp(serve);
 
-    testWidgets('is hidden for a plain member, and asks the server nothing',
-        (tester) async {
+    testWidgets('is hidden for a plain member, and asks the server nothing', (
+      tester,
+    ) async {
       await grow(tester);
-      when(mockTeamRepository.getUserTeams('alice'))
-          .thenAnswer((_) async => [team('teamB').copyWith(ownerId: 'dana')]);
+      when(
+        mockTeamRepository.getUserTeams('alice'),
+      ).thenAnswer((_) async => [team('teamB').copyWith(ownerId: 'dana')]);
       await tester.pumpWidget(wrap(authedContainer(current: 'teamB')));
       await tester.pumpAndSettle();
 
@@ -440,12 +530,18 @@ void main() {
       expect(find.text('Owner · 3 members'), findsOneWidget);
       expect(find.text('Owner · a@x.org'), findsOneWidget);
       expect(find.byTooltip('Manage Alice'), findsNothing);
-      expect(await menuOf(tester, 'Sam'),
-          ['make admin', 'transfer ownership', 'remove from team']);
+      expect(await menuOf(tester, 'Sam'), [
+        'make admin',
+        'transfer ownership',
+        'remove from team',
+      ]);
       await tester.tapAt(Offset.zero); // close the menu
       await tester.pumpAndSettle();
-      expect(await menuOf(tester, 'Dana'),
-          ['make regular member', 'transfer ownership', 'remove from team']);
+      expect(await menuOf(tester, 'Dana'), [
+        'make regular member',
+        'transfer ownership',
+        'remove from team',
+      ]);
     });
 
     testWidgets('an admin can only remove members', (tester) async {
@@ -453,104 +549,139 @@ void main() {
       await openMembers(tester);
       expect(find.text('Admin · 3 members'), findsOneWidget);
       // The owner comes first, above the other admins.
-      expect(tester.getTopLeft(find.text('Dana')).dy,
-          lessThan(tester.getTopLeft(find.text('Alice')).dy));
+      expect(
+        tester.getTopLeft(find.text('Dana')).dy,
+        lessThan(tester.getTopLeft(find.text('Alice')).dy),
+      );
       expect(find.byTooltip('Manage Dana'), findsNothing);
       expect(find.byTooltip('Manage Alice'), findsNothing);
       expect(await menuOf(tester, 'Sam'), ['remove from team']);
     });
 
-    testWidgets('the owner promotes a member, then demotes them',
-        (tester) async {
+    testWidgets('the owner promotes a member, then demotes them', (
+      tester,
+    ) async {
       await openMembers(tester);
       await choose(tester, 'Sam', 'make admin');
       expect(find.text('make Sam an admin?'), findsOneWidget);
-      verifyNever(mockTeamRepository.setMemberRole(
+      verifyNever(
+        mockTeamRepository.setMemberRole(
           teamId: anyNamed('teamId'),
           userId: anyNamed('userId'),
-          role: anyNamed('role')));
+          role: anyNamed('role'),
+        ),
+      );
 
-      serve(members: [
-        alice,
-        const TeamMember(
-            userId: 'sam', role: 'admin', displayName: 'Sam', email: 's@x.org'),
-      ]);
+      serve(
+        members: [
+          alice,
+          const TeamMember(
+            userId: 'sam',
+            role: 'admin',
+            displayName: 'Sam',
+            email: 's@x.org',
+          ),
+        ],
+      );
       await confirm(tester, 'make admin');
-      verify(mockTeamRepository.setMemberRole(
-              teamId: 'teamA', userId: 'sam', role: 'admin'))
-          .called(1);
+      verify(
+        mockTeamRepository.setMemberRole(
+          teamId: 'teamA',
+          userId: 'sam',
+          role: 'admin',
+        ),
+      ).called(1);
       expect(find.text('Admin · s@x.org'), findsOneWidget);
 
       await choose(tester, 'Sam', 'make regular member');
       expect(find.text('make Sam a regular member?'), findsOneWidget);
       await confirm(tester, 'make member');
-      verify(mockTeamRepository.setMemberRole(
-              teamId: 'teamA', userId: 'sam', role: 'member'))
-          .called(1);
+      verify(
+        mockTeamRepository.setMemberRole(
+          teamId: 'teamA',
+          userId: 'sam',
+          role: 'member',
+        ),
+      ).called(1);
     });
 
-    testWidgets('a transfer takes the owner tools away from the old owner',
-        (tester) async {
+    testWidgets('a transfer takes the owner tools away from the old owner', (
+      tester,
+    ) async {
       await openMembers(tester);
       await choose(tester, 'Dana', 'transfer ownership');
       expect(find.text('make Dana the owner?'), findsOneWidget);
-      expect(find.textContaining('only the new owner can give the team back'),
-          findsOneWidget);
+      expect(
+        find.textContaining('only the new owner can give the team back'),
+        findsOneWidget,
+      );
 
       serve(owner: 'dana');
       await confirm(tester, 'transfer');
-      verify(mockTeamRepository.transferOwnership(
-              teamId: 'teamA', userId: 'dana'))
-          .called(1);
+      verify(
+        mockTeamRepository.transferOwnership(teamId: 'teamA', userId: 'dana'),
+      ).called(1);
       expect(find.text('Admin · 3 members'), findsOneWidget);
       expect(find.text('Owner · dana@x.org'), findsOneWidget);
       expect(find.byTooltip('Manage Dana'), findsNothing);
       expect(await menuOf(tester, 'Sam'), ['remove from team']);
     });
 
-    testWidgets('remove asks first, then shows the new list and invite code',
-        (tester) async {
+    testWidgets('remove asks first, then shows the new list and invite code', (
+      tester,
+    ) async {
       await openMembers(tester);
       await choose(tester, 'Sam', 'remove from team');
       expect(find.text('remove Sam?'), findsOneWidget);
-      verifyNever(mockTeamRepository.removeMember(
-          teamId: anyNamed('teamId'), userId: anyNamed('userId')));
+      verifyNever(
+        mockTeamRepository.removeMember(
+          teamId: anyNamed('teamId'),
+          userId: anyNamed('userId'),
+        ),
+      );
 
       serve(members: [alice, noName], code: 'NEWCODE2');
       await confirm(tester, 'remove');
 
-      verify(mockTeamRepository.removeMember(teamId: 'teamA', userId: 'sam'))
-          .called(1);
+      verify(
+        mockTeamRepository.removeMember(teamId: 'teamA', userId: 'sam'),
+      ).called(1);
       expect(find.text('Sam'), findsNothing);
       expect(find.text('kim@x.org'), findsOneWidget);
       expect(find.text('NEWCODE2'), findsOneWidget);
     });
 
-    testWidgets('a long name fits a small phone with large text',
-        (tester) async {
+    testWidgets('a long name fits a small phone with large text', (
+      tester,
+    ) async {
       const longName = 'Bartholomew Featherstonehaugh-Montgomery';
-      serve(members: const [
-        TeamMember(
+      serve(
+        members: const [
+          TeamMember(
             userId: 'bart',
             role: 'member',
             displayName: longName,
-            email: 'bartholomew.featherstonehaugh@students.example.org'),
-      ]);
+            email: 'bartholomew.featherstonehaugh@students.example.org',
+          ),
+        ],
+      );
       tester.view.physicalSize = const Size(320, 640);
       tester.view.devicePixelRatio = 1.0;
       tester.platformDispatcher.textScaleFactorTestValue = 2;
       addTearDown(tester.view.reset);
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      await tester.pumpWidget(UncontrolledProviderScope(
-        container: authedContainer(),
-        child: const MaterialApp(
-          home: Scaffold(
-            body: SingleChildScrollView(
-              child: TeamMembersList(teamId: 'teamA', ownerId: 'alice'),
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: authedContainer(),
+          child: const MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: TeamMembersList(teamId: 'teamA', ownerId: 'alice'),
+              ),
             ),
           ),
         ),
-      ));
+      );
       await tester.pumpAndSettle();
 
       // A layout overflow fails the test by itself.
@@ -579,64 +710,88 @@ void main() {
         await tester.tap(find.text('cancel'));
         await tester.pumpAndSettle();
       }
-      verifyNever(mockTeamRepository.setMemberRole(
+      verifyNever(
+        mockTeamRepository.setMemberRole(
           teamId: anyNamed('teamId'),
           userId: anyNamed('userId'),
-          role: anyNamed('role')));
-      verifyNever(mockTeamRepository.transferOwnership(
-          teamId: anyNamed('teamId'), userId: anyNamed('userId')));
-      verifyNever(mockTeamRepository.removeMember(
-          teamId: anyNamed('teamId'), userId: anyNamed('userId')));
+          role: anyNamed('role'),
+        ),
+      );
+      verifyNever(
+        mockTeamRepository.transferOwnership(
+          teamId: anyNamed('teamId'),
+          userId: anyNamed('userId'),
+        ),
+      );
+      verifyNever(
+        mockTeamRepository.removeMember(
+          teamId: anyNamed('teamId'),
+          userId: anyNamed('userId'),
+        ),
+      );
     });
 
-    testWidgets('a refused change shows why and keeps the person listed',
-        (tester) async {
-      when(mockTeamRepository.removeMember(
-              teamId: anyNamed('teamId'), userId: anyNamed('userId')))
-          .thenThrow(
-              const AuthException('Only the team owner can remove an admin'));
+    testWidgets('a refused change shows why and keeps the person listed', (
+      tester,
+    ) async {
+      when(
+        mockTeamRepository.removeMember(
+          teamId: anyNamed('teamId'),
+          userId: anyNamed('userId'),
+        ),
+      ).thenThrow(
+        const AuthException('Only the team owner can remove an admin'),
+      );
       await openMembers(tester);
       await choose(tester, 'Dana', 'remove from team');
       await confirm(tester, 'remove');
 
-      expect(find.text('Only the team owner can remove an admin'),
-          findsOneWidget);
+      expect(
+        find.text('Only the team owner can remove an admin'),
+        findsOneWidget,
+      );
       expect(find.text('Dana'), findsOneWidget);
     });
 
-    testWidgets('one change at a time, and the code reloads if the list closes',
-        (tester) async {
-      final server = Completer<void>();
-      when(mockTeamRepository.removeMember(
-              teamId: anyNamed('teamId'), userId: anyNamed('userId')))
-          .thenAnswer((_) => server.future);
-      await openMembers(tester);
-      await choose(tester, 'Sam', 'remove from team');
-      await tester.tap(find.widgetWithText(FilledButton, 'remove'));
-      // The spinner never settles, so pump fixed times.
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
-
-      expect(find.byTooltip('Manage Sam'), findsNothing);
-      await tester.tap(find.byTooltip('Manage Dana'));
-      await tester.pump(const Duration(seconds: 1));
-      expect(find.text('remove from team'), findsNothing);
-
-      await tester.tap(find.text('manage members')); // collapse the list
-      for (var i = 0; i < 3; i++) {
+    testWidgets(
+      'one change at a time, and the code reloads if the list closes',
+      (tester) async {
+        final server = Completer<void>();
+        when(
+          mockTeamRepository.removeMember(
+            teamId: anyNamed('teamId'),
+            userId: anyNamed('userId'),
+          ),
+        ).thenAnswer((_) => server.future);
+        await openMembers(tester);
+        await choose(tester, 'Sam', 'remove from team');
+        await tester.tap(find.widgetWithText(FilledButton, 'remove'));
+        // The spinner never settles, so pump fixed times.
+        await tester.pump();
         await tester.pump(const Duration(seconds: 1));
-      }
-      expect(find.byType(TeamMembersList), findsNothing);
 
-      serve(code: 'NEWCODE2');
-      server.complete();
-      await tester.pumpAndSettle();
-      expect(find.text('NEWCODE2'), findsOneWidget);
-    });
+        expect(find.byTooltip('Manage Sam'), findsNothing);
+        await tester.tap(find.byTooltip('Manage Dana'));
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.text('remove from team'), findsNothing);
+
+        await tester.tap(find.text('manage members')); // collapse the list
+        for (var i = 0; i < 3; i++) {
+          await tester.pump(const Duration(seconds: 1));
+        }
+        expect(find.byType(TeamMembersList), findsNothing);
+
+        serve(code: 'NEWCODE2');
+        server.complete();
+        await tester.pumpAndSettle();
+        expect(find.text('NEWCODE2'), findsOneWidget);
+      },
+    );
 
     testWidgets('a failed load can be retried', (tester) async {
-      when(mockTeamRepository.listMembers('teamA'))
-          .thenAnswer((_) async => throw const AuthException('offline'));
+      when(
+        mockTeamRepository.listMembers('teamA'),
+      ).thenAnswer((_) async => throw const AuthException('offline'));
       await openMembers(tester);
       expect(find.text("Couldn't load members"), findsOneWidget);
 
