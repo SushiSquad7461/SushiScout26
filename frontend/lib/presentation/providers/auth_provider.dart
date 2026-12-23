@@ -146,7 +146,7 @@ class AuthNotifier extends Notifier<AuthState> {
 
   /// The team, or null if the server does not answer. The app must open and
   /// switch teams without a network. Throws if the server refuses the read.
-  Future<Team?> _readTeam(String teamId) async {
+  Future<Team?> _readTeam(String teamId, {bool tokenIsNew = false}) async {
     try {
       // On a captive portal, this read can wait forever.
       return await ref
@@ -156,6 +156,12 @@ class AuthNotifier extends Notifier<AuthState> {
     } on TimeoutException {
       Loggers.auth.w('Team read timed out');
     } on FirebaseException catch (e) {
+      if (e.code == 'permission-denied' && !tokenIsNew) {
+        // The token can be older than the membership: the refresh after a join
+        // failed, or the person joined on another device.
+        await ref.read(authServiceProvider).forceRefreshClaims();
+        return _readTeam(teamId, tokenIsNew: true);
+      }
       if (e.code != 'unavailable') rethrow;
       Loggers.auth.w('Offline, and the team is not on the device', error: e);
     }

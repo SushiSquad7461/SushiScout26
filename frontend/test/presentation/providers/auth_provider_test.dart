@@ -103,6 +103,18 @@ void main() {
     }
   });
 
+  void refuseUntilTheTokenIsNew(String teamId) {
+    var tokenIsNew = false;
+    when(authService.forceRefreshClaims()).thenAnswer((_) async {
+      tokenIsNew = true;
+      return {};
+    });
+    when(teamRepository.getTeam(teamId)).thenAnswer(
+      (_) async =>
+          tokenIsNew ? team(teamId) : throw firestoreError('permission-denied'),
+    );
+  }
+
   /// Opens the app as alice.
   Future<void> open() async {
     when(
@@ -193,6 +205,15 @@ void main() {
 
       expect(state().status, AuthStatus.error);
       expect(state().errorMessage, noNetwork);
+    });
+
+    test('opens a team that was joined on another device', () async {
+      refuseUntilTheTokenIsNew('teamB');
+      serverProfile(currentTeamId: 'teamB', memberships: {'teamB': 'member'});
+      await open();
+
+      expect(state().status, AuthStatus.authenticated);
+      expect(state().currentTeamId, 'teamB');
     });
 
     // Another admin promoted this person, so their token is out of date.
@@ -660,7 +681,18 @@ void main() {
       expect(container.read(isTeamAdminProvider), isFalse);
     });
 
-    // A server refusal means that somebody removed this person.
+    // The refresh just after a join can fail, or the person joined on another
+    // device. The rules then refuse the team until the token is new.
+    test('gets a new token if the server refuses the team', () async {
+      await openInTwoTeams();
+      refuseUntilTheTokenIsNew('teamB');
+
+      await notifier().switchTeam('teamB');
+      expect(state().currentTeamId, 'teamB');
+      verify(authService.forceRefreshClaims()).called(1);
+    });
+
+    // A refusal with a new token means that somebody removed this person.
     test('throws and stays in the old team if the server refuses', () async {
       await openInTwoTeams();
       when(
