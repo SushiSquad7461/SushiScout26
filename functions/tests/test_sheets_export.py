@@ -16,7 +16,8 @@ with patch('firebase_admin.initialize_app'):
 
 from services.sheet_lease import LEASE_SECONDS, LeaseLostError, TabBusyError, TabLease
 from services.sheets_service import FRC_HEADERS, SheetsService
-from tests.fakes import FakeDocument, FakeFirestore, FakeSpreadsheet, http_error
+from tests.fakes import (
+    FakeDocument, FakeFirestore, FakeSheetsApi, FakeSpreadsheet, http_error)
 
 TEAM, EVENT, TAB, BOOK = 't1', 't1_evt', 'evt', 'book1'
 _real_sleep = time.sleep
@@ -39,6 +40,7 @@ class ExportTestCase(unittest.TestCase):
 
     def setUp(self):
         self.db, self.book = FakeFirestore(), FakeSpreadsheet()
+        self.sheets = FakeSheetsApi({BOOK: self.book})
         self.db.collection('events').document(EVENT).set(
             {'teamId': TEAM, 'programType': 'FRC'})
         self.db.collection('teamSettings').document(TEAM).set({'googleSheetId': BOOK})
@@ -51,7 +53,7 @@ class ExportTestCase(unittest.TestCase):
         ):
             self._patch(patch.object(target, name, new))
         # Patched here, not in new_service: patching is not thread-safe.
-        self._patch(patch('services.sheets_service.build', lambda *a, **k: self.book))
+        self._patch(patch('services.sheets_service.build', lambda *a, **k: self.sheets))
         self._patch(patch('services.sheets_service.service_account.Credentials'))
         self._patch(patch('services.sheets_service.get_sheets_service', self._service))
         self._patch(patch('time.sleep', self._sleep))
@@ -458,7 +460,7 @@ class TestLease(ExportTestCase):
             ServiceUnavailable('blip'), RetryError('timeout', None), Aborted('contention')]
 
         def flaky(ref):
-            if ref.path[0] == 'sheet_leases' and blips:
+            if ref.path.startswith('sheet_leases/') and blips:
                 raise blips.pop()
             return get(ref)
 

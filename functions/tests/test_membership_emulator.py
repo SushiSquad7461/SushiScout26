@@ -1,5 +1,5 @@
-"""Membership changes that happen at the same moment, against the real
-Firestore client library. The in-memory fake cannot show a conflict.
+"""Membership and team sheet changes that happen at the same moment, against the
+real Firestore client library. The in-memory fake cannot make calls overlap.
 
 Skipped unless the emulator runs. From the repo root:
 
@@ -17,18 +17,37 @@ with patch('firebase_admin.initialize_app'):
     import main  # noqa: E402
 
 from firebase_functions import https_fn  # noqa: E402
+from google.api_core.exceptions import GoogleAPIError  # noqa: E402
+
+from tests.test_fakes import FirestoreContract  # noqa: E402
 
 Code = https_fn.FunctionsErrorCode
 
+needs_emulator = unittest.skipUnless(
+    os.environ.get('FIRESTORE_EMULATOR_HOST'), 'needs the Firestore emulator')
 
-@unittest.skipUnless(os.environ.get('FIRESTORE_EMULATOR_HOST'), 'needs the Firestore emulator')
+
+def _client():
+    from google.auth.credentials import AnonymousCredentials
+    from google.cloud import firestore
+
+    return firestore.Client(project='demo-sushiscout', credentials=AnonymousCredentials())
+
+
+@needs_emulator
+class TestRealFirestore(FirestoreContract, unittest.TestCase):
+    """The in-memory fake passes the same tests in test_fakes.py."""
+
+    def setUp(self):
+        self.db = _client()
+        super().setUp()
+
+
+@needs_emulator
 class TestMembershipOnEmulator(unittest.TestCase):
 
     def setUp(self):
-        from google.auth.credentials import AnonymousCredentials
-        from google.cloud import firestore
-
-        self.db = firestore.Client(project='demo-sushiscout', credentials=AnonymousCredentials())
+        self.db = _client()
         self.team_id, self.code = uuid.uuid4().hex, uuid.uuid4().hex[:8].upper()
         self.team = self.db.collection('teams').document(self.team_id)
         self.claims = {}
@@ -170,6 +189,32 @@ class TestMembershipOnEmulator(unittest.TestCase):
         self.assertIn(promoted, ('ok', Code.NOT_FOUND))
         self.assertEqual(self.claims[self.uid('bob')], {})
         self.assertCountIsRight(1)
+
+    def test_one_sheet_never_gets_two_teams(self):
+        """Some calls can fail with an error here. set_team_sheet turns those
+        into "try again"."""
+        for _ in range(3):
+            sheet, teams = uuid.uuid4().hex, [f'{n}-{uuid.uuid4().hex}' for n in range(4)]
+            start, results = threading.Barrier(len(teams)), {}
+
+            def connect(team):
+                db = _client()
+                start.wait()
+                try:
+                    results[team] = main._claim_sheet_for_team(db, team, sheet)
+                except (GoogleAPIError, ValueError) as e:
+                    results[team] = e
+
+            threads = [threading.Thread(target=connect, args=(team,)) for team in teams]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=60)
+            settings = self.db.collection('teamSettings')
+            holders = {doc.id for doc in settings.where('googleSheetId', '==', sheet).get()}
+            self.assertEqual(results.keys(), set(teams), 'a call did not finish')
+            self.assertLessEqual(len(holders), 1)
+            self.assertEqual(holders, {team for team, result in results.items() if result is True})
 
 
 if __name__ == '__main__':

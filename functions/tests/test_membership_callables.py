@@ -12,7 +12,7 @@ with patch('firebase_admin.initialize_app'):
 
 from firebase_functions import https_fn  # noqa: E402
 
-from tests.fake_firestore import FakeFirestore, _Query, _Writes  # noqa: E402
+from tests.fakes import FakeBatch, FakeFirestore, FakeQuery  # noqa: E402
 
 
 def _req(uid, data):
@@ -126,7 +126,7 @@ class TestJoinTeam(unittest.TestCase):
         """The removed person knows the old code. If the join trusts its first
         look at the code, they get back in and the marker is deleted."""
         self.db.docs['teams/team_x/members/bob'] = {'role': 'member'}
-        real_get = _Query.get
+        real_get = FakeQuery.get
 
         def removal_commits_after_the_code_lookup(query, **kwargs):
             found = real_get(query, **kwargs)
@@ -135,7 +135,7 @@ class TestJoinTeam(unittest.TestCase):
             self.db.docs['teams/team_x/removedMembers/bob'] = {'removedBy': 'uid1'}
             return found
 
-        with patch.object(_Query, 'get', removal_commits_after_the_code_lookup):
+        with patch.object(FakeQuery, 'get', removal_commits_after_the_code_lookup):
             with self.assertRaises(https_fn.HttpsError) as cm:
                 self.join('bob', 'ABC123')
         self.assertEqual(cm.exception.code, https_fn.FunctionsErrorCode.NOT_FOUND)
@@ -332,7 +332,7 @@ class TestRemoveTeamMember(_MemberManagementCase):
         self.assertEqual(self.db.docs['users/bob']['currentTeamId'], 'teamB')
 
     def test_a_failed_removal_leaves_claim_and_membership_in_agreement(self):
-        with patch.object(_Writes, 'commit', side_effect=RuntimeError('aborted')):
+        with patch.object(FakeBatch, 'commit', side_effect=RuntimeError('aborted')):
             with self.assertRaises(RuntimeError):
                 self.call('remove_team_member', 'alice', self.BOB)
         self.assertIn('teams/teamA/members/bob', self.db.docs)

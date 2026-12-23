@@ -1,17 +1,22 @@
 """In-memory Firestore and Google Sheets, for tests that need real behavior.
 
-A mock can count calls, but it cannot show that a row was lost. These fakes keep
-the rows and the documents, so a test can interleave two function instances and
-then look at the sheet."""
+A mock accepts any write, so it cannot show what a write leaves behind. These
+fakes keep the documents and the rows, so a test can interleave two function
+instances and then look at the result.
+
+A fake that is more lenient than Firestore hides bugs. FirestoreContract in
+test_fakes.py runs the same steps on this fake and, in the emulator tests, on
+the real client. If you teach the fake something new, add it there."""
 
 import copy
 import itertools
 import json
 import re
 import threading
+from datetime import datetime, timedelta, timezone
 
 from google.api_core.exceptions import AlreadyExists, FailedPrecondition, NotFound
-from google.cloud.firestore import DELETE_FIELD
+from google.cloud.firestore import DELETE_FIELD, SERVER_TIMESTAMP, Increment
 from googleapiclient.errors import HttpError
 
 
@@ -31,9 +36,15 @@ def http_error(status, message='error', reason=None):
 
 # --- Firestore ---------------------------------------------------------------
 
+def _holds_delete(value):
+    return value is DELETE_FIELD or (
+        isinstance(value, dict) and any(map(_holds_delete, value.values())))
+
+
 class FakeSnapshot:
     def __init__(self, ref, data, update_time):
-        self.id, self.exists, self.update_time = ref.id, data is not None, update_time
+        self.reference, self.id = ref, ref.id
+        self.exists, self.update_time = data is not None, update_time
         self._data = copy.deepcopy(data)
 
     def to_dict(self):
@@ -41,105 +52,241 @@ class FakeSnapshot:
 
 
 class FakeDocument:
-    def __init__(self, db, collection, doc_id):
-        assert doc_id and '/' not in doc_id, f'invalid document id {doc_id!r}'
-        self.db, self.path, self.id = db, (collection, doc_id), doc_id
+    def __init__(self, db, path):
+        assert path.count('/') % 2 and all(path.split('/')), f'invalid document path {path!r}'
+        self.db, self.path, self.id = db, path, path.rsplit('/', 1)[-1]
+
+    def collection(self, name):
+        return FakeQuery(self.db, f'{self.path}/{name}')
 
     def get(self):
         with self.db.lock:
-            return FakeSnapshot(self, self.db.docs.get(self.path), self.db.versions.get(self.path))
+            return FakeSnapshot(
+                self, self.db.docs.get(self.path), self.db.update_time(self.path))
+
+    def _write(self, kind, *args, **kwargs):
+        batch = self.db.batch()
+        getattr(batch, kind)(self, *args, **kwargs)
+        batch.commit()
 
     def create(self, data):
-        with self.db.lock:
-            if self.path in self.db.docs:
-                raise AlreadyExists(str(self.path))
-            self._write(data)
+        self._write('create', data)
 
     def set(self, data, merge=False):
-        with self.db.lock:
-            self._write(_merge(self.db.docs.get(self.path, {}), data) if merge else data)
+        self._write('set', data, merge=merge)
 
     def update(self, data, option=None):
-        with self.db.lock:
-            self._check(option)
-            merged = {**self.db.docs[self.path], **data}
-            self._write({k: v for k, v in merged.items() if v is not DELETE_FIELD})
+        self._write('update', data, option=option)
 
     def delete(self, option=None):
-        with self.db.lock:
-            if option is not None:
-                self._check(option)
-            self._write(None)
-
-    def _check(self, update_time):
-        if self.path not in self.db.docs:
-            raise NotFound(str(self.path))
-        if update_time is not None and update_time != self.db.versions[self.path]:
-            raise FailedPrecondition(str(self.path))
-
-    def _write(self, data):
-        if data is None:
-            self.db.docs.pop(self.path, None)
-        else:
-            self.db.docs[self.path] = copy.deepcopy(data)
-        self.db.versions[self.path] = next(self.db.clock)
-        self.db.changed.notify_all()
+        self._write('delete', option=option)
 
 
 class FakeQuery:
-    def __init__(self, db, collection, filters=()):
-        self.db, self.collection, self.filters = db, collection, filters
+    def __init__(self, db, path, filters=(), limit=None):
+        self.db, self.path, self.filters, self.count = db, path, filters, limit
+
+    def document(self, doc_id=None):
+        doc_id = doc_id or f'auto{next(self.db.ids_made)}'
+        assert '/' not in doc_id, f'invalid document id {doc_id!r}'
+        return FakeDocument(self.db, f'{self.path}/{doc_id}')
 
     def where(self, field, op, value):
-        assert op == '=='
-        return FakeQuery(self.db, self.collection, (*self.filters, (field, value)))
+        assert op == '==', 'the fake supports equality only'
+        return FakeQuery(self.db, self.path, (*self.filters, (field, value)), self.count)
+
+    def limit(self, count):
+        return FakeQuery(self.db, self.path, self.filters, count)
+
+    def get(self, transaction=None):
+        with self.db.lock:
+            found = [
+                FakeDocument(self.db, path).get()
+                for path, data in sorted(self.db.docs.items())
+                if path.rpartition('/')[0] == self.path
+                and all(f in data and data[f] == v for f, v in self.filters)
+            ][:self.count]
+        if transaction is not None:
+            transaction.reads.append((self, _fingerprint(found)))
+        return found
 
     def stream(self):
+        return iter(self.get())
+
+
+def _fingerprint(snapshots):
+    return [(s.id, s.update_time) for s in snapshots]
+
+
+class FakeBatch:
+    """Writes that apply together on commit. If one fails, none of them apply."""
+
+    def __init__(self, db):
+        self.db, self.writes = db, []
+
+    def create(self, ref, data):
+        def write(docs):
+            if ref.path in docs:
+                raise AlreadyExists(ref.path)
+            docs[ref.path] = self._merged({}, data)
+        self.writes.append(write)
+
+    def set(self, ref, data, merge=False):
+        if not merge and _holds_delete(data):
+            raise ValueError('Cannot apply DELETE_FIELD in a set request without merge')
+
+        def write(docs):
+            docs[ref.path] = self._merged(docs.get(ref.path, {}) if merge else {}, data)
+        self.writes.append(write)
+
+    def update(self, ref, data, option=None):
+        assert data and not any('.' in key for key in data), 'the fake supports no field paths'
+        if any(isinstance(v, dict) and _holds_delete(v) for v in data.values()):
+            raise ValueError('Cannot update with nest delete')
+
+        def write(docs):
+            self._check(docs, ref, option)
+            if ref.path not in docs:
+                raise NotFound(ref.path)
+            # Unlike a merge, this replaces a nested map.
+            old = docs[ref.path]
+            docs[ref.path] = {
+                key: value for key, value in {
+                    **old, **{k: self._resolved(old.get(k), v) for k, v in data.items()},
+                }.items() if value is not DELETE_FIELD}
+        self.writes.append(write)
+
+    def delete(self, ref, option=None):
+        def write(docs):
+            self._check(docs, ref, option)
+            docs.pop(ref.path, None)
+        self.writes.append(write)
+
+    def commit(self):
+        self.db.commit(self.writes)
+        self.writes = []
+
+    def _check(self, docs, ref, option):
+        if option is None:
+            return
+        if ref.path not in docs:
+            raise NotFound(ref.path)
+        if option['last_update_time'] != self.db.update_time(ref.path):
+            raise FailedPrecondition(ref.path)
+
+    def _resolved(self, old, value):
+        if isinstance(value, Increment):
+            return (old or 0) + value.value
+        if value is SERVER_TIMESTAMP:
+            return self.db.now()
+        if isinstance(value, dict):
+            return {k: self._resolved(None, v) for k, v in value.items()}
+        return value if value is DELETE_FIELD else copy.deepcopy(value)
+
+    def _merged(self, old, new):
+        out = copy.deepcopy(old)
+        for key, value in new.items():
+            if value is DELETE_FIELD:
+                out.pop(key, None)
+            elif isinstance(value, dict) and value:
+                inner = out.get(key)
+                merged = self._merged(inner if isinstance(inner, dict) else {}, value)
+                if merged or key in out:  # a delete does not create the map
+                    out[key] = merged
+            else:
+                out[key] = self._resolved(out.get(key), value)
+        return out
+
+
+class FakeTransaction(FakeBatch):
+    """Its commit fails if a query that ran inside it now finds something else."""
+
+    def __init__(self, db):
+        super().__init__(db)
+        self.reads = []
+
+    def commit(self):
         with self.db.lock:
-            return iter([
-                FakeDocument(self.db, *path).get()
-                for path, data in sorted(self.db.docs.items())
-                if path[0] == self.collection
-                and all(data.get(f) == v for f, v in self.filters)
-            ])
+            if any(_fingerprint(query.get()) != found for query, found in self.reads):
+                return False
+            super().commit()
+            return True
 
 
-class FakeCollection(FakeQuery):
-    def document(self, doc_id):
-        return FakeDocument(self.db, self.collection, doc_id)
-
-
-def _merge(old, new):
-    out = dict(old)
-    for key, value in new.items():
-        both = isinstance(value, dict) and isinstance(out.get(key), dict)
-        out[key] = _merge(out[key], value) if both else value
-    return out
+def transactional(function):
+    """Stands in for firestore.transactional, with a FakeTransaction."""
+    def run(transaction):
+        for _ in range(5):
+            transaction.reads, transaction.writes = [], []
+            result = function(transaction)
+            if transaction.commit():
+                return result
+        raise ValueError('Failed to commit transaction in 5 attempts.')
+    return run
 
 
 class FakeFirestore:
-    def __init__(self):
-        self.docs, self.versions, self.clock = {}, {}, itertools.count(1)
+    """`docs` maps a path such as 'teams/t1/members/bob' to its data. A test may
+    read it and change it directly."""
+
+    def __init__(self, docs=None):
+        self.docs = copy.deepcopy(docs or {})
+        self.versions, self.clock, self.ids_made = {}, itertools.count(1), itertools.count(1)
+        self.started = datetime.now(timezone.utc)
         self.lock = threading.RLock()
         self.changed = threading.Condition(self.lock)
 
     def collection(self, name):
-        return FakeCollection(self, name)
+        return FakeQuery(self, name)
+
+    def batch(self):
+        return FakeBatch(self)
+
+    def transaction(self):
+        return FakeTransaction(self)
 
     @staticmethod
-    def write_option(last_update_time):
-        return last_update_time
+    def write_option(*, last_update_time):
+        return {'last_update_time': last_update_time}
 
     def get_all(self, refs):
         return iter([ref.get() for ref in {r.path: r for r in refs}.values()])
 
     def ids(self, collection):
-        return [doc_id for name, doc_id in self.docs if name == collection]
+        return [doc.id for doc in self.collection(collection).get()]
+
+    def now(self):
+        """A server timestamp. No two writes get the same one."""
+        return self.started + timedelta(microseconds=next(self.clock))
+
+    def update_time(self, path):
+        # With the data, because a test may change `docs` directly.
+        return self.versions.get(path, 0), copy.deepcopy(self.docs.get(path))
+
+    def commit(self, writes):
+        with self.lock:
+            after = dict(self.docs)
+            for write in writes:
+                write(after)
+            for path in {*self.docs, *after}:
+                old, new = self.docs.get(path), after.get(path)
+                # A write that changes nothing keeps the update time.
+                if old is not new and old != new:
+                    self.versions[path] = next(self.clock)
+            self.docs.clear()
+            self.docs.update(after)
+            self.changed.notify_all()
 
 
 # --- Google Sheets -----------------------------------------------------------
 
 READS = {'get', 'values.get'}
+# The requests of spreadsheets.batchUpdate that sheets_service.py makes. The API
+# rejects one that changes properties but does not list them in `fields`.
+_WITH_FIELDS = {'updateCells', 'updateSheetProperties', 'updateSpreadsheetProperties',
+                'updateDimensionProperties', 'repeatCell'}
+_WITHOUT_FIELDS = {'addSheet', 'deleteDimension', 'setBasicFilter', 'addBanding',
+                   'deleteBanding', 'addConditionalFormatRule'}
 
 
 class _Request:
@@ -148,6 +295,36 @@ class _Request:
 
     def execute(self):
         return self.book.run(self.kind, self.fn)
+
+
+class FakeSheetsApi:
+    """The workbooks that are shared with us, by spreadsheet id."""
+
+    def __init__(self, books):
+        self.books = books
+
+    def spreadsheets(self):
+        return _ById(self, lambda book: book)
+
+    def book(self, spreadsheet_id):
+        if spreadsheet_id not in self.books:
+            raise http_error(404, 'Requested entity was not found.')
+        return self.books[spreadsheet_id]
+
+
+class _ById:
+    """Passes each call on to the workbook that its spreadsheetId names."""
+
+    def __init__(self, api, part):
+        self.api, self.part = api, part
+
+    def values(self):
+        return _ById(self.api, lambda book: book.values())
+
+    def __getattr__(self, name):
+        def call(*, spreadsheetId, **kwargs):
+            return getattr(self.part(self.api.book(spreadsheetId)), name)(spreadsheetId, **kwargs)
+        return call
 
 
 class FakeSpreadsheet:
@@ -162,10 +339,10 @@ class FakeSpreadsheet:
         self.lock = threading.RLock()
 
     # Test side.
-    def add_tab(self, title, rows=(), sheet_id=None, styled=True):
+    def add_tab(self, title, rows=(), sheet_id=None, styled=True, columns=26):
         self.tabs[title] = {
             'id': sheet_id if sheet_id is not None else 100 + len(self.tabs),
-            'rows': [list(r) for r in rows], 'columns': 26,
+            'rows': [list(r) for r in rows], 'columns': columns,
             'frozen': 1 if styled else 0,
         }
 
@@ -221,20 +398,25 @@ class FakeSpreadsheet:
         raise http_error(400, f'No grid with id: {sheet_id}')
 
     def _apply(self, kind, request):
+        if kind not in _WITH_FIELDS | _WITHOUT_FIELDS:
+            raise http_error(400, f'Unknown name "{kind}"')
+        if kind in _WITH_FIELDS and not request.get('fields'):
+            raise http_error(400, "At least one field must be listed in 'fields'.")
         if kind == 'addSheet':
             props = request['properties']
             if props['title'] in self.tabs:
                 raise http_error(400, f"A sheet with the name \"{props['title']}\" already exists.")
-            self.add_tab(props['title'], sheet_id=props.get('sheetId'), styled=False)
+            self.add_tab(props['title'], sheet_id=props.get('sheetId'), styled=False,
+                         columns=props.get('gridProperties', {}).get('columnCount', 26))
             return {'addSheet': {'properties': {
                 'sheetId': self.tabs[props['title']]['id'], 'title': props['title']}}}
         if kind == 'updateCells':
             tab = self._by_id(request['start']['sheetId'])
             for i, row in enumerate(request['rows'], start=request['start'].get('rowIndex', 0)):
-                self._write(tab, i, [
-                    next(iter(v['userEnteredValue'].values())) for v in row['values']])
+                self._write(tab, i, [v['userEnteredValue']['stringValue'] for v in row['values']])
         elif kind == 'deleteDimension':
             span = request['range']
+            assert span['dimension'] == 'ROWS'
             del self._by_id(span['sheetId'])['rows'][span['startIndex']:span['endIndex']]
         elif kind == 'updateSheetProperties':
             grid = request['properties'].get('gridProperties', {})
@@ -247,6 +429,8 @@ class FakeSpreadsheet:
     def _write(tab, index, row):
         for cell in row:
             assert cell is None or isinstance(cell, (str, int, float)), f'bad cell {cell!r}'
+        if len(row) > tab['columns']:
+            raise http_error(400, 'The range exceeds the grid limits')
         while len(tab['rows']) <= index:
             tab['rows'].append([])
         old = tab['rows'][index]
@@ -274,7 +458,8 @@ class _Values:
             if cells == 'A:D':
                 rows = [r[:4] for r in rows]
             if valueRenderOption == 'FORMATTED_VALUE':
-                rows = [[str(c) for c in r] for r in rows]
+                # As if somebody gave the numbers a format with separators.
+                rows = [[f'{c:,}' if isinstance(c, int) else str(c) for c in r] for r in rows]
             rows = copy.deepcopy(rows)
             while rows and not any(c != '' for c in rows[-1]):
                 rows.pop()
