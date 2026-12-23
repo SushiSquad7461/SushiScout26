@@ -177,13 +177,20 @@ class AuthNotifier extends Notifier<AuthState> {
     }
   }
 
+  /// Firebase sends no event if the same person signs in again. That happens
+  /// when the first sign-in worked but the profile could not load. The app then
+  /// showed the loading screen for ever.
+  Future<void> _loadIfNoAuthEvent() async {
+    if (state.status == AuthStatus.loading) await _loadUserProfile();
+  }
+
   Future<void> signInWithGoogle() async {
     state = state.copyWith(status: AuthStatus.loading);
     
     try {
       final authRepo = ref.read(authRepositoryProvider);
       await authRepo.signInWithGoogle();
-      
+      await _loadIfNoAuthEvent();
     } on AuthException catch (e) {
       state = AuthState(
         status: AuthStatus.error,
@@ -206,6 +213,7 @@ class AuthNotifier extends Notifier<AuthState> {
         email: email,
         password: password,
       );
+      await _loadIfNoAuthEvent();
     } on AuthException catch (e) {
       state = AuthState(
         status: AuthStatus.error,
@@ -255,11 +263,7 @@ class AuthNotifier extends Notifier<AuthState> {
         isMasterTeam: isMasterTeam,
       );
 
-      final authService = ref.read(authServiceProvider);
-      await waitForTeamClaim(
-        fetchClaims: authService.forceRefreshClaims,
-        expectedTeamId: team.id,
-      );
+      await _waitForClaim(team.id);
 
       await _loadUserProfile();
     } on AuthException catch (e) {
@@ -301,11 +305,7 @@ class AuthNotifier extends Notifier<AuthState> {
       );
 
       if (team != null) {
-        final authService = ref.read(authServiceProvider);
-        await waitForTeamClaim(
-          fetchClaims: authService.forceRefreshClaims,
-          expectedTeamId: team.id,
-        );
+          await _waitForClaim(team.id);
       }
 
       await _loadUserProfile();
@@ -334,7 +334,6 @@ class AuthNotifier extends Notifier<AuthState> {
 
   /// Leaves a team from the settings sheet. See [joinTeamInApp] for why this
   /// never sets a loading or error status: it throws, and then nothing changed.
-  /// Opens another team of this person, or asks for one if there is none.
   Future<void> leaveTeam(String teamId) async {
     final userId = state.userId;
     if (userId == null) return;
@@ -342,6 +341,24 @@ class AuthNotifier extends Notifier<AuthState> {
     await ref
         .read(teamRepositoryProvider)
         .leaveTeam(teamId: teamId, userId: userId);
+    await _closeTeam(teamId, userId);
+  }
+
+  /// Deletes a team that this person owns. Works like [leaveTeam] after that.
+  /// The server compares [typedNumber] with the team number again.
+  Future<void> deleteTeam(String teamId, {required String typedNumber}) async {
+    final userId = state.userId;
+    if (userId == null) return;
+
+    await ref
+        .read(teamRepositoryProvider)
+        .deleteTeam(teamId: teamId, typedNumber: typedNumber);
+    await _closeTeam(teamId, userId);
+  }
+
+  /// The server took [userId] out of the team. Opens another of their teams, or
+  /// asks for one if there is none.
+  Future<void> _closeTeam(String teamId, String userId) async {
     if (state.userId != userId) return;
 
     final remaining = {...state.teamMemberships}..remove(teamId);
@@ -363,7 +380,7 @@ class AuthNotifier extends Notifier<AuthState> {
     try {
       await ref.read(authServiceProvider).forceRefreshClaims();
     } catch (e) {
-      Loggers.auth.w('Token refresh after a leave failed', error: e);
+      Loggers.auth.w('Token refresh without the team failed', error: e);
     }
   }
 
@@ -451,6 +468,21 @@ class AuthNotifier extends Notifier<AuthState> {
     await _openNewTeam(team.id, role: 'admin', userId: userId, tap: tap);
   }
 
+  /// Gets a token that names a team which the server just added this person to.
+  ///
+  /// A failure is not an error of the join or the create: that worked, and a
+  /// second create would make a second team. [_readTeam] tries again.
+  Future<void> _waitForClaim(String teamId) async {
+    try {
+      await waitForTeamClaim(
+        fetchClaims: ref.read(authServiceProvider).forceRefreshClaims,
+        expectedTeamId: teamId,
+      );
+    } catch (e) {
+      Loggers.auth.w('Token refresh after a join failed', error: e);
+    }
+  }
+
   /// Switches to a team that the server just added [userId] to as [role].
   Future<void> _openNewTeam(
     String teamId, {
@@ -458,10 +490,7 @@ class AuthNotifier extends Notifier<AuthState> {
     required String userId,
     required int tap,
   }) async {
-    await waitForTeamClaim(
-      fetchClaims: ref.read(authServiceProvider).forceRefreshClaims,
-      expectedTeamId: teamId,
-    );
+    await _waitForClaim(teamId);
 
     // Not _loadUserProfile: it also changes the active team, and it sets an
     // error status if the read fails.

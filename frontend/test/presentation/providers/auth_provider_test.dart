@@ -381,6 +381,18 @@ void main() {
       expect(container.read(isTeamAdminProvider), isTrue);
     });
 
+    test('joinTeam works if the token refresh fails', () async {
+      await openWithNoTeam();
+      serverJoins();
+      when(
+        authService.forceRefreshClaims(),
+      ).thenAnswer((_) async => throw Exception('no network'));
+
+      await notifier().joinTeam('CODE');
+      expect(state().status, AuthStatus.authenticated);
+      expect(state().currentTeamId, 'teamB');
+    });
+
     // testWidgets has a fake clock.
     testWidgets('joinTeam asks again if the claim is late', (tester) async {
       serverProfile();
@@ -529,6 +541,20 @@ void main() {
         expect(state().currentTeamId, 'teamB');
         expect(state().teamMemberships, {'teamA': 'admin', 'teamB': 'member'});
         expect(seen.toSet(), {AuthStatus.authenticated});
+      });
+
+      // The server already added the person. A second create would make a
+      // second team with the same number.
+      test('$name works if the token refresh fails', () async {
+        await openSettings();
+        serverAnswers(addsTeamB);
+        when(
+          authService.forceRefreshClaims(),
+        ).thenAnswer((_) async => throw Exception('no network'));
+
+        await call();
+        expect(state().currentTeamId, 'teamB');
+        expect(state().teamMemberships.keys, containsAll(['teamA', 'teamB']));
       });
 
       test('$name throws on failure and changes nothing', () async {
@@ -980,6 +1006,37 @@ void main() {
       expect(seen, isEmpty);
       expect(state().currentTeamId, 'teamA');
       verifyNever(authService.forceRefreshClaims());
+    });
+
+    // The same rules as for a leave: open another team, or ask for one.
+    test('deleteTeam sends the typed number, then opens another team', () async {
+      await openIn({'teamA': 'admin', 'teamB': 'member'});
+      await notifier().deleteTeam('teamA', typedNumber: '254');
+
+      verifyInOrder([
+        teamRepository.deleteTeam(teamId: 'teamA', typedNumber: '254'),
+        authService.forceRefreshClaims(),
+      ]);
+      expect(state().currentTeamId, 'teamB');
+      expect(state().teamMemberships, {'teamB': 'member'});
+      expect(seen.toSet(), {AuthStatus.authenticated});
+    });
+
+    test('a refused deleteTeam throws and keeps the team', () async {
+      await openIn({'teamA': 'admin'});
+      when(
+        teamRepository.deleteTeam(
+          teamId: anyNamed('teamId'),
+          typedNumber: anyNamed('typedNumber'),
+        ),
+      ).thenAnswer((_) async => throw const AuthException('no'));
+
+      await expectLater(
+        notifier().deleteTeam('teamA', typedNumber: '254'),
+        throwsA(isA<AuthException>()),
+      );
+      expect(seen, isEmpty);
+      expect(state().currentTeamId, 'teamA');
     });
 
     test('a sign-out before the answer wins', () async {

@@ -63,6 +63,16 @@ void main() {
       expect(state().hasError, isFalse);
     });
 
+    // Firebase sends no event for this, because the person did not change.
+    test('a sign-in after a failed profile load opens the app', () async {
+      serviceAnswers(() async => _Credential());
+      when(
+        mockAuthRepository.getCurrentUserProfile(),
+      ).thenAnswer((_) async => null);
+      await notifier().signInWithEmailAndPassword('test@example.com', 'x');
+      expect(state().status, AuthStatus.needsTeamSelection);
+    });
+
     test('a refusal shows its message and stops the spinner', () async {
       serviceAnswers(() async => throw const AuthExceptionWrongPassword());
 
@@ -102,6 +112,14 @@ void main() {
   });
 
   group('signInWithGoogle', () {
+    test('a sign-in after a failed profile load opens the app', () async {
+      when(
+        mockAuthRepository.getCurrentUserProfile(),
+      ).thenAnswer((_) async => null);
+      await notifier().signInWithGoogle();
+      expect(state().status, AuthStatus.needsTeamSelection);
+    });
+
     test('a closed Google window stops the spinner', () async {
       when(
         mockAuthRepository.signInWithGoogle(),
