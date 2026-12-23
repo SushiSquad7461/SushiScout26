@@ -50,8 +50,8 @@ creates them. A folder does not mean that the platform works.
                     │     │ Export │ │ Member │      │
                     │     └────────┘ └────────┘      │
                     └───────────────────────────────┘
-   The membership callables (create, join, leave, remove, promote) are the
-   only code that can change team membership. Each callable sets a custom
+   The membership callables are the only code that can change who is in a
+   team, who its admins are, and who owns it. Each callable sets a custom
    auth claim, and Firestore rules enforce that claim.
 ```
 
@@ -211,10 +211,19 @@ competition.
 - Team membership is **server-authoritative**. A Cloud Function validates
   each join request and mints a signed auth claim. Firestore rules trust
   only that claim. A client cannot grant itself membership.
-- A team admin can manage team settings, can regenerate the invite code,
-  and can remove a member. A removal also changes the invite code.
-- A team admin can make a member an admin. **The app cannot undo this**, and
-  nobody can remove an admin.
+- Each person in a team has one of these roles:
+
+  | | Member | Admin | Owner |
+  |---|---|---|---|
+  | Scout, and see the team's data | Yes | Yes | Yes |
+  | Change the invite code, connect the Google Sheet | | Yes | Yes |
+  | Remove a member | | Yes | Yes |
+  | Remove an admin | | | Yes |
+  | Make a person an admin, or a regular member again | | | Yes |
+  | Transfer the team to another person | | | Yes |
+
+- The person who creates a team is its owner. A team has exactly one owner.
+- When a person is removed, the invite code changes too.
 
 ### Offline Support
 

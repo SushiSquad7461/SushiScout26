@@ -94,10 +94,11 @@ match list and the connection-status widgets share this subscription.
   only the `{teams: {teamId: role}}` custom auth claim. Only the
   membership callables can mint this claim, and they do so through the
   Admin SDK: `create_team`, `join_team`, `leave_team`,
-  `remove_team_member`, and `promote_team_member`. A client **cannot**
-  write `users/{uid}.teamMemberships` or `teams/{tid}/members/**` — rules
-  deny both writes. Do not "simplify" this back to a client write, and do
-  not add a trigger that mirrors a client-writable field into the claim.
+  `remove_team_member`, `set_team_member_role`, and
+  `transfer_team_ownership`. A client **cannot** write
+  `users/{uid}.teamMemberships` or `teams/{tid}/members/**` — rules deny
+  both writes. Do not "simplify" this back to a client write, and do not
+  add a trigger that mirrors a client-writable field into the claim.
   Either change would open a privilege-escalation hole: any user could
   then assert membership in any team.
 - `team_repository`'s `createTeam`, `joinTeamByCode`, and `leaveTeam`
@@ -109,6 +110,21 @@ match list and the connection-status widgets share this subscription.
   app loads the profile, `AuthService.refreshStaleClaims` compares the
   token with the stored roles, and refreshes the token if they differ. Do
   not await this call: the app must open without a network.
+- **Each team has one owner: `teams/{teamId}.ownerId`.** The person who
+  creates the team is the first owner. Only the owner can change who the
+  admins are, remove an admin, and transfer the team.
+  - The claim does not name the owner. The owner's role in the claim and in
+    the member document is `admin`.
+  - A team from before the owner role has no `ownerId`. Its `createdBy` owns
+    it (`_team_owner` on the server, `Team.ownerId` in the app).
+  - The owner cannot leave the team, and nobody can remove or demote the
+    owner. So a team always has an owner.
+  - If the owner deletes their account, no callable can repair the team. Set
+    `ownerId` to the uid of an admin in the Firebase console.
+- **Gate each admin-only callable with `_require_admin_of_team`.** It checks
+  the claim and the member document. The owner can demote an admin, and the
+  old token then says `admin` for up to one hour. A check of the claim alone
+  lets that person change the invite code or the team's sheet.
 - The provider chain `activeTeamIdProvider` → `currentTeamIdProvider` →
   `FirestoreRepository(teamId:)` filters every query by team.
 - **A membership write changes one entry only.** `set(..., merge=True)`
@@ -119,10 +135,12 @@ match list and the connection-status widgets share this subscription.
   commit, call `_sync_team_claims`.
 - **A membership write carries a precondition.** Two calls can pass the
   same check at the same moment. `join_team` uses `create`, so a double
-  tap counts one person once. When an admin leaves, `leave_team` fails if
-  the team document changed after the check, so two admins cannot both
-  leave. Do not read the team document in a `join_team` transaction. A
-  whole team joins at the same time, and the calls would block each other.
+  tap counts one person once. `leave_team` and `set_team_member_role` fail
+  if the member document changed after the check, and then try again. A
+  transfer always changes that document (`ownerSince`), so a new owner
+  cannot leave or lose the role by accident. Do not read the team document
+  in a `join_team` transaction. A whole team joins at the same time, and the
+  calls would block each other.
 - `switchTeam` needs no token refresh. The claim already lists every
   team the user belongs to. The active team is separate state.
 - Event ids are composite: `{teamId}_{eventCode}`
@@ -138,11 +156,11 @@ match list and the connection-status widgets share this subscription.
 
 - `create_team`, `join_team`, and `leave_team` — a person uses these
   callables to change their own membership. Each one validates the request
-  server-side (the invite code, an already-member check, a last-admin
-  check), writes the membership through the Admin SDK, then sets the
-  `{teams: ...}` custom claim. See "Auth & Team Isolation" above.
+  server-side (the invite code, an already-member check, an owner check),
+  writes the membership through the Admin SDK, then sets the `{teams:
+  ...}` custom claim. See "Auth & Team Isolation" above.
 - `remove_team_member` — an admin-only callable that removes another
-  person. It does not remove an admin. To delete the member document is
+  person. Only the owner can remove an admin. To delete the member document is
   not sufficient, so do not simplify these three steps:
   - It changes the invite code in the same transaction, because the
     removed person knows the current code.
@@ -156,10 +174,11 @@ match list and the connection-status widgets share this subscription.
   For up to one hour, an old token can still read `matches` and `events`.
   The rules do not check the marker there, because the match list is a
   query.
-- `promote_team_member` — an admin-only callable that makes a member an
-  admin. **Nothing reverses it.** No callable takes the role away, and
-  `remove_team_member` refuses an admin, so the app warns the admin first.
-  It refuses a deleted account, because nobody could remove that admin.
+- `set_team_member_role` — an owner-only callable that makes a member an
+  admin, or an admin a member.
+- `transfer_team_ownership` — an owner-only callable that gives the team to
+  another member. The new owner becomes an admin, and the old owner stays an
+  admin. It refuses a deleted account.
 - `list_team_members` — an admin-only callable that returns the names,
   email addresses, and roles of a team's members. Do not open it to plain
   members, because it returns email addresses.
@@ -366,9 +385,9 @@ or fewer.
 ## Testing
 
 - Run `flutter test` from `frontend/` to run the full Dart suite
-  (currently 647 tests). The repository tests use `fake_cloud_firestore`.
+  (currently 649 tests). The repository tests use `fake_cloud_firestore`.
 - Run `./venv/bin/python -m pytest tests/` from `functions/` to run the
-  Python suite (currently 233 tests). Nine of these tests need the Firestore
+  Python suite (currently 236 tests). Nine of these tests need the Firestore
   emulator, and pytest skips them without it. They make calls overlap, which
   the in-memory fakes cannot do. CI does not run them. After you change a
   membership callable or the Sheets lease, run them from the repo root:
