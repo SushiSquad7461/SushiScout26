@@ -1,4 +1,5 @@
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'auth_exceptions.dart';
@@ -88,6 +89,22 @@ class AuthService {
     if (user == null) return const {};
     final result = await user.getIdTokenResult(true);
     return result.claims ?? const {};
+  }
+
+  /// Refreshes the ID token if its `teams` claim does not match
+  /// [memberships], which come from the server.
+  ///
+  /// An admin can promote or remove this person from another device. The token
+  /// on this device keeps the old role for up to an hour, so without this a new
+  /// admin sees the admin tools and the server refuses each one.
+  Future<void> refreshStaleClaims(Map<String, String> memberships) async {
+    final user = _auth.currentUser;
+    if (user == null) return;
+    final claims = (await user.getIdTokenResult()).claims;
+    final teams = Map<String, dynamic>.from((claims?['teams'] as Map?) ?? {});
+    if (!mapEquals<String, dynamic>(teams, memberships)) {
+      await user.getIdTokenResult(true);
+    }
   }
 
   Future<UserProfile?> getUserProfile(String uid) async {

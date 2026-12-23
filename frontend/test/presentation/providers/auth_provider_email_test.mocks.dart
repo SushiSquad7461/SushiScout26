@@ -101,6 +101,15 @@ class MockAuthService extends _i1.Mock implements _i4.AuthService {
           as _i5.Future<Map<String, dynamic>>);
 
   @override
+  _i5.Future<void> refreshStaleClaims(Map<String, String>? memberships) =>
+      (super.noSuchMethod(
+            Invocation.method(#refreshStaleClaims, [memberships]),
+            returnValue: _i5.Future<void>.value(),
+            returnValueForMissingStub: _i5.Future<void>.value(),
+          )
+          as _i5.Future<void>);
+
+  @override
   _i5.Future<_i3.UserProfile?> getUserProfile(String? uid) =>
       (super.noSuchMethod(
             Invocation.method(#getUserProfile, [uid]),

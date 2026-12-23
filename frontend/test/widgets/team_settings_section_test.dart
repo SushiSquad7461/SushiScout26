@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -320,6 +322,75 @@ void main() {
       await openMembers(tester);
       expect(find.byTooltip('Remove Alice'), findsNothing);
       expect(find.byTooltip('Remove Sam'), findsOneWidget);
+      expect(find.byTooltip('Make Alice an admin'), findsNothing);
+    });
+
+    testWidgets('make admin says it is permanent, then shows the new role',
+        (tester) async {
+      await openMembers(tester);
+      await tester.tap(find.byTooltip('Make Sam an admin'));
+      await tester.pumpAndSettle();
+      expect(find.text('make Sam an admin?'), findsOneWidget);
+      expect(find.textContaining("You can't undo this"), findsOneWidget);
+      verifyNever(mockTeamRepository.promoteMember(
+          teamId: anyNamed('teamId'), userId: anyNamed('userId')));
+
+      when(mockTeamRepository.listMembers('teamA')).thenAnswer((_) async => [
+            alice,
+            const TeamMember(
+                userId: 'sam',
+                role: 'admin',
+                displayName: 'Sam',
+                email: 'sam@x.org'),
+            noName,
+          ]);
+      await tester.tap(find.widgetWithText(FilledButton, 'make admin'));
+      await tester.pumpAndSettle();
+
+      verify(mockTeamRepository.promoteMember(teamId: 'teamA', userId: 'sam'))
+          .called(1);
+      verifyNever(mockTeamRepository.removeMember(
+          teamId: anyNamed('teamId'), userId: anyNamed('userId')));
+      expect(find.text('Admin · sam@x.org'), findsOneWidget);
+      expect(find.byTooltip('Remove Sam'), findsNothing);
+      expect(find.byTooltip('Make Sam an admin'), findsNothing);
+    });
+
+    testWidgets('a failed promotion shows why', (tester) async {
+      when(mockTeamRepository.promoteMember(
+              teamId: anyNamed('teamId'), userId: anyNamed('userId')))
+          .thenThrow(const AuthException('That person is not in this team'));
+      await openMembers(tester);
+      await tester.tap(find.byTooltip('Make Sam an admin'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'make admin'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('That person is not in this team'), findsOneWidget);
+      expect(find.text('Member · sam@x.org'), findsOneWidget);
+    });
+
+    testWidgets('a second tap does nothing while a change is in progress',
+        (tester) async {
+      final server = Completer<void>();
+      when(mockTeamRepository.promoteMember(
+              teamId: anyNamed('teamId'), userId: anyNamed('userId')))
+          .thenAnswer((_) => server.future);
+      await openMembers(tester);
+      await tester.tap(find.byTooltip('Make Sam an admin'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'make admin'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+
+      expect(find.byTooltip('Make Sam an admin'), findsNothing);
+      await tester.tap(find.byTooltip('Remove kim@x.org'));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(AlertDialog), findsNothing);
+
+      server.complete();
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Make Sam an admin'), findsOneWidget);
     });
 
     testWidgets('remove asks first, then shows the new list and invite code',
@@ -377,6 +448,13 @@ void main() {
       await tester.pumpAndSettle();
       // A layout overflow fails the test by itself.
       expect(find.text('remove $longName?'), findsOneWidget);
+      await tester.ensureVisible(find.text('cancel'));
+      await tester.tap(find.text('cancel'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Make $longName an admin'));
+      await tester.pumpAndSettle();
+      expect(find.text('make $longName an admin?'), findsOneWidget);
     });
 
     testWidgets('cancel removes nobody', (tester) async {

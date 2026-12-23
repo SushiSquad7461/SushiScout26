@@ -247,4 +247,19 @@ class MockTeamRepository extends _i1.Mock implements _i3.TeamRepository {
             returnValueForMissingStub: _i4.Future<void>.value(),
           )
           as _i4.Future<void>);
+
+  @override
+  _i4.Future<void> promoteMember({
+    required String? teamId,
+    required String? userId,
+  }) =>
+      (super.noSuchMethod(
+            Invocation.method(#promoteMember, [], {
+              #teamId: teamId,
+              #userId: userId,
+            }),
+            returnValue: _i4.Future<void>.value(),
+            returnValueForMissingStub: _i4.Future<void>.value(),
+          )
+          as _i4.Future<void>);
 }

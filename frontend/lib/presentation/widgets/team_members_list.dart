@@ -5,8 +5,8 @@ import '../../data/models/team.dart';
 import '../providers/auth_provider.dart';
 import '../theme/app_theme.dart';
 
-/// The people in [teamId], each with a button to remove them. Admin-only: the
-/// server refuses both calls for anyone else.
+/// The people in [teamId], with buttons to remove a member or make them an
+/// admin. Admin-only: the server refuses these calls for anyone else.
 class TeamMembersList extends ConsumerStatefulWidget {
   final String teamId;
 
@@ -17,21 +17,51 @@ class TeamMembersList extends ConsumerStatefulWidget {
 }
 
 class _TeamMembersListState extends ConsumerState<TeamMembersList> {
-  String? _removingId;
+  String? _busyId;
   String? _error;
 
-  Future<void> _remove(TeamMember member) async {
+  Future<void> _remove(TeamMember member) => _confirmThen(
+    member,
+    title: 'remove ${member.label}?',
+    message:
+        'They lose access to this team. Reports they already uploaded stay, '
+        'but any still waiting on their device will not upload.\n\n'
+        'The invite code also changes. Send the new code to anyone who has '
+        'not joined yet.',
+    action: 'remove',
+    call: ref.read(teamRepositoryProvider).removeMember,
+  );
+
+  Future<void> _promote(TeamMember member) => _confirmThen(
+    member,
+    title: 'make ${member.label} an admin?',
+    message:
+        "You can't undo this in the app, and nobody can remove an admin.\n\n"
+        'An admin can remove members, make other admins, change the invite '
+        "code, and connect the team's Google Sheet.\n\n"
+        'If their app is open, they must close it and open it again to see '
+        'the admin tools.',
+    action: 'make admin',
+    call: ref.read(teamRepositoryProvider).promoteMember,
+  );
+
+  Future<void> _confirmThen(
+    TeamMember member, {
+    required String title,
+    required String message,
+    required String action,
+    required Future<void> Function({
+      required String teamId,
+      required String userId,
+    })
+    call,
+  }) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         scrollable: true,
-        title: Text('remove ${member.label}?'),
-        content: const Text(
-          'They lose access to this team. Reports they already uploaded stay, '
-          'but any still waiting on their device will not upload.\n\n'
-          'The invite code also changes. Send the new code to anyone who has '
-          'not joined yet.',
-        ),
+        title: Text(title),
+        content: Text(message),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -39,7 +69,7 @@ class _TeamMembersListState extends ConsumerState<TeamMembersList> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('remove'),
+            child: Text(action),
           ),
         ],
       ),
@@ -47,23 +77,21 @@ class _TeamMembersListState extends ConsumerState<TeamMembersList> {
     if (confirmed != true || !mounted) return;
 
     setState(() {
-      _removingId = member.userId;
+      _busyId = member.userId;
       _error = null;
     });
     try {
-      await ref
-          .read(teamRepositoryProvider)
-          .removeMember(teamId: widget.teamId, userId: member.userId);
+      await call(teamId: widget.teamId, userId: member.userId);
     } catch (e) {
       if (mounted) {
         setState(() => _error = e is AuthException ? e.message : e.toString());
       }
     } finally {
       if (mounted) {
-        setState(() => _removingId = null);
-        // Reload after a failure too: another admin may have removed them.
+        setState(() => _busyId = null);
+        // Reload after a failure too: another admin may have changed them.
         ref.invalidate(teamMembersProvider(widget.teamId));
-        // The invite code and the member count changed.
+        // A removal changes the invite code and the member count.
         ref.invalidate(userTeamsProvider);
       }
     }
@@ -121,16 +149,26 @@ class _TeamMembersListState extends ConsumerState<TeamMembersList> {
       ),
       trailing: member.isAdmin
           ? null
-          : _removingId == member.userId
+          : _busyId == member.userId
           ? const SizedBox(
               width: 18,
               height: 18,
               child: CircularProgressIndicator(strokeWidth: 2),
             )
-          : IconButton(
-              tooltip: 'Remove ${member.label}',
-              icon: const Icon(Icons.person_remove),
-              onPressed: _removingId == null ? () => _remove(member) : null,
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: 'Make ${member.label} an admin',
+                  icon: const Icon(Icons.add_moderator),
+                  onPressed: _busyId == null ? () => _promote(member) : null,
+                ),
+                IconButton(
+                  tooltip: 'Remove ${member.label}',
+                  icon: const Icon(Icons.person_remove),
+                  onPressed: _busyId == null ? () => _remove(member) : null,
+                ),
+              ],
             ),
     );
   }

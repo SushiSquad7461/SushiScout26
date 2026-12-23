@@ -7,6 +7,7 @@ import '../../core/auth/auth_service.dart';
 import '../../core/auth/auth_state.dart';
 import '../../core/auth/auth_exceptions.dart';
 import '../../core/auth/claims_refresher.dart';
+import '../../core/logger.dart';
 import '../../data/models/team.dart';
 import '../../data/repositories/auth_repository.dart';
 import '../../data/repositories/team_repository.dart';
@@ -116,11 +117,22 @@ class AuthNotifier extends Notifier<AuthState> {
         teamMemberships: profile.teamMemberships,
         isMasterTeamMember: team?.isMasterTeam ?? false,
       );
+      // Not awaited: this uses the network, and the app must open without it.
+      unawaited(_refreshStaleClaims(profile.teamMemberships));
     } catch (e) {
       state = AuthState(
         status: AuthStatus.error,
         errorMessage: e.toString(),
       );
+    }
+  }
+
+  Future<void> _refreshStaleClaims(Map<String, String> memberships) async {
+    try {
+      await ref.read(authServiceProvider).refreshStaleClaims(memberships);
+    } catch (e) {
+      // Offline, for example. The token still renews by itself within an hour.
+      Loggers.api.w('Could not refresh the sign-in token', error: e);
     }
   }
 
@@ -410,11 +422,11 @@ final isMasterTeamProvider = Provider<bool>((ref) {
 /// is populated from the `users/{uid}` Firestore doc's `teamMemberships`
 /// field (`profile.teamMemberships`) — NOT from the `teams` custom claim.
 /// That's fine, not a trust gap: both the claim and this Firestore field
-/// are written only by the create_team/join_team/leave_team Admin-SDK
-/// callables, and Firestore rules deny clients from writing this field
-/// directly. But keep the distinction straight — the claim is what
-/// Firestore rules trust for isolation; this field is what the UI reads
-/// for "is this user an admin of their active team".
+/// are written only by the Admin-SDK membership callables, and Firestore
+/// rules deny clients from writing this field directly. But keep the
+/// distinction straight — the claim is what Firestore rules trust for
+/// isolation; this field is what the UI reads for "is this user an admin of
+/// their active team".
 final isTeamAdminProvider = Provider<bool>((ref) {
   final auth = ref.watch(authProvider);
   final teamId = auth.currentTeamId;

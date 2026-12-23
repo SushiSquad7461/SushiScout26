@@ -109,6 +109,15 @@ class MockAuthService extends _i1.Mock implements _i5.AuthService {
           as _i6.Future<Map<String, dynamic>>);
 
   @override
+  _i6.Future<void> refreshStaleClaims(Map<String, String>? memberships) =>
+      (super.noSuchMethod(
+            Invocation.method(#refreshStaleClaims, [memberships]),
+            returnValue: _i6.Future<void>.value(),
+            returnValueForMissingStub: _i6.Future<void>.value(),
+          )
+          as _i6.Future<void>);
+
+  @override
   _i6.Future<_i3.UserProfile?> getUserProfile(String? uid) =>
       (super.noSuchMethod(
             Invocation.method(#getUserProfile, [uid]),
@@ -437,6 +446,21 @@ class MockTeamRepository extends _i1.Mock implements _i8.TeamRepository {
   }) =>
       (super.noSuchMethod(
             Invocation.method(#removeMember, [], {
+              #teamId: teamId,
+              #userId: userId,
+            }),
+            returnValue: _i6.Future<void>.value(),
+            returnValueForMissingStub: _i6.Future<void>.value(),
+          )
+          as _i6.Future<void>);
+
+  @override
+  _i6.Future<void> promoteMember({
+    required String? teamId,
+    required String? userId,
+  }) =>
+      (super.noSuchMethod(
+            Invocation.method(#promoteMember, [], {
               #teamId: teamId,
               #userId: userId,
             }),

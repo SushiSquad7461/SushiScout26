@@ -236,4 +236,18 @@ class TeamRepository {
       throw AuthException(e.message ?? "Couldn't remove that person");
     }
   }
+
+  /// Makes another member an admin via the server-side `promote_team_member`
+  /// callable. Nothing takes the role away again, so ask the admin first.
+  Future<void> promoteMember({
+    required String teamId,
+    required String userId,
+  }) async {
+    try {
+      final callable = _functions.httpsCallable('promote_team_member');
+      await callable.call<dynamic>({'teamId': teamId, 'userId': userId});
+    } on FirebaseFunctionsException catch (e) {
+      throw AuthException(e.message ?? "Couldn't make that person an admin");
+    }
+  }
 }
