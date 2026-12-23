@@ -42,7 +42,8 @@ fi
 # process list or in your shell history.
 put() { gh secret set "$1" --env release --repo "$repo"; }
 
-base64 < "$keystore" | put ANDROID_KEYSTORE_BASE64
+# One line, so that GitHub can mask the whole value in a log.
+base64 < "$keystore" | tr -d '\r\n' | put ANDROID_KEYSTORE_BASE64
 printf '%s' "$STORE_PASSWORD" | put ANDROID_KEYSTORE_PASSWORD
 printf '%s' "$key_alias" | put ANDROID_KEY_ALIAS
 printf '%s' "$key_password" | put ANDROID_KEY_PASSWORD
