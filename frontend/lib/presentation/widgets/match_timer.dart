@@ -200,6 +200,16 @@ class _MatchTimerState extends State<MatchTimer> {
     }
   }
 
+  /// Whichever of black and white reads better on [fill]. This is always
+  /// 4.5:1 or more. [AppTheme.onFill] prefers white, and the brand uses it in
+  /// many places, but white on the pink AUTO chip is only 2.6:1.
+  static Color _labelOn(TeamBrand brand, Color fill) {
+    final light = fill.computeLuminance() + 0.05;
+    final onInk = light / (brand.ink.computeLuminance() + 0.05);
+    final onPaper = (brand.paper.computeLuminance() + 0.05) / light;
+    return onInk > onPaper ? brand.ink : brand.paper;
+  }
+
   /// The screen-edge flash color for [phase]. Kept apart from [_phaseFill]
   /// on purpose: chip fills sit on ink chrome and include grey (TRANSITION)
   /// and paper (TELEOP), which barely show as a border flash. These are
@@ -418,7 +428,7 @@ class _MatchTimerState extends State<MatchTimer> {
                         style: theme.textTheme.labelMedium?.copyWith(
                           // Derived from the fill, so it can never come out
                           // black-on-black or black-on-dark-red.
-                          color: AppTheme.onFill(brand, phaseFill),
+                          color: _labelOn(brand, phaseFill),
                           letterSpacing: 1.2,
                         ),
                       ),

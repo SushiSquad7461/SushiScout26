@@ -237,15 +237,13 @@ void main() {
             .nonNulls
             .first;
 
-        // 2.5 is a low limit. It catches a label that disappears, and passes
-        // the white "auto" label on pink.
-        void expectVisible(Finder text, {double atLeast = 2.5}) {
+        void expectVisible(Finder text) {
           final fill = fillBehind(text).computeLuminance() + 0.05;
           final ink =
               tester.widget<Text>(text).style!.color!.computeLuminance() + 0.05;
           expect(
             fill > ink ? fill / ink : ink / fill,
-            greaterThanOrEqualTo(atLeast),
+            greaterThanOrEqualTo(4.5),
             reason: '${tester.widget<Text>(text).data}',
           );
         }
@@ -261,7 +259,7 @@ void main() {
         ]) {
           await tester.pump(Duration(seconds: seconds));
           expectVisible(find.text(phase));
-          expectVisible(find.textContaining(':'), atLeast: 4.5);
+          expectVisible(find.textContaining(':'));
         }
       });
     }
