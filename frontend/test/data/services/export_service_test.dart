@@ -118,6 +118,8 @@ void main() {
   // A team picks its alliance from these numbers. The check covers the order
   // too, because teams paste the rows into their own sheets.
   group('every value is in its own column', () {
+    // The form also saves trench, bump, and shooting range, and the Sheets
+    // export has them. Add them here when this export gets them too.
     test('for FRC', () {
       expect(_exported(_frcMatch(comments: 'fast cycles')).entries.map(_pair), [
         'Match: 5',

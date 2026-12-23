@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -21,6 +20,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 const _eventId = 'teamA_2026test';
 
 /// The controls of one program's form, and the `gameData` they must write.
+///
+/// `test_sheets_service.py` checks that the Sheets export reads the same keys.
 class _Form {
   final String program;
 
@@ -336,22 +337,6 @@ void _formTests(_Form form) {
       final [minutes, seconds] = clock.split(':').map(int.parse).toList();
       final report = await driver.savedReport();
       expect(report.gameData['died_at_seconds'], minutes * 60 + seconds);
-    });
-
-    test('the Sheets export reads every key that the form writes', () {
-      final source = File(
-        '../functions/services/sheets_service.py',
-      ).readAsStringSync();
-      final function = RegExp(
-        'def _transform_${form.program.toLowerCase()}_report'
-        r'\(.*?\n {8}\]',
-        dotAll: true,
-      ).firstMatch(source)![0]!;
-      final exported = RegExp(
-        r"game_data\.get\('(\w+)'",
-      ).allMatches(function).map((match) => match[1]);
-
-      expect(exported, containsAll(form.untouched.keys));
     });
   });
 
