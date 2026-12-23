@@ -51,7 +51,7 @@ void main() {
     test('reads a document with no fields as a person with no team', () async {
       final p = await read({});
 
-      expect(p.isInTeam, isFalse);
+      expect(p.currentTeamId, isNull);
       expect(p.teamMemberships, isEmpty);
       expect(p.email, '');
     });
