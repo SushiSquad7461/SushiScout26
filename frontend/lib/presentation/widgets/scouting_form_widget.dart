@@ -397,6 +397,84 @@ mixin WizardStepMixin<T extends ScoutingFormWidget> on ConsumerState<T> {
   }
 }
 
+/// Asks before the scout leaves the form and loses what they entered.
+mixin UnsavedInputMixin<T extends ScoutingFormWidget> on WizardStepMixin<T> {
+  late final List<Object?> _inputAtStart;
+
+  /// Every value that the scout can change, always in the same order.
+  List<Object?> get currentInput;
+
+  /// The text fields. They change without a rebuild of the form.
+  List<TextEditingController> get textFields;
+
+  /// Call this at the end of `initState`. What the form fills in by itself,
+  /// such as the scouter name from the settings, is then not input.
+  void rememberInput() => _inputAtStart = currentInput;
+
+  bool get _inputChanged => !listEquals(_inputAtStart, currentInput);
+
+  /// Handles the back button of the phone and the arrow in the app bar.
+  Widget handleBack({
+    required bool isFirstPage,
+    required VoidCallback onPreviousPage,
+    required Widget child,
+  }) {
+    return ListenableBuilder(
+      listenable: Listenable.merge(textFields),
+      builder: (context, child) => PopScope(
+        canPop: isFirstPage && !stepRunning && !_inputChanged,
+        onPopInvokedWithResult: (didPop, result) {
+          if (didPop) return;
+          isFirstPage ? _leave() : onPreviousPage();
+        },
+        child: child!,
+      ),
+      child: child,
+    );
+  }
+
+  Future<void> _leave() => runStep(() async {
+    if (_inputChanged) {
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (_) => _DiscardDialog(isEdit: widget.existingMatch != null),
+      );
+      if (discard != true) return;
+    }
+    if (mounted) Navigator.pop(context);
+  });
+}
+
+class _DiscardDialog extends StatelessWidget {
+  final bool isEdit;
+
+  const _DiscardDialog({required this.isEdit});
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(isEdit ? 'discard your changes?' : 'discard this report?'),
+      content: Text(
+        isEdit
+            ? 'Your changes are not saved yet.'
+            : 'This report is not saved yet.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('discard'),
+        ),
+        // The filled button is the safe one.
+        FilledButton(
+          autofocus: true,
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('keep editing'),
+        ),
+      ],
+    );
+  }
+}
+
 /// Asks the scout before a new report replaces one the team already has.
 ///
 /// A report's document id is its event, match and team. A second report for

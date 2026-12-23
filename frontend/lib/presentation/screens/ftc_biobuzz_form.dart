@@ -34,7 +34,11 @@ class FtcBioBuzzForm extends ScoutingFormWidget {
 }
 
 class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
-    with KeyboardDismissMixin, DuplicateReportMixin, WizardStepMixin {
+    with
+        KeyboardDismissMixin,
+        DuplicateReportMixin,
+        WizardStepMixin,
+        UnsavedInputMixin {
   final PageController _pageController = PageController();
   final MatchTimerController _timerController = MatchTimerController();
   final PhaseFlashController _phaseFlashController = PhaseFlashController();
@@ -110,7 +114,45 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
       final settings = ref.read(settingsProvider);
       _scouterNameCtrl.text = settings[PrefKeys.scouterName] ?? '';
     }
+    rememberInput();
   }
+
+  /// The report data as Firestore stores it.
+  Map<String, dynamic> get _gameData => {
+    'leave': _leave,
+    'hive_tips_auto': _autoHiveTips,
+    'hive_tips_teleop': _teleHiveTips,
+    'flower_score': _flowerScore,
+    'flower_descore': _flowerDescore,
+    'pollen_shooter': _pollenShooter,
+    'nectar_shooter': _nectarShooter,
+    'park': _park,
+    'driver_quality': _driverQuality,
+    'defense_rating': _defenseRating,
+    'defense_cause': _defenseCause,
+    'drivetrain_speed': _drivetrainSpeed,
+    'intake_speed': _intakeSpeed,
+    'shooter_speed': _shooterSpeed,
+    'robot_died': _robotDied,
+    'died_at_seconds': _diedAtSeconds,
+    'died_reason': _diedReasonCtrl.text,
+  };
+
+  @override
+  List<Object?> get currentInput => [
+    for (final field in textFields) field.text,
+    _alliance,
+    ..._gameData.values,
+  ];
+
+  @override
+  List<TextEditingController> get textFields => [
+    _scouterNameCtrl,
+    _matchNumberCtrl,
+    _teamNumberCtrl,
+    _diedReasonCtrl,
+    _commentsCtrl,
+  ];
 
   @override
   void dispose() {
@@ -166,11 +208,9 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
-    return PopScope(
-      canPop: _currentPage == 0 && !stepRunning,
-      onPopInvokedWithResult: (didPop, result) {
-        if (!didPop) _prevPage();
-      },
+    return handleBack(
+      isFirstPage: _currentPage == 0,
+      onPreviousPage: _prevPage,
       child: dismissKeyboardOnTap(
         child: PhaseFlashOverlay(
           controller: _phaseFlashController,
@@ -838,25 +878,7 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
     }
 
     setState(() => _submitting = true);
-    final gameData = {
-      'leave': _leave,
-      'hive_tips_auto': _autoHiveTips,
-      'hive_tips_teleop': _teleHiveTips,
-      'flower_score': _flowerScore,
-      'flower_descore': _flowerDescore,
-      'pollen_shooter': _pollenShooter,
-      'nectar_shooter': _nectarShooter,
-      'park': _park,
-      'driver_quality': _driverQuality,
-      'defense_rating': _defenseRating,
-      'defense_cause': _defenseCause,
-      'drivetrain_speed': _drivetrainSpeed,
-      'intake_speed': _intakeSpeed,
-      'shooter_speed': _shooterSpeed,
-      'robot_died': _robotDied,
-      'died_at_seconds': _diedAtSeconds,
-      'died_reason': _diedReasonCtrl.text,
-    };
+    final gameData = _gameData;
 
     final existing = widget.existingMatch;
     final report = existing != null

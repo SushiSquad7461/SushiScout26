@@ -31,7 +31,11 @@ class FrcRebuiltForm extends ScoutingFormWidget {
 }
 
 class _FrcRebuiltFormState extends ConsumerState<FrcRebuiltForm>
-    with KeyboardDismissMixin, DuplicateReportMixin, WizardStepMixin {
+    with
+        KeyboardDismissMixin,
+        DuplicateReportMixin,
+        WizardStepMixin,
+        UnsavedInputMixin {
   final PageController _pageController = PageController();
   final MatchTimerController _timerController = MatchTimerController();
   final PhaseFlashController _phaseFlashController = PhaseFlashController();
@@ -108,7 +112,46 @@ class _FrcRebuiltFormState extends ConsumerState<FrcRebuiltForm>
       final settings = ref.read(settingsProvider);
       _scouterNameCtrl.text = settings[PrefKeys.scouterName] ?? '';
     }
+    rememberInput();
   }
+
+  /// The report data as Firestore stores it.
+  Map<String, dynamic> get _gameData => {
+    'auto_fuel': _autoFuel,
+    'auto_tower_l1': _autoTowerL1,
+    'teleop_fuel': _teleopFuel,
+    'teleop_tower_level': _teleopTower,
+    'defense_rating': _defense,
+    'defense_cause': _defenseCause,
+    'driver_skill': _skill,
+    'drivetrain_speed': _drivetrainSpeed,
+    'intake_speed': _intakeSpeed,
+    'shooter_speed': _shooterSpeed,
+    'robot_died': _died,
+    'died_at_seconds': _diedAtSeconds,
+    'died_reason': _diedReasonCtrl.text,
+    'trench_traverse': _trenchTraverse,
+    'bump_traverse': _bumpTraverse,
+    'shooting_range_close': _shootingRangeClose,
+    'shooting_range_mid': _shootingRangeMid,
+    'shooting_range_far': _shootingRangeFar,
+  };
+
+  @override
+  List<Object?> get currentInput => [
+    for (final field in textFields) field.text,
+    _alliance,
+    ..._gameData.values,
+  ];
+
+  @override
+  List<TextEditingController> get textFields => [
+    _scouterNameCtrl,
+    _matchNumberCtrl,
+    _teamNumberCtrl,
+    _diedReasonCtrl,
+    _commentsCtrl,
+  ];
 
   @override
   void dispose() {
@@ -164,11 +207,9 @@ class _FrcRebuiltFormState extends ConsumerState<FrcRebuiltForm>
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
-    return PopScope(
-      canPop: _currentPage == 0 && !stepRunning,
-      onPopInvokedWithResult: (didPop, result) {
-        if (!didPop) _prevPage();
-      },
+    return handleBack(
+      isFirstPage: _currentPage == 0,
+      onPreviousPage: _prevPage,
       child: dismissKeyboardOnTap(
         child: PhaseFlashOverlay(
           controller: _phaseFlashController,
@@ -845,26 +886,7 @@ class _FrcRebuiltFormState extends ConsumerState<FrcRebuiltForm>
     }
 
     setState(() => _submitting = true);
-    final gameData = {
-      'auto_fuel': _autoFuel,
-      'auto_tower_l1': _autoTowerL1,
-      'teleop_fuel': _teleopFuel,
-      'teleop_tower_level': _teleopTower,
-      'defense_rating': _defense,
-      'defense_cause': _defenseCause,
-      'driver_skill': _skill,
-      'drivetrain_speed': _drivetrainSpeed,
-      'intake_speed': _intakeSpeed,
-      'shooter_speed': _shooterSpeed,
-      'robot_died': _died,
-      'died_at_seconds': _diedAtSeconds,
-      'died_reason': _diedReasonCtrl.text,
-      'trench_traverse': _trenchTraverse,
-      'bump_traverse': _bumpTraverse,
-      'shooting_range_close': _shootingRangeClose,
-      'shooting_range_mid': _shootingRangeMid,
-      'shooting_range_far': _shootingRangeFar,
-    };
+    final gameData = _gameData;
 
     final existing = widget.existingMatch;
     final report = existing != null

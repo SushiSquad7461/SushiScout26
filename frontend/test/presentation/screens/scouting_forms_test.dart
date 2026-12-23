@@ -638,6 +638,17 @@ void _formTests(_Form form) {
       });
     }
 
+    // The first page closes an untouched edit with no question.
+    testWidgets('on the back button does not close the form', (tester) async {
+      final driver = _FormDriver(tester, form);
+      await driver.openEdit(diedReport);
+      await driver.goTo('teleop');
+      await driver.pressBack(settle: false);
+      await tester.pump(const Duration(milliseconds: 200));
+      await driver.pressBack();
+      expect(find.text('autonomous'), findsOneWidget);
+    });
+
     testWidgets('does not lock the form when the animation stops early', (
       tester,
     ) async {
@@ -719,14 +730,208 @@ void _formTests(_Form form) {
       await driver.finish('submit');
       expect((await driver.savedReport()).gameData[key], 1);
     });
+  });
 
-    testWidgets('closes the form from the first page', (tester) async {
-      final driver = _FormDriver(tester, form);
-      await driver.open();
-      await driver.pressBack();
+  group('leaving the form', () {
+    final arrow = find.byType(BackButton);
+    final dialog = find.byType(AlertDialog);
 
+    void expectClosed() {
+      expect(dialog, findsNothing);
       expect(find.byType(PageView), findsNothing);
       expect(find.text('open'), findsOneWidget);
+    }
+
+    void expectOpen() {
+      expect(dialog, findsNothing);
+      expect(find.byType(PageView), findsOneWidget);
+    }
+
+    testWidgets('closes at once when nothing changed', (tester) async {
+      final driver = _FormDriver(tester, form);
+      for (final existing in [null, diedReport]) {
+        await driver.open(existing);
+        await driver.pressBack();
+        expectClosed();
+
+        await driver.open(existing);
+        await driver.tap(arrow);
+        expectClosed();
+      }
+    });
+
+    // The settings give the name, so the scout entered nothing.
+    testWidgets('a name from the settings is no input, but a new name is', (
+      tester,
+    ) async {
+      final driver = _FormDriver(tester, form);
+      await driver.open(null, 'alice');
+      expect(find.text('alice'), findsOneWidget);
+      await driver.pressBack();
+      expectClosed();
+
+      await driver.open(null, 'alice');
+      await driver.enter('scouter name', 'bob');
+      await driver.pressBack();
+      expect(dialog, findsOneWidget);
+    });
+
+    testWidgets('asks before it discards a new report', (tester) async {
+      final driver = _FormDriver(tester, form);
+      final (_, label, key) = form.counters.first;
+      await driver.openNew();
+      await driver.tap(find.bySemanticsLabel('Increase $label by 1'));
+      await driver.pressBack();
+      expect(find.text('setup'), findsOneWidget);
+
+      for (final (leave, stay) in <(Future<void> Function(), Finder?)>[
+        (driver.pressBack, find.text('keep editing')),
+        (() => driver.tap(arrow), find.text('keep editing')),
+        // A tap outside the dialog, and one more press on the back button.
+        (driver.pressBack, null),
+      ]) {
+        await leave();
+        expect(find.text('discard this report?'), findsOneWidget);
+        if (stay != null) {
+          await tester.tap(stay);
+        } else {
+          await tester.tapAt(const Offset(5, 5));
+        }
+        await tester.pumpAndSettle();
+        expectOpen();
+      }
+      await driver.pressBack();
+      await driver.pressBack();
+      expectOpen();
+
+      // Nothing is lost, and the form still works.
+      await driver.finish('submit');
+      expect((await driver.savedReport()).gameData[key], 1);
+      expectClosed();
+    });
+
+    testWidgets('discard closes a new report and saves nothing', (
+      tester,
+    ) async {
+      final driver = _FormDriver(tester, form);
+      await driver.open();
+      await driver.enter('match #', '12');
+      await driver.tap(arrow);
+      await tester.tap(find.text('discard'));
+      await tester.pumpAndSettle();
+
+      expectClosed();
+      expect(driver.repo.saves, 0);
+    });
+
+    // Each kind of input: a setup field, a control, a note and the comments.
+    testWidgets('asks for every kind of change in an edit, and not after the '
+        'scout takes it back', (tester) async {
+      final driver = _FormDriver(tester, form);
+      final (page, toggle, _) = form.toggles.first;
+      final (_, counter, _) = form.counters.first;
+
+      Future<void> backToFirstPage() async {
+        while (find.text('autonomous').evaluate().isEmpty) {
+          await driver.pressBack();
+        }
+      }
+
+      for (final (change, takeBack) in [
+        (
+          () async {
+            await driver.goTo(page);
+            await driver.tap(find.text(toggle));
+          },
+          () async {
+            await driver.goTo(page);
+            await driver.tap(find.text(toggle));
+          },
+        ),
+        (
+          () => driver.tap(find.bySemanticsLabel('Increase $counter by 1')),
+          () => driver.tap(find.bySemanticsLabel('Decrease $counter by 1')),
+        ),
+        (
+          () async {
+            await driver.goTo('teleop');
+            await driver.enter('Reason (optional)', 'battery fell out');
+          },
+          () async {
+            await driver.goTo('teleop');
+            await driver.enter('Reason (optional)', 'tipped over on the ramp');
+          },
+        ),
+        (
+          () async {
+            await driver.goTo('endgame');
+            await driver.enter('Comments', 'fast cycles');
+          },
+          () async {
+            await driver.goTo('endgame');
+            await driver.enter('Comments', 'played great defense');
+          },
+        ),
+      ]) {
+        await driver.openEdit(diedReport);
+        await change();
+        await backToFirstPage();
+        await driver.pressBack();
+        expect(find.text('discard your changes?'), findsOneWidget);
+        await tester.tap(find.text('keep editing'));
+        await tester.pumpAndSettle();
+        expectOpen();
+
+        await takeBack();
+        await backToFirstPage();
+        await driver.pressBack();
+        expectClosed();
+      }
+      expect(driver.repo.saves, 0);
+    });
+
+    testWidgets('asks after each change on the setup page', (tester) async {
+      final driver = _FormDriver(tester, form);
+      for (final change in [
+        () => driver.enter('match #', '12'),
+        () => driver.enter('team #', '4198'),
+        () => driver.tap(find.text('blue alliance')),
+      ]) {
+        await driver.open();
+        await change();
+        await driver.pressBack();
+        expect(find.text('discard this report?'), findsOneWidget);
+        await tester.tap(find.text('discard'));
+        await tester.pumpAndSettle();
+        expectClosed();
+      }
+    });
+
+    testWidgets('waits for a save that runs', (tester) async {
+      final driver = _FormDriver(tester, form);
+      await driver.openNew();
+      await driver.goTo('review & submit');
+      final hold = driver.repo.hold = Completer<void>();
+      await tester.tap(find.text('submit'));
+      await tester.pump();
+
+      for (final leave in [
+        () => tester.binding.handlePopRoute(),
+        () => tester.tap(arrow),
+        () => tester.tap(find.text('back')),
+      ]) {
+        await leave();
+        // Not pumpAndSettle: the save shows a spinner.
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.text('review & submit'), findsOneWidget);
+        expect(find.text('saving…'), findsOneWidget);
+        expect(dialog, findsNothing);
+      }
+
+      hold.complete();
+      await tester.pumpAndSettle();
+      expectClosed();
+      expect(driver.repo.saves, 1);
     });
   });
 }
@@ -740,8 +945,8 @@ class _FormDriver {
   final fake = FakeFirebaseFirestore();
   late final repo = _TestRepository(fake);
 
-  Future<void> open([MatchReport? existing]) async {
-    SharedPreferences.setMockInitialValues({});
+  Future<void> open([MatchReport? existing, String? savedName]) async {
+    SharedPreferences.setMockInitialValues({PrefKeys.scouterName: ?savedName});
     final prefs = await SharedPreferences.getInstance();
     final event = Event(
       id: _eventId,
