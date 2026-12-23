@@ -870,6 +870,8 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
             // silently dropped.
             gameData: {...existing.gameData, ...gameData},
             comments: _commentsCtrl.text,
+            // An older build can have stored this report as FRC.
+            programType: 'FTC',
           )
         : MatchReport(
             id: reportIdFor(widget.eventId, _matchNumber, _teamNumber),

@@ -214,6 +214,48 @@ void main() {
     await driver.finish('save');
     expect((await driver.savedReport()).gameData['teleop_tower_level'], 3);
   });
+
+  testWidgets('FTC form: an edit repairs a report that was stored as FRC', (
+    tester,
+  ) async {
+    final driver = _FormDriver(tester, _ftc);
+    final report = MatchReport(
+      id: 'm1',
+      matchId: '${_eventId}_qm1',
+      matchNumber: 1,
+      teamNumber: 254,
+      alliance: 'Blue',
+      scouterName: 'original scout',
+      gameData: {
+        ..._ftc.untouched,
+        for (final (_, _, key) in _ftc.toggles) key: true,
+        for (final (i, (_, _, key)) in _ftc.counters.indexed) key: 40 + i,
+        for (final (i, (_, key)) in _ftc.sliders.indexed) key: i + 1,
+        'died_at_seconds': 65,
+        'died_reason': 'tipped over',
+        'defense_cause': 'broke',
+      },
+      createdAt: DateTime(2026, 7, 22),
+      programType: 'FRC',
+    );
+
+    // Not through seed(), which also creates the event. With no event, the
+    // save creates one with the program of the report.
+    await driver.fake
+        .collection('matches')
+        .doc(report.id)
+        .set(report.toFirestore());
+
+    await driver.openEdit(report);
+    expect(find.text('40'), findsOneWidget);
+    await driver.finish('save');
+
+    final saved = await driver.savedReport();
+    expect(saved.gameData, report.gameData);
+    expect(saved.programType, 'FTC');
+    final event = await driver.fake.collection('events').doc(_eventId).get();
+    expect(event.data()!['programType'], 'FTC');
+  });
 }
 
 void _formTests(_Form form) {
