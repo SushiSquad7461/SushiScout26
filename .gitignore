@@ -50,3 +50,6 @@ frontend/.pub/
 .superpowers/
 .opencode/
 /releases/
+
+# Holds an auth token if someone configures the Sentry plugin with a file.
+sentry.properties

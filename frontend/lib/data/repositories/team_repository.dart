@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import '../../core/auth/auth_exceptions.dart';
 import '../../core/sync_version.dart';
+import '../../core/tracing.dart';
 import '../models/team.dart';
 
 class TeamRepository {
@@ -9,8 +10,8 @@ class TeamRepository {
   final FirebaseFunctions _functions;
 
   TeamRepository({FirebaseFirestore? firestore, FirebaseFunctions? functions})
-      : _firestore = firestore ?? FirebaseFirestore.instance,
-        _functions = functions ?? FirebaseFunctions.instance;
+    : _firestore = firestore ?? FirebaseFirestore.instance,
+      _functions = functions ?? FirebaseFunctions.instance;
 
   /// Creates a team via the server-side `create_team` callable. Rules
   /// forbid clients from writing team/membership docs directly, and the
@@ -22,11 +23,15 @@ class TeamRepository {
   }) async {
     try {
       final callable = _functions.httpsCallable('create_team');
-      final result = await callable.call<dynamic>({
-        'name': name,
-        'isMasterTeam': isMasterTeam,
-        'syncVersion': syncVersion,
-      });
+      final result = await traced(
+        'create_team',
+        'function.call',
+        () => callable.call<dynamic>({
+          'name': name,
+          'isMasterTeam': isMasterTeam,
+          'syncVersion': syncVersion,
+        }),
+      );
       return _teamFromCallable(result.data);
     } on FirebaseFunctionsException catch (e) {
       _mapFunctionsError(e);
@@ -40,10 +45,14 @@ class TeamRepository {
   }) async {
     try {
       final callable = _functions.httpsCallable('join_team');
-      final result = await callable.call<dynamic>({
-        'inviteCode': inviteCode,
-        'syncVersion': syncVersion,
-      });
+      final result = await traced(
+        'join_team',
+        'function.call',
+        () => callable.call<dynamic>({
+          'inviteCode': inviteCode,
+          'syncVersion': syncVersion,
+        }),
+      );
       return _teamFromCallable(result.data);
     } on FirebaseFunctionsException catch (e) {
       _mapFunctionsError(e);
@@ -57,7 +66,11 @@ class TeamRepository {
   }) async {
     try {
       final callable = _functions.httpsCallable('leave_team');
-      await callable.call<dynamic>({'teamId': teamId});
+      await traced(
+        'leave_team',
+        'function.call',
+        () => callable.call<dynamic>({'teamId': teamId}),
+      );
     } on FirebaseFunctionsException catch (e) {
       _mapFunctionsError(e);
     }
@@ -105,10 +118,10 @@ class TeamRepository {
     if (userData == null || userData['teamMemberships'] == null) {
       return [];
     }
-    
+
     final teamIds = (userData['teamMemberships'] as Map).keys.toList();
     if (teamIds.isEmpty) return [];
-    
+
     final teams = <Team>[];
     for (final teamId in teamIds) {
       final teamDoc = await _firestore.collection('teams').doc(teamId).get();
@@ -158,10 +171,14 @@ class TeamRepository {
     required String sheetId,
   }) async {
     final callable = _functions.httpsCallable('set_team_sheet');
-    final result = await callable.call<Map<String, dynamic>>({
-      'teamId': teamId,
-      'sheetId': sheetId,
-    });
+    final result = await traced(
+      'set_team_sheet',
+      'function.call',
+      () => callable.call<Map<String, dynamic>>({
+        'teamId': teamId,
+        'sheetId': sheetId,
+      }),
+    );
     return result.data['googleSheetId'] as String;
   }
 
@@ -177,8 +194,11 @@ class TeamRepository {
       'backfill_event_to_sheets',
       options: HttpsCallableOptions(timeout: const Duration(minutes: 9)),
     );
-    final result =
-        await callable.call<Map<String, dynamic>>({'eventId': eventId});
+    final result = await traced(
+      'backfill_event_to_sheets',
+      'function.call',
+      () => callable.call<Map<String, dynamic>>({'eventId': eventId}),
+    );
     return result.data;
   }
 
@@ -197,13 +217,17 @@ class TeamRepository {
   }) async {
     try {
       final callable = _functions.httpsCallable('regenerate_invite_code');
-      final result =
-          await callable.call<Map<String, dynamic>>({'teamId': teamId});
+      final result = await traced(
+        'regenerate_invite_code',
+        'function.call',
+        () => callable.call<Map<String, dynamic>>({'teamId': teamId}),
+      );
       return result.data['inviteCode'] as String;
     } on FirebaseFunctionsException catch (e) {
       if (e.code == 'permission-denied') {
         throw const AuthException(
-            'Only a team admin can regenerate the invite code');
+          'Only a team admin can regenerate the invite code',
+        );
       }
       _mapFunctionsError(e);
     }
@@ -214,7 +238,11 @@ class TeamRepository {
   Future<List<TeamMember>> listMembers(String teamId) async {
     try {
       final callable = _functions.httpsCallable('list_team_members');
-      final result = await callable.call<dynamic>({'teamId': teamId});
+      final result = await traced(
+        'list_team_members',
+        'function.call',
+        () => callable.call<dynamic>({'teamId': teamId}),
+      );
       final members = (result.data as Map)['members'] as List;
       return [
         for (final member in members)
@@ -237,7 +265,11 @@ class TeamRepository {
   }) async {
     try {
       final callable = _functions.httpsCallable('remove_team_member');
-      await callable.call<dynamic>({'teamId': teamId, 'userId': userId});
+      await traced(
+        'remove_team_member',
+        'function.call',
+        () => callable.call<dynamic>({'teamId': teamId, 'userId': userId}),
+      );
     } on FirebaseFunctionsException catch (e) {
       throw AuthException(e.message ?? "Couldn't remove that person");
     }
@@ -253,11 +285,15 @@ class TeamRepository {
   }) async {
     try {
       final callable = _functions.httpsCallable('set_team_member_role');
-      await callable.call<dynamic>({
-        'teamId': teamId,
-        'userId': userId,
-        'role': role,
-      });
+      await traced(
+        'set_team_member_role',
+        'function.call',
+        () => callable.call<dynamic>({
+          'teamId': teamId,
+          'userId': userId,
+          'role': role,
+        }),
+      );
     } on FirebaseFunctionsException catch (e) {
       throw AuthException(e.message ?? "Couldn't change that person's role");
     }
@@ -271,7 +307,11 @@ class TeamRepository {
   }) async {
     try {
       final callable = _functions.httpsCallable('transfer_team_ownership');
-      await callable.call<dynamic>({'teamId': teamId, 'userId': userId});
+      await traced(
+        'transfer_team_ownership',
+        'function.call',
+        () => callable.call<dynamic>({'teamId': teamId, 'userId': userId}),
+      );
     } on FirebaseFunctionsException catch (e) {
       throw AuthException(e.message ?? "Couldn't transfer the team");
     }

@@ -71,6 +71,7 @@ dev_dependencies:
     sdk: flutter
   fake_cloud_firestore: ^4.2.0
   flutter_launcher_icons: ^0.14.4
+  sentry_dart_plugin: ^3.8.0
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
@@ -100,6 +101,19 @@ flutter:
     - family: SushiSans
       fonts:
         - asset: assets/fonts/SushiSans-Regular.ttf
+
+# The upload of debug symbols and web source maps, so that a crash report names
+# real functions and lines. The build scripts run it when SENTRY_AUTH_TOKEN is
+# set. Never put the token in this file.
+sentry:
+  org: sushi-squad-7461
+  project: sushiscout
+  upload_debug_symbols: true
+  upload_source_maps: true
+  upload_sources: true
+  commits: false
+  # A build is not a release to users, so do not mark it as one.
+  finalize_release: false
 
 flutter_launcher_icons:
   image_path: "assets/icon/app_icon.png"

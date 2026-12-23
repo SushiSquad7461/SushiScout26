@@ -21,27 +21,39 @@ class _RecordingTransport implements Transport {
 void main() {
   const logger = Logger('FIRESTORE');
   late _RecordingTransport transport;
+  late List<SentryLog> logs;
 
   Future<void> enableSentry() => Sentry.init((options) {
     options.dsn = 'https://key@example.invalid/1';
     options.transport = transport;
+    options.enableLogs = true;
+    // Logs go out in batches. Read each one here, before that.
+    options.beforeSendLog = (log) {
+      logs.add(log);
+      return log;
+    };
   });
 
-  setUp(() => transport = _RecordingTransport());
+  setUp(() {
+    transport = _RecordingTransport();
+    logs = [];
+  });
   tearDown(Sentry.close);
 
-  /// Waits until [count] events reach the transport.
+  /// Waits until [done] is true.
   ///
   /// Do not use [pumpEventQueue] here. On Linux, Sentry starts a process to
   /// read the device memory before it sends an event. A fixed number of event
   /// loop turns can end before that process does.
-  Future<void> waitForEvents(int count) async {
+  Future<void> waitUntil(bool Function() done) async {
     final timer = Stopwatch()..start();
-    while (transport.sent.length < count &&
-        timer.elapsed < const Duration(seconds: 10)) {
+    while (!done() && timer.elapsed < const Duration(seconds: 10)) {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
   }
+
+  Future<void> waitForEvents(int count) =>
+      waitUntil(() => transport.sent.length >= count);
 
   Future<Map<String, dynamic>> onlyEvent() async {
     await waitForEvents(1);
@@ -107,7 +119,31 @@ void main() {
     }
   });
 
-  test('a warning and below stay on the device', () async {
+  test(
+    'info and above reach Sentry Logs, without error text or data',
+    () async {
+      await enableSentry();
+      logger.d('debug line');
+      logger.i('info line', data: {'scouterName': 'Zoe'});
+      logger.w('warn line', error: StateError('robot is slow'));
+      logger.e('error line', error: StateError('scout@example.com'));
+      await waitUntil(() => logs.length >= 3);
+
+      expect(logs.map((log) => (log.level, log.body)), [
+        (SentryLogLevel.info, 'info line'),
+        (SentryLogLevel.warn, 'warn line'),
+        (SentryLogLevel.error, 'error line'),
+      ]);
+      expect(logs[1].attributes['logger']?.value, 'FIRESTORE');
+      expect(logs[1].attributes['error_type']?.value, 'StateError');
+      final all = jsonEncode([for (final log in logs) log.toJson()]);
+      for (final private in ['Zoe', 'robot is slow', 'scout@example.com']) {
+        expect(all, isNot(contains(private)));
+      }
+    },
+  );
+
+  test('a warning and below do not create an issue', () async {
     await enableSentry();
     logger.w('offline', error: StateError('x'));
     logger.i('info');

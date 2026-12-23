@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:sentry_flutter/sentry_flutter.dart';
+import 'core/sentry_config.dart';
+import 'core/tracing.dart';
 import 'firebase_options.dart';
 import 'data/repositories/firestore_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -23,8 +25,7 @@ import 'presentation/theme/team_brand.dart';
 // secrets above — no secret manager needed.
 const _sentryDsn = String.fromEnvironment('SENTRY_DSN');
 
-Future<void> _startApp() async {
-  WidgetsFlutterBinding.ensureInitialized();
+Future<SharedPreferences> _initServices() async {
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
 
   FirebaseFirestore.instance.settings = const Settings(
@@ -36,8 +37,12 @@ Future<void> _startApp() async {
     // a second tab often enough that single-tab is a real outage.
     webPersistentTabManager: WebPersistentMultipleTabManager(),
   );
+  return SharedPreferences.getInstance();
+}
 
-  final prefs = await SharedPreferences.getInstance();
+Future<void> _startApp() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final prefs = await traced('app start', 'app.start', _initServices);
 
   final container = ProviderContainer(
     overrides: [
@@ -72,18 +77,16 @@ void main() async {
     return;
   }
 
-  await SentryFlutter.init(
-    (options) {
-      options.dsn = _sentryDsn;
-      // Add no IP address or other personal data to a report.
-      options.sendDefaultPii = false;
-      options.environment = const String.fromEnvironment(
+  await SentryFlutter.init((options) {
+    options.dsn = _sentryDsn;
+    configureSentry(
+      options,
+      environment: const String.fromEnvironment(
         'SENTRY_ENVIRONMENT',
         defaultValue: kReleaseMode ? 'production' : 'development',
-      );
-    },
-    appRunner: _startApp,
-  );
+      ),
+    );
+  }, appRunner: _startApp);
 }
 
 class SushiScoutApp extends ConsumerWidget {
