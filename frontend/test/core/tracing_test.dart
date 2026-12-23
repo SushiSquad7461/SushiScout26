@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/core/tracing.dart';
 import 'package:sentry_flutter/sentry_flutter.dart';
@@ -61,6 +62,25 @@ void main() {
     final event = await onlyTransaction();
     expect(event['contexts']['trace']['status'], 'internal_error');
     expect(transport.sent.join(), isNot(contains('scout@example.com')));
+  });
+
+  test('a refusal keeps its own status', () async {
+    await enableSentry();
+
+    await expectLater(
+      traced(
+        'join_team',
+        'function.call',
+        () async => throw FirebaseFunctionsException(
+          code: 'not-found',
+          message: 'Invalid invite code',
+        ),
+      ),
+      throwsA(isA<FirebaseFunctionsException>()),
+    );
+
+    final event = await onlyTransaction();
+    expect(event['contexts']['trace']['status'], 'not_found');
   });
 
   test('a call runs when Sentry is off', () async {
