@@ -220,8 +220,10 @@ these steps once, after the workflow is on `master`:
 1. In Google Cloud Shell, clone this repository. Then run
    `bash scripts/deploy/setup_web_deploy.sh google`.
 2. On your computer, run `bash scripts/deploy/setup_web_deploy.sh github`. It
-   asks for a Sentry auth token.
-3. Run `gh workflow enable deploy-web.yml`.
+   asks for a Sentry auth token. Then it enables the workflow.
+
+Do not enable the workflow before step 2. GitHub would create the `web`
+environment with no approval.
 
 The workflow also uses the repository variable `SENTRY_DSN`.
 

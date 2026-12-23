@@ -104,9 +104,25 @@ EOF
     echo "Open https://github.com/$repo/settings/environments, select web, and clear"
     echo "'Allow administrators to bypass configured protection rules'."
   fi
-  echo
-  echo "After the workflow is on master, enable it:"
-  echo "  gh workflow enable deploy-web.yml --repo $repo"
+  # A run that names a missing environment creates it with no protection. So
+  # this script enables the workflow, after it sees the reviewer and the branch.
+  local reviewers allowed
+  reviewers="$(gh api "repos/$repo/environments/web" --jq \
+    '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer.id] | join(" ")')"
+  allowed="$(gh api "repos/$repo/environments/web/deployment-branch-policies" \
+    --jq '[.branch_policies[].name] | join(" ")')"
+  if [ "$reviewers" != "$reviewer_id" ] || [ "$allowed" != master ]; then
+    echo "The web environment is not protected. The workflow stays off." >&2
+    exit 1
+  fi
+  if gh api -H 'Accept: application/vnd.github.raw+json' \
+    "repos/$repo/contents/.github/workflows/deploy-web.yml?ref=master" |
+    grep -q workload_identity_provider; then
+    gh workflow enable deploy-web.yml --repo "$repo"
+    echo "The deploy-web workflow is enabled."
+  else
+    echo "The new workflow is not on master. Merge it, then run this part again."
+  fi
 }
 
 case "${1:-}" in

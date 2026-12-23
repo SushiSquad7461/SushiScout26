@@ -29,7 +29,7 @@ permissions:
 
 # A newer run replaces an older one, also one that waits for approval.
 concurrency:
-  group: hosting-live
+  group: hosting-live-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -153,6 +153,8 @@ jobs:
 
       # The same steps that sentry_dart_plugin does for a deploy by hand.
       - name: Send the source maps to Sentry
+        # Trouble with Sentry must not stop a deploy at an event.
+        continue-on-error: true
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: sushi-squad-7461
