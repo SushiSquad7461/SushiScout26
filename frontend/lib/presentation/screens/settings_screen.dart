@@ -42,6 +42,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _backfilling = false;
   bool _sheetLoadFailed = false;
 
+  /// Counts the saved sheets. A load that began before a save has old data.
+  int _sheetSaves = 0;
+
   /// The team that the sheet state above belongs to. The Team section on
   /// this same screen can switch the active team, so every async result
   /// checks this id before it writes state. Without the check, a late
@@ -119,21 +122,26 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       return;
     }
 
+    final saves = _sheetSaves;
+    bool outdated() =>
+        !mounted || _sheetTeamId != teamId || _sheetSaves != saves;
+
     ref
         .read(teamRepositoryProvider)
         .getTeamSettings(teamId)
         .then((settings) {
-          if (!mounted || _sheetTeamId != teamId) return;
+          if (outdated()) return;
           setState(() {
             _sheetId = settings?.googleSheetId;
-            _sheetCtrl.text = _sheetId ?? '';
+            // The admin can type before the load ends. Keep that text.
+            if (_sheetCtrl.text.isEmpty) _sheetCtrl.text = _sheetId ?? '';
           });
         })
         .catchError((Object _) {
           // A genuine load failure (permission-denied, network) must not look
           // like "not configured" — that would tell an admin whose sheet IS
           // connected that exports are off.
-          if (!mounted || _sheetTeamId != teamId) return;
+          if (outdated()) return;
           setState(() => _sheetLoadFailed = true);
         });
   }
@@ -152,7 +160,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           .read(teamRepositoryProvider)
           .setTeamSheet(teamId: teamId, sheetId: _sheetCtrl.text);
       if (!mounted || _sheetTeamId != teamId) return;
-      setState(() => _sheetId = stored);
+      setState(() {
+        _sheetSaves++;
+        _sheetId = stored;
+        _sheetLoadFailed = false;
+      });
     } catch (e) {
       // The callable's failed-precondition message names the service
       // account to share the sheet with — surface it verbatim, without the

@@ -239,6 +239,84 @@ void main() {
     expect(backfill.onPressed, isNotNull);
   });
 
+  group('a slow load of the sheet', () {
+    const oldLink = 'https://docs.google.com/spreadsheets/d/abc123';
+    const newLink = 'https://docs.google.com/spreadsheets/d/newsheet';
+    late Completer<TeamSettings?> load;
+
+    Future<void> openWhileLoading(WidgetTester tester) async {
+      load = Completer();
+      when(
+        mockTeamRepository.getTeamSettings(any),
+      ).thenAnswer((_) => load.future);
+      when(
+        mockTeamRepository.setTeamSheet(teamId: 'team1', sheetId: 'newsheet'),
+      ).thenAnswer((_) async => 'newsheet');
+      await growViewport(tester);
+      await tester.pumpWidget(wrap(await baseOverrides()));
+      await tester.pumpAndSettle();
+      await tester.enterText(sheetField, 'newsheet');
+    }
+
+    String typed(WidgetTester tester) =>
+        tester.widget<TextField>(sheetField).controller!.text;
+
+    // With the old id back in the field, a second save connected the old sheet
+    // again.
+    testWidgets('does not undo a save', (tester) async {
+      await openWhileLoading(tester);
+      await tester.tap(find.widgetWithText(FilledButton, 'save'));
+      await tester.pumpAndSettle();
+      load.complete(connectedSettings());
+      await tester.pumpAndSettle();
+
+      expect(find.text(newLink), findsOneWidget);
+      expect(find.text(oldLink), findsNothing);
+      expect(typed(tester), 'newsheet');
+    });
+
+    testWidgets('does not hide a save if it fails', (tester) async {
+      await openWhileLoading(tester);
+      await tester.tap(find.widgetWithText(FilledButton, 'save'));
+      await tester.pumpAndSettle();
+      load.completeError(Exception('unavailable'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Connected'), findsOneWidget);
+      expect(find.text("Couldn't check export status"), findsNothing);
+    });
+
+    testWidgets('keeps the text that the admin typed', (tester) async {
+      await openWhileLoading(tester);
+      load.complete(connectedSettings());
+      await tester.pumpAndSettle();
+
+      // Nothing is saved yet, so the old sheet is still the connected one.
+      expect(find.text(oldLink), findsOneWidget);
+      expect(typed(tester), 'newsheet');
+    });
+  });
+
+  testWidgets('a save replaces the message of a failed load', (tester) async {
+    await growViewport(tester);
+    when(
+      mockTeamRepository.getTeamSettings(any),
+    ).thenAnswer((_) async => throw Exception('unavailable'));
+    when(
+      mockTeamRepository.setTeamSheet(teamId: 'team1', sheetId: 'abc123'),
+    ).thenAnswer((_) async => 'abc123');
+    await tester.pumpWidget(wrap(await baseOverrides()));
+    await tester.pumpAndSettle();
+    expect(find.text("Couldn't check export status"), findsOneWidget);
+
+    await tester.enterText(sheetField, 'abc123');
+    await tester.tap(find.widgetWithText(FilledButton, 'save'));
+    await tester.pumpAndSettle();
+
+    expect(find.text("Couldn't check export status"), findsNothing);
+    expect(find.text('Connected'), findsOneWidget);
+  });
+
   testWidgets('saves the name, program, theme and brand that a scout picks', (
     tester,
   ) async {
