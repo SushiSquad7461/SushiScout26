@@ -109,6 +109,27 @@ scripts\flutter\build_android.bat
 scripts\flutter\build_windows.bat
 ```
 
+### Crash reports (Sentry)
+
+The team's Sentry organization is `sushi-squad-7461`. It has two projects:
+
+| Project | Source | Where the DSN is |
+| --- | --- | --- |
+| `sushiscout` | The app | `SENTRY_DSN` in your shell at build time |
+| `sushiscout-functions` | Cloud Functions | `functions/.env.sushiscout26-a8f5d` |
+
+To find the DSN of the app, open the settings of the `sushiscout` project.
+Then select **Client Keys (DSN)**.
+
+A release build of the web app has minified code. To get readable stack traces:
+
+1. Create an auth token in the settings of the Sentry organization.
+2. Set `SENTRY_AUTH_TOKEN` in your shell. Do not commit the token.
+3. Build or deploy as usual. The script uploads the debug files.
+
+A report contains no error text from the server and no scouting data. Read the
+full text of a server error in the Firebase logs.
+
 ### Firestore rules tests
 
 The emulator needs JDK 21 or later.
