@@ -141,6 +141,17 @@ void main() {
       expect(await pagesFor(80), greaterThan(long));
     });
 
+    // With too little room, a team number breaks over three lines and only 9
+    // reports fit on a page.
+    test('each report takes one line of the page', () async {
+      for (final match in [_frcMatch(), _ftcMatch()]) {
+        final bytes = await ExportService.buildPdfBytes(
+          List.filled(25, match.copyWith(teamNumber: 10021)),
+        );
+        expect(_pageCount(bytes), 1, reason: match.programType);
+      }
+    });
+
     test('throws ArgumentError for an empty match list', () async {
       await expectLater(
         ExportService.buildPdfBytes(const []),

@@ -71,6 +71,12 @@ class ExportService {
           'Defense',
           'Driver Skill',
           'Robot Died',
+          // Named as in FRC_HEADERS (functions/services/sheets_service.py).
+          'Trench Traverse',
+          'Bump Traverse',
+          'Shooting Close',
+          'Shooting Mid',
+          'Shooting Far',
           'Drivetrain Speed',
           'Intake Speed',
           'Shooter Speed',
@@ -121,6 +127,11 @@ class ExportService {
       (gd['defense_rating'] ?? 0).toString(),
       (gd['driver_skill'] ?? 0).toString(),
       (gd['robot_died'] ?? false).toString(),
+      (gd['trench_traverse'] ?? false).toString(),
+      (gd['bump_traverse'] ?? false).toString(),
+      (gd['shooting_range_close'] ?? false).toString(),
+      (gd['shooting_range_mid'] ?? false).toString(),
+      (gd['shooting_range_far'] ?? false).toString(),
       (gd['drivetrain_speed'] ?? 0).toString(),
       (gd['intake_speed'] ?? 0).toString(),
       (gd['shooter_speed'] ?? 0).toString(),
@@ -322,11 +333,22 @@ class ExportService {
     pdf.addPage(
       pw.MultiPage(
         pageFormat: PdfPageFormat.a4.landscape,
+        // About 20 columns fit on the page only with this margin and font.
+        // With less room, a team number breaks over two or three lines.
+        margin: const pw.EdgeInsets.all(24),
         build: (pw.Context context) {
           return [
             pw.Header(level: 0, child: pw.Text('SushiScout Match Reports')),
             pw.TableHelper.fromTextArray(
               context: context,
+              cellPadding: const pw.EdgeInsets.all(3),
+              cellStyle: const pw.TextStyle(fontSize: 8),
+              headerStyle: pw.Theme.of(
+                context,
+              ).tableHeader.copyWith(fontSize: 8),
+              // One word on each line, because the widest line of a column
+              // sets its width.
+              headerFormat: (_, header) => '$header'.replaceAll(' ', '\n'),
               data: <List<String>>[
                 pdfHeaders,
                 ...matches.map((m) {

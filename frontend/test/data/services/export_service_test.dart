@@ -25,6 +25,11 @@ MatchReport _frcMatch({
       'defense_rating': 4,
       'driver_skill': 5,
       'robot_died': true,
+      'trench_traverse': true,
+      'bump_traverse': false,
+      'shooting_range_close': true,
+      'shooting_range_mid': false,
+      'shooting_range_far': true,
       'drivetrain_speed': 3,
       'intake_speed': 1,
       'shooter_speed': 6,
@@ -118,8 +123,6 @@ void main() {
   // A team picks its alliance from these numbers. The check covers the order
   // too, because teams paste the rows into their own sheets.
   group('every value is in its own column', () {
-    // The form also saves trench, bump, and shooting range, and the Sheets
-    // export has them. Add them here when this export gets them too.
     test('for FRC', () {
       expect(_exported(_frcMatch(comments: 'fast cycles')).entries.map(_pair), [
         'Match: 5',
@@ -133,6 +136,11 @@ void main() {
         'Defense: 4',
         'Driver Skill: 5',
         'Robot Died: true',
+        'Trench Traverse: true',
+        'Bump Traverse: false',
+        'Shooting Close: true',
+        'Shooting Mid: false',
+        'Shooting Far: true',
         'Drivetrain Speed: 3',
         'Intake Speed: 1',
         'Shooter Speed: 6',
