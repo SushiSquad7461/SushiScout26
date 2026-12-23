@@ -1,55 +1,226 @@
 name: deploy-web
 
+# Builds the web app, and deploys it to Firebase Hosting after a person
+# approves. It runs after a push to `master` that can change the web app, or by
+# hand. Set it up once with scripts/deploy/setup_web_deploy.sh.
+#
+# This repository is public. Keep these rules when you change this file:
+# - There is no Google key. The `deploy` job gets a short-lived token through
+#   Workload Identity Federation. Google gives it only to this file, on
+#   `master`, in the `web` environment.
+# - The `web` environment accepts only `master`, and waits for a person to
+#   approve. It holds SENTRY_AUTH_TOKEN.
+# - Only the `deploy` job uses that environment. It does not check out the
+#   repository and runs no code from the build, so no package can read a
+#   credential.
+# - Source maps go to Sentry. Never publish them.
+
 on:
   push:
     branches: [master]
+    paths:
+      - 'frontend/**'
+      - 'firebase.json'
+      - '.github/workflows/deploy-web.yml'
   workflow_dispatch:
 
-# A queued deploy should replace an in-flight one rather than race it onto the
-# same live channel.
+permissions:
+  contents: read
+
+# A newer run replaces an older one, also one that waits for approval.
 concurrency:
-  group: hosting-live
+  group: hosting-live-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  FLUTTER_VERSION: 3.41.4 # Keep in step with test.yml.
+
 jobs:
-  deploy:
-    runs-on: ubuntu-latest
+  build:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+        working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-
-      # Pinned, and kept in step with test.yml: an unpinned stable channel lets
-      # the tested SDK and the deployed SDK drift apart on the same commit, and
-      # a stable bump that breaks `flutter build web` would break production on
-      # the next unrelated push with nothing in the repo to explain it.
-      #
-      # firebase.json's hosting.predeploy hook runs `flutter build web
-      # --release`, so the SDK has to be on PATH before the deploy step -- the
-      # deploy is what triggers the build, not a separate step.
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          channel: stable
-          flutter-version: 3.41.4
-          cache: true
-
-      # test.yml runs on the same trigger but as an independent workflow, so it
-      # cannot block this one. Web regressions ship straight to scouts' phones,
-      # so gate the deploy on the suite here rather than deploying in parallel
-      # with the thing that would have caught the breakage.
+          persist-credentials: false
+      - name: Install Flutter
+        working-directory: ${{ runner.temp }}
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
       - run: flutter pub get
-        working-directory: frontend
       - run: flutter analyze --no-fatal-infos
-        working-directory: frontend
       - run: flutter test
-        working-directory: frontend
-
-      # firebase.json's predeploy hook reads $SENTRY_DSN to bake it into the
-      # web build via --dart-define; this action is what invokes that hook,
-      # so the secret has to be in ITS env, not a separate step's.
-      - uses: FirebaseExtended/action-hosting-deploy@v0
+      - name: Build
         env:
-          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+          SENTRY_DSN: ${{ vars.SENTRY_DSN }}
+        run: |
+          if [ -z "$SENTRY_DSN" ]; then
+            echo "::error::Set the repository variable SENTRY_DSN. Without it, the app sends no crash reports."
+            exit 1
+          fi
+          bash scripts/build_web.sh --keep-source-maps
+      # `lib` goes too, so that Sentry can show the lines of a crash. The
+      # artifact must last while the run waits for approval.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          repoToken: ${{ secrets.GITHUB_TOKEN }}
-          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
-          projectId: sushiscout26-a8f5d
-          channelId: live
+          name: web-build
+          path: |
+            frontend/build/web
+            frontend/lib
+          retention-days: 30
+          overwrite: true
+          if-no-files-found: error
+
+  # The only job that can get a credential. Do not add a checkout, a build step,
+  # or a step that runs code from the artifact.
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: web
+      url: https://sushiscout26-a8f5d.web.app
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PROJECT_ID: sushiscout26-a8f5d
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-build
+          path: ${{ runner.temp }}/stage
+
+      # The build job runs package code, so treat its files as data. A link can
+      # publish a file of this runner. A dot file can change what a tool does.
+      - name: Check the build
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/stage"
+          if [ -n "$(find . ! -type f ! -type d -print -quit)" ]; then
+            echo "::error::The build holds a link or a special file."
+            exit 1
+          fi
+          find . -mindepth 1 -name '.*' -prune -exec rm -rf {} +
+          test -f build/web/index.html
+          test -f build/web/main.dart.js
+
+      # firebase.json of this commit supplies the headers. The predeploy hook
+      # builds the app, so it must not run here.
+      - name: Write the Hosting configuration
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/hosting"
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/firebase.json?ref=$GITHUB_SHA" |
+            jq -e --arg site "$PROJECT_ID" '
+              .hosting
+              | if type != "object" then error("hosting must be one object") else . end
+              | del(.predeploy, .postdeploy, .source, .target)
+              | {hosting: (. + {site: $site, public: "public"})}
+            ' > "$RUNNER_TEMP/hosting/firebase.json"
+
+      # 15.40.0: the standalone 16.0.0 binary cannot use this kind of login.
+      - name: Get the tools
+        env:
+          FIREBASE_VERSION: 15.40.0
+          FIREBASE_SHA256: f9d7d30c7b715a203e2cf01833c02187f2c0e0409a2d4f7a9f725b13b8b4096d
+          SENTRY_CLI_VERSION: 3.8.4
+          SENTRY_CLI_SHA256: a5adb21837465fad4ac0b12648d2f8b82456cd55f2a80c293f6a342ee8b51374
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/tools"
+          cd "$RUNNER_TEMP/tools"
+          curl -fsSL --retry 3 -o firebase "https://github.com/firebase/firebase-tools/releases/download/v$FIREBASE_VERSION/firebase-tools-linux"
+          echo "$FIREBASE_SHA256  firebase" | sha256sum --check
+          chmod +x firebase
+          if curl -fsSL --retry 3 -o sentry-cli "https://github.com/getsentry/sentry-cli/releases/download/$SENTRY_CLI_VERSION/sentry-cli-Linux-x86_64"; then
+            echo "$SENTRY_CLI_SHA256  sentry-cli" | sha256sum --check
+            chmod +x sentry-cli
+          else
+            echo "::warning::The download of sentry-cli failed. No source maps go to Sentry."
+            rm -f sentry-cli
+          fi
+
+      # The same steps that sentry_dart_plugin does for a deploy by hand.
+      - name: Send the source maps to Sentry
+        # Trouble with Sentry must not stop a deploy at an event.
+        continue-on-error: true
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: sushi-squad-7461
+          SENTRY_PROJECT: sushiscout
+        run: |
+          set -euo pipefail
+          if [ -z "$SENTRY_AUTH_TOKEN" ]; then
+            echo "::warning::No SENTRY_AUTH_TOKEN. Crash reports from this build are minified."
+            exit 0
+          fi
+          [ -x "$RUNNER_TEMP/tools/sentry-cli" ] || exit 0
+          # sentry-cli reads settings from the current folder. Keep it away from
+          # the files of the build.
+          cd "$RUNNER_TEMP/tools"
+          web="$RUNNER_TEMP/stage/build/web"
+
+          scripts=()
+          for map in "$web"/*.js.map; do scripts+=("${map%.map}"); done
+          ./sentry-cli sourcemaps inject "${scripts[@]}"
+
+          # Remove the folders of the build machine from the source paths.
+          strip=()
+          while IFS= read -r prefix; do
+            strip+=(--strip-prefix "$prefix")
+          done < <(jq -rs '
+            [.[].sources[]] as $sources
+            | ([$sources[] | index("/flutter/packages/flutter/lib/src/") as $at
+                | select($at != null and $at > 0) | .[0:$at]] | unique)
+              + ([$sources[] | capture("^(?<p>(\\.\\./)+)").p] | unique | sort_by(length) | reverse)
+            | .[]' "$web"/*.js.map)
+
+          release="$(jq -r '"\(.app_name)@\(.version)+\(.build_number)"' "$web/version.json")"
+          # A failed upload must not stop a deploy at an event.
+          ./sentry-cli --url https://sentry.io/ sourcemaps upload --release "$release" \
+            "${strip[@]}" --ignore 'build/**' --ext js --ext map --ext dart "$web" "$RUNNER_TEMP/stage" ||
+            echo "::warning::The upload to Sentry failed. Crash reports will not be readable."
+
+      - name: Remove the source maps
+        run: |
+          set -euo pipefail
+          public="$RUNNER_TEMP/hosting/public"
+          mv "$RUNNER_TEMP/stage/build/web" "$public"
+          find "$public" -iname '*.map' -delete
+          if [ -n "$(find "$public" -iname '*.map' -print -quit)" ]; then
+            echo "::error::A source map is still in the site."
+            exit 1
+          fi
+
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: projects/80003441956/locations/global/workloadIdentityPools/github-web-deploy/providers/github
+          service_account: github-web-deploy@sushiscout26-a8f5d.iam.gserviceaccount.com
+
+      - name: Deploy
+        run: |
+          cd "$RUNNER_TEMP/hosting"
+          "$RUNNER_TEMP/tools/firebase" deploy --only hosting --project "$PROJECT_ID" \
+            --non-interactive --message "$GITHUB_SHA"
+
+      - name: Check the live site
+        run: |
+          set -euo pipefail
+          site="https://$PROJECT_ID.web.app"
+          status="$(curl -s -o /dev/null -w '%{http_code}' "$site/main.dart.js.map")"
+          if [ "$status" != 404 ]; then
+            echo "::error::$site/main.dart.js.map answers $status. It must answer 404."
+            exit 1
+          fi
+          curl -fsSI "$site/" | grep -i '^cache-control: public, max-age=300'

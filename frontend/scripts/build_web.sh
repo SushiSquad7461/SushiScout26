@@ -11,6 +11,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# .github/workflows/deploy-web.yml passes this option. Its build job has no
+# token, and a later job uploads the source maps and then removes them. The
+# predeploy hook passes no option.
+keep_source_maps=""
+if [ "${1:-}" = "--keep-source-maps" ]; then
+  keep_source_maps=1
+fi
+
 # A build without a DSN works, but its errors reach nobody. One shipped that way.
 if [ -z "${SENTRY_DSN:-}" ]; then
   {
@@ -23,13 +31,17 @@ fi
 
 # Source maps let Sentry name real files and lines. Their upload needs a token.
 source_maps=""
-if [ -n "${SENTRY_AUTH_TOKEN:-}" ]; then
+if [ -n "$keep_source_maps" ] || [ -n "${SENTRY_AUTH_TOKEN:-}" ]; then
   source_maps="--source-maps"
 fi
 
 flutter build web --release $source_maps \
   --dart-define=SENTRY_DSN="${SENTRY_DSN:-}" \
   --dart-define=SENTRY_ENVIRONMENT="${SENTRY_ENVIRONMENT:-production}"
+
+if [ -n "$keep_source_maps" ]; then
+  exit 0
+fi
 
 if [ -n "$source_maps" ]; then
   # A web build has no native symbols. Without the define, the plugin scans the
