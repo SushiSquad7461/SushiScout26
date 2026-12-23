@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/animations.dart';
 import '../../data/local/preferences.dart';
+import '../../data/repositories/firestore_repository.dart';
 import '../../data/repositories/providers.dart';
 import '../../data/repositories/rejected_writes.dart';
 import '../../data/models/match_report.dart';
@@ -708,6 +709,13 @@ class _MatchCard extends ConsumerWidget {
   void _showContextMenu(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    // The list can drop this card while the menu is open, for example when a
+    // teammate trashes a report. `context` and `ref` then stop working, so take
+    // what the menu items need now.
+    final navigator = Navigator.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    final repo = ref.read(firestoreRepositoryProvider);
+    final eventId = ref.read(currentEventIdProvider);
 
     showModalBottomSheet(
       context: context,
@@ -739,7 +747,7 @@ class _MatchCard extends ConsumerWidget {
               onTap: () {
                 AppHaptics.selection();
                 Navigator.pop(sheetContext);
-                Navigator.of(context).push(
+                navigator.push(
                   MaterialPageRoute(
                     builder: (context) => MatchDetailsScreen(match: match),
                   ),
@@ -755,7 +763,7 @@ class _MatchCard extends ConsumerWidget {
               onTap: () {
                 AppHaptics.heavy();
                 Navigator.pop(sheetContext);
-                _moveToTrash(context, ref);
+                _moveToTrash(repo, eventId, messenger, colorScheme.error);
               },
             ),
           ],
@@ -764,16 +772,19 @@ class _MatchCard extends ConsumerWidget {
     );
   }
 
-  Future<void> _moveToTrash(BuildContext context, WidgetRef ref) async {
-    final eventId = ref.read(currentEventIdProvider);
+  Future<void> _moveToTrash(
+    FirestoreRepository repo,
+    String eventId,
+    ScaffoldMessengerState messenger,
+    Color errorColor,
+  ) async {
     if (eventId.isEmpty) return;
 
     try {
-      final repo = ref.read(firestoreRepositoryProvider);
       await repo.trashMatch(eventId, match.id);
 
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
+      if (messenger.mounted) {
+        messenger.showSnackBar(
           SnackBar(
             content: const Text("Match moved to trash"),
             action: SnackBarAction(
@@ -790,11 +801,11 @@ class _MatchCard extends ConsumerWidget {
         );
       }
     } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
+      if (messenger.mounted) {
+        messenger.showSnackBar(
           SnackBar(
             content: Text("Failed to trash match: $e"),
-            backgroundColor: Theme.of(context).colorScheme.error,
+            backgroundColor: errorColor,
           ),
         );
       }

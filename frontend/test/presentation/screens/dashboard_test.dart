@@ -621,6 +621,36 @@ void main() {
       expect(find.text('q2 • team 971'), findsOneWidget);
     });
 
+    // A teammate's change makes the list shorter, and the card goes away.
+    group('when the card goes away while its menu is open', () {
+      Future<void> openMenuThenLoseCard(WidgetTester tester) async {
+        await longPress(tester, 'q1 • team 254'); // the last card
+        await fake.collection('matches').doc('${_eventId}_qm2_971').delete();
+        await tester.pumpAndSettle();
+        expect(find.text('q2 • team 971'), findsNothing);
+      }
+
+      testWidgets('"Move to Trash" still works', (tester) async {
+        await openMenuThenLoseCard(tester);
+        await tester.tap(find.text('Move to Trash'));
+        await tester.pumpAndSettle();
+
+        expect(await trashed(), {'${_eventId}_qm1_254': true});
+        expect(find.text('Match moved to trash'), findsOneWidget);
+      });
+
+      testWidgets('"view details" still works', (tester) async {
+        await openMenuThenLoseCard(tester);
+        await tester.tap(find.text('view details'));
+        await tester.pumpAndSettle();
+
+        final details = tester.widget<MatchDetailsScreen>(
+          find.byType(MatchDetailsScreen),
+        );
+        expect(details.match.teamNumber, 254);
+      });
+    });
+
     testWidgets('a trashed report is in the trash screen', (tester) async {
       await longPress(tester, 'q2 • team 971');
       await tester.tap(find.text('Move to Trash'));
