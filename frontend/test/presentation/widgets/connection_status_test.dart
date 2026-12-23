@@ -196,6 +196,37 @@ void main() {
       expect(showsSynced(tester), isFalse);
     });
 
+    // The same failure, but in the 40 s before Riverpod gives up. The scout
+    // still has a report to upload, and must not read that all is uploaded.
+    testWidgets('a failed stream never shows all uploaded while it retries', (
+      tester,
+    ) async {
+      var watches = 0;
+      await pumpStatus(tester, (_) async* {
+        if (watches++ == 0) {
+          yield MatchesView(
+            matches: [_match(1, isSynced: true), _match(2, isSynced: false)],
+            isFromCache: false,
+          );
+        }
+        throw FirebaseException(
+          plugin: 'cloud_firestore',
+          code: 'permission-denied',
+        );
+      });
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(EventSyncRow)),
+      );
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(seconds: 5));
+        expect(find.text("can't reach server"), findsOneWidget);
+        expect(showsSynced(tester), isFalse);
+        // The sign-out dialog warns with this count.
+        expect(container.read(connectionStatusProvider).pendingCount, 1);
+      }
+      expect(watches, greaterThan(1));
+    });
+
     testWidgets('follows the event that the scout picks', (tester) async {
       await pumpStatus(
         tester,

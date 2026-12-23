@@ -61,17 +61,25 @@ final matchesViewProvider = StreamProvider<MatchesView>((ref) {
 /// against a different event is not counted. Scouts work one event at a time.
 final connectionStatusProvider = Provider<ConnectionStatus>((ref) {
   final view = ref.watch(matchesViewProvider);
+  final pendingCount =
+      view.value?.matches.where((m) => !m.isSynced).length ?? 0;
+  // Keeps the last count, because the sign-out dialog warns about reports that
+  // still wait to upload.
+  final failed = ConnectionStatus(
+    isOffline: false,
+    pendingCount: pendingCount,
+    hasError: true,
+  );
+  // Riverpod retries a failed stream for about 40 s. The state is then "loading"
+  // with an error inside, and `when` alone reported it as fully uploaded.
+  if (view.hasError) return failed;
   return view.when(
     data: (v) => connectionStatusFrom(
       isFromCache: v.isFromCache,
-      pendingCount: v.matches.where((m) => !m.isSynced).length,
+      pendingCount: pendingCount,
     ),
     loading: () => const ConnectionStatus(isOffline: false, pendingCount: 0),
-    error: (error, stackTrace) => const ConnectionStatus(
-      isOffline: false,
-      pendingCount: 0,
-      hasError: true,
-    ),
+    error: (_, _) => failed,
   );
 });
 
