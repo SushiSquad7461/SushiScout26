@@ -90,6 +90,7 @@ void main() {
 
   List<Override> overridesWith({required bool isAdmin}) => [
     isTeamAdminProvider.overrideWith((ref) => isAdmin),
+    currentUserIdProvider.overrideWith((ref) => 'alice'),
     currentTeamIdProvider.overrideWith((ref) => 'team1'),
     currentEventIdProvider.overrideWith((ref) => 'team1_2026test'),
     teamRepositoryProvider.overrideWith((ref) => mockTeamRepository),
@@ -430,6 +431,7 @@ void main() {
         wrap([
           sharedPreferencesProvider.overrideWith((ref) => prefs),
           isTeamAdminProvider.overrideWith((ref) => true),
+          currentUserIdProvider.overrideWith((ref) => 'alice'),
           currentTeamIdProvider.overrideWith((ref) => 'team1'),
           teamRepositoryProvider.overrideWith((ref) => mockTeamRepository),
           userTeamsProvider.overrideWith((ref) async => const <Team>[]),
@@ -814,6 +816,7 @@ void main() {
           isTeamAdminProvider.overrideWith(
             (ref) => adminOf.contains(ref.watch(_fakeActiveTeamProvider)),
           ),
+          currentUserIdProvider.overrideWith((ref) => 'alice'),
           currentTeamIdProvider.overrideWith(
             (ref) => ref.watch(_fakeActiveTeamProvider),
           ),

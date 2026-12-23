@@ -65,6 +65,7 @@ class TeamRepository {
       name: (map['name'] as String?) ?? '',
       inviteCode: (map['inviteCode'] as String?) ?? '',
       createdBy: (map['createdBy'] as String?) ?? '',
+      ownerId: map['ownerId'] as String?,
       createdAt: DateTime.now(),
       isMasterTeam: (map['isMasterTeam'] as bool?) ?? false,
       memberCount: (map['memberCount'] as int?) ?? 1,
@@ -237,17 +238,37 @@ class TeamRepository {
     }
   }
 
-  /// Makes another member an admin via the server-side `promote_team_member`
-  /// callable. Nothing takes the role away again, so ask the admin first.
-  Future<void> promoteMember({
+  /// Makes another person an admin or a regular member, via the server-side
+  /// `set_team_member_role` callable. Owner-only. [role] is `admin` or
+  /// `member`.
+  Future<void> setMemberRole({
+    required String teamId,
+    required String userId,
+    required String role,
+  }) async {
+    try {
+      final callable = _functions.httpsCallable('set_team_member_role');
+      await callable.call<dynamic>({
+        'teamId': teamId,
+        'userId': userId,
+        'role': role,
+      });
+    } on FirebaseFunctionsException catch (e) {
+      throw AuthException(e.message ?? "Couldn't change that person's role");
+    }
+  }
+
+  /// Gives the team to another member, via the server-side
+  /// `transfer_team_ownership` callable. Owner-only. The caller stays an admin.
+  Future<void> transferOwnership({
     required String teamId,
     required String userId,
   }) async {
     try {
-      final callable = _functions.httpsCallable('promote_team_member');
+      final callable = _functions.httpsCallable('transfer_team_ownership');
       await callable.call<dynamic>({'teamId': teamId, 'userId': userId});
     } on FirebaseFunctionsException catch (e) {
-      throw AuthException(e.message ?? "Couldn't make that person an admin");
+      throw AuthException(e.message ?? "Couldn't transfer the team");
     }
   }
 }

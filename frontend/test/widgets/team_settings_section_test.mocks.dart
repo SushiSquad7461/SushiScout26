@@ -290,12 +290,29 @@ class MockTeamRepository extends _i1.Mock implements _i5.TeamRepository {
           as _i6.Future<void>);
 
   @override
-  _i6.Future<void> promoteMember({
+  _i6.Future<void> setMemberRole({
+    required String? teamId,
+    required String? userId,
+    required String? role,
+  }) =>
+      (super.noSuchMethod(
+            Invocation.method(#setMemberRole, [], {
+              #teamId: teamId,
+              #userId: userId,
+              #role: role,
+            }),
+            returnValue: _i6.Future<void>.value(),
+            returnValueForMissingStub: _i6.Future<void>.value(),
+          )
+          as _i6.Future<void>);
+
+  @override
+  _i6.Future<void> transferOwnership({
     required String? teamId,
     required String? userId,
   }) =>
       (super.noSuchMethod(
-            Invocation.method(#promoteMember, [], {
+            Invocation.method(#transferOwnership, [], {
               #teamId: teamId,
               #userId: userId,
             }),

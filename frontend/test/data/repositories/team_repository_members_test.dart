@@ -46,27 +46,45 @@ void main() {
   });
 
   test('each member action calls its own server function', () async {
-    await repo.promoteMember(teamId: 'teamA', userId: 'sam');
+    await repo.setMemberRole(teamId: 'teamA', userId: 'sam', role: 'admin');
+    await repo.transferOwnership(teamId: 'teamA', userId: 'sam');
     await repo.removeMember(teamId: 'teamA', userId: 'kim');
 
     expect(functions.calls.map((c) => c.$1), [
-      'promote_team_member',
+      'set_team_member_role',
+      'transfer_team_ownership',
       'remove_team_member',
     ]);
     expect(functions.calls.map((c) => c.$2), [
+      {'teamId': 'teamA', 'userId': 'sam', 'role': 'admin'},
       {'teamId': 'teamA', 'userId': 'sam'},
       {'teamId': 'teamA', 'userId': 'kim'},
     ]);
   });
 
-  test("a refused promotion keeps the server's reason", () async {
+  test('a team from before the owner role belongs to its creator', () async {
+    final firestore = FakeFirebaseFirestore();
+    final teams = firestore.collection('teams');
+    await teams.doc('old').set({'name': '254', 'createdBy': 'alice'});
+    await teams.doc('new').set({
+      'name': '254',
+      'createdBy': 'alice',
+      'ownerId': 'sam',
+    });
+    repo = TeamRepository(firestore: firestore, functions: functions);
+
+    expect((await repo.getTeam('old'))!.ownerId, 'alice');
+    expect((await repo.getTeam('new'))!.ownerId, 'sam');
+  });
+
+  test("a refused transfer keeps the server's reason", () async {
     functions.error = FirebaseFunctionsException(
       code: 'failed-precondition',
-      message: "That account was deleted, so it can't be an admin",
+      message: "That account was deleted, so it can't own the team",
     );
 
     await expectLater(
-      repo.promoteMember(teamId: 'teamA', userId: 'sam'),
+      repo.transferOwnership(teamId: 'teamA', userId: 'sam'),
       throwsA(
         isA<AuthException>().having(
           (e) => e.message,

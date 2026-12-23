@@ -134,6 +134,7 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
     final teamsAsync = ref.watch(userTeamsProvider);
     final currentTeamId = ref.watch(currentTeamIdProvider);
     final isAdmin = ref.watch(isTeamAdminProvider);
+    final userId = ref.watch(currentUserIdProvider);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -161,6 +162,7 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
             context,
             teams,
             currentTeamId,
+            userId,
             isAdmin,
             theme,
             colorScheme,
@@ -183,6 +185,7 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
     BuildContext context,
     List<Team> teams,
     String? currentTeamId,
+    String? userId,
     bool isAdmin,
     ThemeData theme,
     ColorScheme colorScheme,
@@ -199,7 +202,11 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
         if (current != null) ...[
           Text(current.name, style: theme.textTheme.titleMedium),
           Text(
-            '${isAdmin ? 'Admin' : 'Member'} · ${current.memberCount} members',
+            '${current.ownerId == userId
+                ? 'Owner'
+                : isAdmin
+                ? 'Admin'
+                : 'Member'} · ${current.memberCount} members',
             style: theme.textTheme.bodySmall?.copyWith(
               color: colorScheme.onSurfaceVariant,
             ),
@@ -259,7 +266,9 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
               key: ValueKey('members-${current.id}'),
               tilePadding: EdgeInsets.zero,
               title: const Text('manage members'),
-              children: [TeamMembersList(teamId: current.id)],
+              children: [
+                TeamMembersList(teamId: current.id, ownerId: current.ownerId),
+              ],
             ),
           const SizedBox(height: AppTheme.spacingMd),
         ],

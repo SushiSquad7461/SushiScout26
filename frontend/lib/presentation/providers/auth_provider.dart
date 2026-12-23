@@ -410,6 +410,10 @@ final isAuthenticatedProvider = Provider<bool>((ref) {
   return ref.watch(authProvider).isAuthenticated;
 });
 
+final currentUserIdProvider = Provider<String?>((ref) {
+  return ref.watch(authProvider).userId;
+});
+
 final currentTeamIdProvider = Provider<String?>((ref) {
   return ref.watch(authProvider).currentTeamId;
 });
