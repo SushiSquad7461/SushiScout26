@@ -131,6 +131,15 @@ test('a report must have an event id', async () => {
   await assertFails(updateDoc(ref, { eventId: deleteField() }));
 });
 
+// An edit uses updateDoc. A merge write would make a new report with no isDeleted,
+// and neither the match list nor the trash shows that one.
+test('an edit cannot bring back a report that was deleted for good', async () => {
+  const ref = doc(alice(), matchPath('teamA'));
+  await assertFails(updateDoc(ref, { ...matchOf('teamA'), comments: 'edited' }));
+  await seedMatch('teamA');
+  await assertSucceeds(updateDoc(ref, { eventId: 'teamA_2026casf', comments: 'edited' }));
+});
+
 test('member can delete a report from the trash', async () => {
   await seedMatch('teamA');
   await assertSucceeds(deleteDoc(doc(alice(), matchPath('teamA'))));
