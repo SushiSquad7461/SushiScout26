@@ -229,6 +229,27 @@ class TestRemoveTeamMember(_MemberManagementCase):
         self.assertDenied(https_fn.FunctionsErrorCode.NOT_FOUND,
                           'join_team', 'bob', {'inviteCode': 'OLDCODE1'})
 
+    def test_join_that_overlaps_the_removal_is_refused(self):
+        """The join looks up the old code, then the removal commits."""
+        fake_query = type(self.db.collection('teams'))
+        real_get = fake_query.get
+        removed = []
+
+        def get(query, transaction=None):
+            found = real_get(query, transaction)
+            if not removed and ('inviteCode', 'OLDCODE1') in query._filters:
+                removed.append(True)
+                self.call('remove_team_member', 'alice', self.BOB)
+            return found
+
+        with patch.object(fake_query, 'get', get):
+            self.assertDenied(https_fn.FunctionsErrorCode.NOT_FOUND,
+                              'join_team', 'bob', {'inviteCode': 'OLDCODE1'})
+        self.assertTrue(removed)
+        self.assertNotIn('teams/teamA/members/bob', self.db.docs)
+        self.assertIn('teams/teamA/removedMembers/bob', self.db.docs)
+        self.assertNotIn('teamA', self.claims['bob'])
+
     def test_removal_leaves_a_marker_for_the_rules(self):
         self.call('remove_team_member', 'alice', self.BOB)
         marker = self.db.docs['teams/teamA/removedMembers/bob']
@@ -282,6 +303,49 @@ class TestRemoveTeamMember(_MemberManagementCase):
         self.assertNotIn('teams/teamA/members/bob', self.db.docs)
         self.assertNotIn('teamA', stored['bob'])
         self.assertGreater(len(stored['bob']), 20)
+
+    def test_create_and_join_are_refused_when_the_claim_is_full(self):
+        full = {f'team{i:016d}': 'member' for i in range(30)}
+        self.db.docs['users/carol'] = {'teamMemberships': full}
+        self.claims['carol'] = dict(full)
+        before = set(self.db.docs)
+        self.assertDenied(https_fn.FunctionsErrorCode.RESOURCE_EXHAUSTED,
+                          'create_team', 'carol', {'name': '1678'})
+        self.assertDenied(https_fn.FunctionsErrorCode.RESOURCE_EXHAUSTED,
+                          'join_team', 'carol', {'inviteCode': 'OLDCODE1'})
+        self.assertEqual(set(self.db.docs), before)
+        self.assertEqual(self.claims['carol'], full)
+
+    def test_two_removals_at_once_count_once(self):
+        """The second removal commits after the first did its checks."""
+        first, second = self.db.transaction(), self.db.transaction()
+        real_commit = first.commit
+
+        def commit():
+            self.call('remove_team_member', 'alice', self.BOB)
+            real_commit()
+
+        with patch.object(self.db, 'transaction', side_effect=[first, second]), \
+                patch.object(first, 'commit', commit):
+            self.assertDenied(https_fn.FunctionsErrorCode.NOT_FOUND,
+                              'remove_team_member', 'alice', self.BOB)
+        self.assertEqual(self.db.docs['teams/teamA']['memberCount'], 1)
+        self.assertNotIn('teamA', self.claims['bob'])
+
+    def test_leave_that_overlaps_the_removal_counts_once(self):
+        """The removal commits after the leave did its checks."""
+        batch = self.db.batch()
+        real_commit = batch.commit
+
+        def commit():
+            self.call('remove_team_member', 'alice', self.BOB)
+            real_commit()
+
+        with patch.object(self.db, 'batch', return_value=batch), \
+                patch.object(batch, 'commit', commit):
+            self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                              'leave_team', 'bob', {'teamId': 'teamA'})
+        self.assertEqual(self.db.docs['teams/teamA']['memberCount'], 1)
 
     def test_unauthenticated_is_denied(self):
         self.assertDenied(https_fn.FunctionsErrorCode.UNAUTHENTICATED,

@@ -8,7 +8,7 @@ import ssl
 import time
 from firebase_functions import https_fn, firestore_fn, logger, options
 from firebase_admin import initialize_app, firestore, auth as fb_auth
-from google.api_core.exceptions import GoogleAPIError
+from google.api_core.exceptions import FailedPrecondition, GoogleAPIError, NotFound
 from googleapiclient.errors import HttpError
 
 # Initialize Firebase Admin
@@ -367,6 +367,18 @@ def _set_team_claims(uid: str, memberships: dict) -> None:
         logger.info(f"No account for {uid}; no claim to update")
 
 
+def _require_room_in_claim(db, uid: str, team_id: str, role: str) -> None:
+    """Refuse a create or join that would not fit in the user's claim.
+
+    _set_team_claims drops teams from a claim that is too long, and the team
+    it drops can be one the user relies on. Call this before the write."""
+    memberships = {**_user_memberships(db, uid), team_id: role}
+    if len(json.dumps({'teams': memberships})) > _MAX_CLAIMS_LENGTH:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.RESOURCE_EXHAUSTED,
+            "You are in too many teams. Leave a team, then try again.")
+
+
 def _user_memberships(db, uid: str) -> dict:
     snap = db.collection('users').document(uid).get()
     if not snap.exists:
@@ -410,6 +422,7 @@ def create_team(req: https_fn.CallableRequest) -> dict:
 
     team_ref = db.collection('teams').document()
     team_id = team_ref.id
+    _require_room_in_claim(db, uid, team_id, 'admin')
     now = firestore.SERVER_TIMESTAMP
 
     batch = db.batch()
@@ -453,6 +466,14 @@ def join_team(req: https_fn.CallableRequest) -> dict:
     member_ref = team_ref.collection('members').document(uid)
     if member_ref.get().exists:
         raise https_fn.HttpsError(https_fn.FunctionsErrorCode.ALREADY_EXISTS, "Already a member of this team")
+    # Check the code again, after the member check. A removal deletes the
+    # member document and changes the code in one commit. Without this, a
+    # removed person whose request had already looked up the old code could
+    # join again, and the batch below would delete their removal marker.
+    team = team_ref.get().to_dict() or {}
+    if team.get('inviteCode') != code:
+        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "Invalid invite code")
+    _require_room_in_claim(db, uid, team_id, 'member')
 
     batch = db.batch()
     batch.set(member_ref, {'role': 'member', 'userId': uid, 'joinedAt': firestore.SERVER_TIMESTAMP})
@@ -499,32 +520,44 @@ def leave_team(req: https_fn.CallableRequest) -> dict:
     db = get_db()
 
     team_ref = db.collection('teams').document(team_id)
-    team_snap = team_ref.get()
-    if not team_snap.exists:
-        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "Team not found")
-    team = team_snap.to_dict() or {}
-
     member_ref = team_ref.collection('members').document(uid)
-    member_snap = member_ref.get()
-    if not member_snap.exists:
-        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.PERMISSION_DENIED, "Not a member of this team")
-    if (member_snap.to_dict() or {}).get('role') == 'admin':
-        admins = list(team_ref.collection('members').where('role', '==', 'admin').get())
-        if len(admins) <= 1:
-            raise https_fn.HttpsError(https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
-                                      "The last admin cannot leave the team")
-
     user_ref = db.collection('users').document(uid)
-    user_update = _user_without_team(user_ref.get(), team_id)
 
-    batch = db.batch()
-    batch.delete(member_ref)
-    batch.update(team_ref, {'memberCount': firestore.Increment(-1)})
-    batch.set(user_ref, user_update, merge=True)
-    batch.commit()
+    for _ in range(5):
+        # Read the team before the admins. See the precondition below.
+        team_snap = team_ref.get()
+        if not team_snap.exists:
+            raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "Team not found")
+        member_snap = member_ref.get()
+        if not member_snap.exists:
+            raise https_fn.HttpsError(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                                      "Not a member of this team")
+        team_unchanged = None
+        if _is_admin_record(member_snap):
+            admins = list(team_ref.collection('members').where('role', '==', 'admin').get())
+            if len(admins) <= 1:
+                raise https_fn.HttpsError(https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+                                          "The last admin cannot leave the team")
+            # Every departure changes the team document. If another admin left
+            # after the read above, this commit fails, so both cannot leave.
+            team_unchanged = db.write_option(last_update_time=team_snap.update_time)
+        user_update = _user_without_team(user_ref.get(), team_id)
 
-    _sync_team_claims(db, uid)
-    return {'success': True, 'currentTeamId': user_update['currentTeamId']}
+        batch = db.batch()
+        # The precondition makes a double tap, or a removal that overlaps,
+        # count once.
+        batch.delete(member_ref, option=db.write_option(exists=True))
+        batch.update(team_ref, {'memberCount': firestore.Increment(-1)}, option=team_unchanged)
+        batch.set(user_ref, user_update, merge=True)
+        try:
+            batch.commit()
+        except (FailedPrecondition, NotFound):
+            continue  # another change came first, so check everything again
+        _sync_team_claims(db, uid)
+        return {'success': True, 'currentTeamId': user_update['currentTeamId']}
+
+    raise https_fn.HttpsError(https_fn.FunctionsErrorCode.ABORTED,
+                              "The team is busy. Try again in a moment.")
 
 
 def _unique_invite_code(db) -> str:
@@ -706,17 +739,18 @@ def remove_team_member(req: https_fn.CallableRequest) -> dict:
 
     @firestore.transactional
     def remove(transaction) -> None:
-        caller_snap = caller_ref.get(transaction=transaction)
-        member_snap = member_ref.get(transaction=transaction)
-        user_snap = user_ref.get(transaction=transaction)
-        if not _is_admin_record(caller_snap):
+        # Read only the caller here. A transaction locks what it reads, so two
+        # removals of one person that both read and then write the member
+        # document wait for each other until both fail.
+        if not _is_admin_record(caller_ref.get(transaction=transaction)):
             raise https_fn.HttpsError(
                 https_fn.FunctionsErrorCode.PERMISSION_DENIED,
                 "Only a team admin can manage members")
-        check_removable(member_snap)
 
         now = firestore.SERVER_TIMESTAMP
-        transaction.delete(member_ref)
+        # Fails if the member document changed after check_removable read it.
+        transaction.delete(member_ref, option=db.write_option(
+            last_update_time=member_snap.update_time))
         transaction.set(team_ref.collection('removedMembers').document(user_id),
                         {'removedAt': now, 'removedBy': req.auth.uid})
         transaction.update(team_ref, {
@@ -726,7 +760,8 @@ def remove_team_member(req: https_fn.CallableRequest) -> dict:
         })
         transaction.set(user_ref, _user_without_team(user_snap, team_id), merge=True)
 
-    check_removable(member_ref.get())
+    member_snap = member_ref.get()
+    check_removable(member_snap)
 
     # Take the claim away first. If this call fails, nothing changed and the
     # admin can try again. In the other order, a failure would leave a person
@@ -735,7 +770,13 @@ def remove_team_member(req: https_fn.CallableRequest) -> dict:
     remaining.pop(team_id, None)
     _set_team_claims(user_id, remaining)
     try:
+        user_snap = user_ref.get()
         remove(db.transaction())
+    except (FailedPrecondition, NotFound):
+        check_removable(member_ref.get())  # explains the usual causes
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.ABORTED,
+            "This member just changed. Try again.")
     finally:
         _sync_team_claims(db, user_id)
 
