@@ -203,11 +203,22 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
   Future<void> _onRefresh() async {
     AppHaptics.medium();
-    // Await the re-subscribed stream's first emission so the RefreshIndicator
+    // Wait for the re-subscribed stream's first answer so the RefreshIndicator
     // spinner stays up until fresh data actually arrives, rather than
     // collapsing the instant invalidate() returns.
     ref.invalidate(matchesViewProvider);
-    await ref.read(matchesViewProvider.future);
+    ref.read(matchesViewProvider); // subscribes, so the listener sees the rest
+    // Not the provider's `future`: that waits about 40 s for Riverpod's retries
+    // of a failed stream, and then throws.
+    final answered = Completer<void>();
+    final subscription = ref.listenManual(matchesViewProvider, (_, view) {
+      final hasAnswer = view.hasError || !view.isLoading;
+      if (hasAnswer && !answered.isCompleted) answered.complete();
+    });
+    // If a list that already failed fails in the same way, its state does not
+    // change, and the listener does not run.
+    await answered.future.timeout(const Duration(seconds: 5), onTimeout: () {});
+    subscription.close();
   }
 
   @override

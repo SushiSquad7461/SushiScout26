@@ -529,6 +529,53 @@ void main() {
       expect(find.text('Error loading matches'), findsNothing);
       expect(find.text('q1 • team 4198'), findsOneWidget);
     });
+
+    testWidgets('a pull on a stream that fails stops its spinner', (
+      tester,
+    ) async {
+      var online = true;
+      await pumpDashboard(
+        tester,
+        repo: _MatchesRepository(
+          () => online
+              ? Stream.value(
+                  MatchesView(matches: [_match(1)], isFromCache: false),
+                )
+              : Stream.error(
+                  FirebaseException(
+                    plugin: 'cloud_firestore',
+                    code: 'permission-denied',
+                  ),
+                ),
+        ),
+      );
+      online = false;
+
+      Future<void> pull(String text) async {
+        await tester.fling(find.text(text), const Offset(0, 400), 1000);
+        await tester.pump(const Duration(seconds: 1)); // the pull settles
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.byType(RefreshProgressIndicator), findsOneWidget);
+      }
+
+      await pull('q1 • team 4198');
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(RefreshProgressIndicator), findsNothing);
+      expect(find.text('Error loading matches'), findsOneWidget);
+
+      // The same error again gives no new state, so this one takes longer.
+      await pull('Error loading matches');
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(RefreshProgressIndicator), findsNothing);
+
+      // When the retries end, the error must not escape from the pull.
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(seconds: 5));
+      }
+      expect(tester.takeException(), isNull);
+    });
   });
 
   group('trash', () {
