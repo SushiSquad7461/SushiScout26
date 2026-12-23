@@ -78,9 +78,9 @@ void main() {
     repo = FirestoreRepository(mockFirestore, teamId: teamId);
   });
 
-  void expectSavedAsFtc() {
-    final saved = verify(mockMatchDocRef.set(captureAny, any)).captured.single;
-    expect((saved as Map<String, dynamic>)['programType'], 'FTC');
+  void expectSavedAsFtc(VerificationResult write) {
+    final saved = write.captured.single as Map<String, dynamic>;
+    expect(saved['programType'], 'FTC');
   }
 
   group('event-doc read unavailable while offline', () {
@@ -89,7 +89,7 @@ void main() {
       () async {
         await repo.updateMatch(eventId, match);
 
-        expectSavedAsFtc();
+        expectSavedAsFtc(verify(mockMatchDocRef.update(captureAny)));
       },
     );
 
@@ -98,7 +98,7 @@ void main() {
       () async {
         await repo.createMatch(eventId, match);
 
-        expectSavedAsFtc();
+        expectSavedAsFtc(verify(mockMatchDocRef.set(captureAny, any)));
       },
     );
 
@@ -126,7 +126,7 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
 
     expect(saved, isTrue);
-    expectSavedAsFtc();
+    expectSavedAsFtc(verify(mockMatchDocRef.set(captureAny, any)));
     verifyNever(mockEventDocRef.set(any, any));
   });
 

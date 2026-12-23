@@ -74,9 +74,10 @@ void main() {
       await repo.trashMatch(eventId, match.id);
       await repo.restoreMatch(eventId, match.id);
 
-      final payloads = verify(mockMatchDocRef.set(captureAny, any)).captured;
-      expect(payloads, hasLength(4));
-      payloads.forEach(expectStamp);
+      final sets = verify(mockMatchDocRef.set(captureAny, any)).captured;
+      final updates = verify(mockMatchDocRef.update(captureAny)).captured;
+      expect((sets.length, updates.length), (3, 1));
+      [...sets, ...updates].forEach(expectStamp);
     });
 
     test('is on an event that the app creates', () async {

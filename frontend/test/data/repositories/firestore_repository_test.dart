@@ -1,9 +1,11 @@
 // ignore_for_file: subtype_of_sealed_class
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/data/models/match_report.dart';
 import 'package:frontend/data/repositories/firestore_repository.dart';
+import 'package:frontend/data/repositories/rejected_writes.dart';
 
 typedef _Json = Map<String, dynamic>;
 
@@ -161,6 +163,67 @@ void main() {
       final matches = await repo.getMatches('teamA_evt');
       expect(matches, hasLength(1));
       expect(matches.single.autoFuel, 9);
+    });
+
+    // An edit does not say if the report is in the trash. A new document from
+    // an edit would be in no list, and the scout would think it was saved.
+    test('an edit of a report that is deleted for good is refused', () async {
+      final rejected = <RejectedWrite>[];
+      repo = FirestoreRepository(
+        fake,
+        teamId: 'teamA',
+        onWriteRejected: rejected.add,
+      );
+      await repo.createMatch('teamA_evt', buildMatch(id: 'm1'));
+      await repo.deleteMatch('teamA_evt', 'm1');
+
+      await repo.updateMatch('teamA_evt', buildMatch(id: 'm1'));
+      await pumpEventQueue();
+
+      expect((await fake.collection('matches').get()).docs, isEmpty);
+      expect(rejected.map((w) => w.message), [
+        'Changes to Match 1 · Team 4198 were not saved',
+      ]);
+    });
+
+    // The token of a new member can be out of date. The server then refuses
+    // the report, and also an edit of it, because there is nothing to edit.
+    test('a refused report and its edit are both saved by a retry', () async {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final notifier = container.read(rejectedWritesProvider.notifier);
+      repo = FirestoreRepository(
+        fake,
+        teamId: 'teamA',
+        onWriteRejected: notifier.add,
+        onMatchWrite: notifier.removeSuperseded,
+      );
+      final allowAll = fake.securityRules;
+      fake.securityRules = FakeFirebaseFirestore(
+        securityRules: '''
+          service cloud.firestore {
+            match /databases/{database}/documents {
+              match /events/{id} { allow read, write; }
+            }
+          }''',
+      ).securityRules;
+
+      final match = buildMatch(id: 'm1');
+      await repo.createMatch('teamA_evt', match);
+      await repo.updateMatch('teamA_evt', match.copyWith(comments: 'edited'));
+      await pumpEventQueue();
+      expect(
+        [for (final w in container.read(rejectedWritesProvider)) w.kind],
+        [MatchWriteKind.create, MatchWriteKind.update],
+      );
+
+      fake.securityRules = allowAll;
+      notifier.retryAll();
+      await pumpEventQueue();
+
+      expect(container.read(rejectedWritesProvider), isEmpty);
+      final saved = await repo.getMatches('teamA_evt');
+      expect(saved.single.comments, 'edited');
     });
   });
 

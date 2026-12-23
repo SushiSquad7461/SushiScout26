@@ -107,6 +107,7 @@ void main() {
   testWidgets(
     'saving an edit stores the report and leaves the outdated details screen',
     (tester) async {
+      await repo.createMatch(_eventId, _frcMatch());
       await openDetails(tester, _frcMatch());
       await tester.tap(find.byIcon(Icons.edit_outlined));
       await tester.pumpAndSettle();
@@ -122,6 +123,7 @@ void main() {
       expect(find.text('open details'), findsOneWidget);
       expect(find.byType(MatchDetailsScreen), findsNothing);
       final saved = (await fake.collection('matches').doc('m1').get()).data()!;
+      expect(saved['gameData'], contains('driver_skill'), reason: 'saved');
       expect(saved['eventId'], _eventId);
       expect(saved['gameData']['auto_fuel'], 3);
       expect(saved['gameData']['teleop_fuel'], 7);

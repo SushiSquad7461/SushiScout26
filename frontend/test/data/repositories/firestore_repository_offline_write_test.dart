@@ -11,7 +11,7 @@ import 'firestore_repository_stamp_test.mocks.dart';
 
 /// Regression guard for the offline-save hang.
 ///
-/// Firestore's `set()`/`delete()` Future only resolves when the SERVER
+/// Firestore's `set()`/`update()`/`delete()` Future only resolves when the SERVER
 /// acknowledges the write. Offline, that ack never arrives. The mutating repo
 /// methods must therefore NOT `await` it — they issue the write fire-and-forget
 /// (`_fireWrite`), relying on Firestore persisting to its on-disk cache
@@ -75,6 +75,7 @@ void main() {
     // The offline condition: the write is applied to local cache but the
     // server ack never arrives. If the repo awaits this, the call hangs.
     when(mockMatchDocRef.set(any, any)).thenAnswer((_) => neverAcked.future);
+    when(mockMatchDocRef.update(any)).thenAnswer((_) => neverAcked.future);
     when(mockEventDocRef.set(any, any)).thenAnswer((_) => neverAcked.future);
     when(mockMatchDocRef.delete()).thenAnswer((_) => neverAcked.future);
 
@@ -118,7 +119,7 @@ void main() {
               ),
             );
 
-        verify(mockMatchDocRef.set(any, any)).called(1);
+        verify(mockMatchDocRef.update(any)).called(1);
         expect(neverAcked.isCompleted, isFalse);
       },
     );

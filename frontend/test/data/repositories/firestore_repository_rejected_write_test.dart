@@ -62,6 +62,7 @@ void main() {
     when(eventSnapshot.data()).thenReturn({'programType': 'FRC'});
     when(eventDoc.set(any, any)).thenAnswer((_) async {});
     when(matchDoc.set(any, any)).thenAnswer((_) async => throw denied);
+    when(matchDoc.update(any)).thenAnswer((_) async => throw denied);
     when(matchDoc.delete()).thenAnswer((_) async => throw denied);
 
     repo = FirestoreRepository(
@@ -149,6 +150,7 @@ void main() {
       await rejectedWrite();
       await pumpEventQueue();
       when(matchDoc.set(any, any)).thenAnswer((_) async {});
+      when(matchDoc.update(any)).thenAnswer((_) async {});
       when(matchDoc.delete()).thenAnswer((_) async {});
       await acceptedWrite();
       await pumpEventQueue();
@@ -169,6 +171,7 @@ void main() {
         (update, delete),
       ]) {
         when(matchDoc.set(any, any)).thenAnswer((_) async => throw denied);
+        when(matchDoc.update(any)).thenAnswer((_) async => throw denied);
         when(matchDoc.delete()).thenAnswer((_) async => throw denied);
         expect(await pendingAfter(older, newer), isEmpty);
       }
