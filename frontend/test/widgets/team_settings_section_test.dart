@@ -10,6 +10,7 @@ import 'package:frontend/core/auth/auth_service.dart';
 import 'package:frontend/core/auth/auth_state.dart';
 import 'package:frontend/data/models/team.dart';
 import 'package:frontend/data/repositories/auth_repository.dart';
+import 'package:frontend/data/repositories/rejected_writes.dart';
 import 'package:frontend/data/repositories/team_repository.dart';
 import 'package:frontend/presentation/providers/auth_provider.dart';
 import 'package:frontend/presentation/widgets/team_members_list.dart';
@@ -18,6 +19,17 @@ import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
 
 import 'team_settings_section_test.mocks.dart';
+
+extension on Team {
+  Team copyWithOwner(String ownerId) => Team(
+    id: id,
+    name: name,
+    inviteCode: inviteCode,
+    createdBy: ownerId,
+    createdAt: createdAt,
+    memberCount: memberCount,
+  );
+}
 
 @GenerateNiceMocks([
   MockSpec<TeamRepository>(),
@@ -233,6 +245,164 @@ void main() {
         find.widgetWithText(TextButton, 'regenerate'),
       );
       expect(button.onPressed, isNotNull);
+    });
+  });
+
+  group('leave', () {
+    final leave = find.widgetWithText(TextButton, 'leave team');
+    final confirm = find.widgetWithText(FilledButton, 'leave');
+
+    /// Opens the settings of alice over a home screen. She owns teamA, and is a
+    /// member of teamB, which kim owns.
+    Future<ProviderContainer> open(
+      WidgetTester tester, {
+      String current = 'teamB',
+      Map<String, String>? memberships,
+    }) async {
+      await grow(tester);
+      when(mockTeamRepository.getUserTeams('alice')).thenAnswer(
+        (_) async => [team('teamA'), team('teamB').copyWithOwner('kim')],
+      );
+      final c = authedContainer(current: current);
+      if (memberships != null) {
+        c.read(authProvider.notifier).state = c
+            .read(authProvider)
+            .copyWith(teamMemberships: memberships);
+      }
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: c,
+          child: MaterialApp(
+            home: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const Scaffold(
+                      body: SingleChildScrollView(child: TeamSettingsSection()),
+                    ),
+                  ),
+                ),
+                child: const Text('home'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('home'));
+      await tester.pumpAndSettle();
+      return c;
+    }
+
+    void verifyLeft(Object times) {
+      final call = verify(
+        mockTeamRepository.leaveTeam(teamId: 'teamB', userId: 'alice'),
+      );
+      call.called(times);
+    }
+
+    testWidgets('asks first, and cancel stays in the team', (tester) async {
+      final c = await open(tester);
+      await tester.tap(leave);
+      await tester.pumpAndSettle();
+      expect(find.text('leave Team teamB?'), findsOneWidget);
+      await tester.tap(find.text('cancel'));
+      await tester.pumpAndSettle();
+
+      verifyNever(
+        mockTeamRepository.leaveTeam(
+          teamId: anyNamed('teamId'),
+          userId: anyNamed('userId'),
+        ),
+      );
+      expect(c.read(currentTeamIdProvider), 'teamB');
+    });
+
+    testWidgets('leaves, and opens another team', (tester) async {
+      final c = await open(tester);
+      await tester.tap(leave);
+      await tester.pumpAndSettle();
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+
+      verifyLeft(1);
+      expect(c.read(currentTeamIdProvider), 'teamA');
+      expect(find.byType(TeamSettingsSection), findsOneWidget);
+    });
+
+    // The team screen is below the settings. It must be in front.
+    testWidgets('closes the settings after the last team', (tester) async {
+      final c = await open(tester, memberships: {'teamB': 'member'});
+      await tester.tap(leave);
+      await tester.pumpAndSettle();
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+
+      expect(c.read(authProvider).needsTeam, isTrue);
+      expect(find.byType(TeamSettingsSection), findsNothing);
+      expect(find.text('home'), findsOneWidget);
+    });
+
+    testWidgets('a refusal shows why, and can be tried again', (tester) async {
+      when(
+        mockTeamRepository.leaveTeam(
+          teamId: anyNamed('teamId'),
+          userId: anyNamed('userId'),
+        ),
+      ).thenAnswer((_) async => throw const AuthException('Still uploading.'));
+      final c = await open(tester);
+      await tester.tap(leave);
+      await tester.pumpAndSettle();
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Still uploading.'), findsOneWidget);
+      expect(c.read(currentTeamIdProvider), 'teamB');
+      expect(tester.widget<TextButton>(leave).onPressed, isNotNull);
+    });
+
+    testWidgets('a second tap does not leave twice', (tester) async {
+      final answer = Completer<void>();
+      when(
+        mockTeamRepository.leaveTeam(
+          teamId: anyNamed('teamId'),
+          userId: anyNamed('userId'),
+        ),
+      ).thenAnswer((_) => answer.future);
+      await open(tester);
+      await tester.tap(leave);
+      await tester.pumpAndSettle();
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+
+      final busy = find.widgetWithText(TextButton, 'leaving…');
+      expect(tester.widget<TextButton>(busy).onPressed, isNull);
+      answer.complete();
+      await tester.pumpAndSettle();
+      verifyLeft(1);
+    });
+
+    // The app holds the only copy of a save that the server refused.
+    testWidgets('warns about reports that were not saved', (tester) async {
+      final c = await open(tester);
+      c
+          .read(rejectedWritesProvider.notifier)
+          .add(
+            RejectedWrite(
+              matchId: 'm1',
+              kind: MatchWriteKind.create,
+              message: 'x',
+              retry: () {},
+            ),
+          );
+      await tester.tap(leave);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('1 report was not saved'), findsOneWidget);
+    });
+
+    testWidgets('the owner is told to transfer the team first', (tester) async {
+      await open(tester, current: 'teamA');
+      expect(leave, findsNothing);
+      expect(find.textContaining('transfer it'), findsOneWidget);
     });
   });
 

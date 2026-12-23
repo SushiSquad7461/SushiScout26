@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -41,14 +43,22 @@ class _FakeResult<T> extends Fake implements HttpsCallableResult<T> {
   final T data;
 }
 
+/// FakeFirebaseFirestore has no waitForPendingWrites.
+class _FakeFirestore extends FakeFirebaseFirestore {
+  Future<void> uploads = Future.value();
+
+  @override
+  Future<void> waitForPendingWrites() => uploads;
+}
+
 void main() {
   late _FakeFunctions functions;
-  late FakeFirebaseFirestore firestore;
+  late _FakeFirestore firestore;
   late TeamRepository repo;
 
   setUp(() {
     functions = _FakeFunctions();
-    firestore = FakeFirebaseFirestore();
+    firestore = _FakeFirestore();
     repo = TeamRepository(firestore: firestore, functions: functions);
   });
 
@@ -105,6 +115,44 @@ void main() {
       expect(team!.id, 'teamA');
       expect(team.ownerId, 'sam');
       expect(team.memberCount, 5);
+    });
+
+    test('leaveTeam', () async {
+      await repo.leaveTeam(teamId: 'teamA', userId: 'kim');
+
+      expect(functions.calls.single.$1, 'leave_team');
+      expect(functions.calls.single.$2, {'teamId': 'teamA'});
+    });
+
+    // After the leave, the server refuses each report that still waits, and the
+    // scout loses it.
+    test('leaveTeam waits until every saved report has arrived', () async {
+      final uploads = Completer<void>();
+      firestore.uploads = uploads.future;
+      final leaving = repo.leaveTeam(teamId: 'teamA', userId: 'kim');
+      await pumpEventQueue();
+      expect(functions.calls, isEmpty);
+
+      uploads.complete();
+      await leaving;
+      expect(functions.calls, hasLength(1));
+    });
+
+    // testWidgets has a fake clock.
+    testWidgets('leaveTeam does not leave if the reports cannot arrive', (
+      tester,
+    ) async {
+      firestore.uploads = Completer<void>().future;
+      final refused = expectLater(
+        repo.leaveTeam(teamId: 'teamA', userId: 'kim'),
+        throwsMessage(
+          'Some reports are still waiting to upload. Connect to the internet, '
+          'wait for the upload, then leave the team.',
+        ),
+      );
+      await tester.pump(const Duration(seconds: 10));
+      await refused;
+      expect(functions.calls, isEmpty);
     });
 
     test('regenerateInviteCode', () async {
@@ -217,8 +265,9 @@ void main() {
       await repo.setMemberRole(teamId: 'teamA', userId: 'sam', role: 'admin');
       await repo.transferOwnership(teamId: 'teamA', userId: 'sam');
       await repo.removeMember(teamId: 'teamA', userId: 'kim');
+      await repo.leaveTeam(teamId: 'teamA', userId: 'alice');
 
-      expect(functions.calls, hasLength(7));
+      expect(functions.calls, hasLength(8));
       expect(firestore.dump(), before);
     });
   });
@@ -264,6 +313,14 @@ void main() {
       await expectLater(
         repo.regenerateInviteCode(teamId: 'teamA', requestingUserId: 'kim'),
         throwsMessage('Only a team admin can regenerate the invite code'),
+      );
+    });
+
+    test('from leave tells the owner to transfer the team first', () async {
+      refuse('failed-precondition', 'Transfer the team first');
+      await expectLater(
+        repo.leaveTeam(teamId: 'teamA', userId: 'alice'),
+        throwsA(isA<AuthExceptionCannotLeaveTeam>()),
       );
     });
 

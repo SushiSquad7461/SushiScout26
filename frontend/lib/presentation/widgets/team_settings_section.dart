@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/auth/auth_exceptions.dart';
 import '../../data/models/team.dart';
+import '../../data/repositories/rejected_writes.dart';
 import '../../core/validation/form_validators.dart';
 import '../providers/auth_provider.dart';
 import '../theme/app_theme.dart';
@@ -26,6 +27,7 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
   bool _joining = false;
   bool _creating = false;
   bool _regenerating = false;
+  bool _leaving = false;
   String? _error;
 
   @override
@@ -83,6 +85,60 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
       if (mounted) setState(() => _error = userMessageFor(e));
     } finally {
       if (mounted) setState(() => _creating = false);
+    }
+  }
+
+  Future<void> _leave(Team team) async {
+    final rejected = ref.read(rejectedWritesProvider).length;
+    final lost = rejected == 1 ? '1 report was' : '$rejected reports were';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('leave ${team.name}?'),
+        // Both paragraphs can be taller than a small phone.
+        scrollable: true,
+        content: Text(
+          [
+            if (rejected > 0)
+              '$lost not saved. If you leave, you cannot save '
+                  '${rejected == 1 ? 'it' : 'them'} any more. Cancel and tap '
+                  '"Try again" on the dashboard first.',
+            'The reports you uploaded stay with the team. To come back, you '
+                'need the invite code.',
+          ].join('\n\n'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('leave'),
+          ),
+        ],
+      ),
+    );
+    // As in _regenerate: the team can change while the dialog is open.
+    if (confirmed != true || !mounted) return;
+    if (ref.read(currentTeamIdProvider) != team.id) return;
+
+    setState(() {
+      _leaving = true;
+      _error = null;
+    });
+    try {
+      await ref.read(authProvider.notifier).leaveTeam(team.id);
+      if (!mounted) return;
+      ref.invalidate(userTeamsProvider);
+      if (ref.read(currentTeamIdProvider) == null) {
+        // The team screen is now below the settings.
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = userMessageFor(e));
+    } finally {
+      if (mounted) setState(() => _leaving = false);
     }
   }
 
@@ -287,6 +343,21 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
               children: [
                 TeamMembersList(teamId: current.id, ownerId: current.ownerId),
               ],
+            ),
+          // The server refuses the owner, so that a team always has one.
+          if (current.ownerId == userId)
+            Text(
+              'You own this team. To leave it, transfer it to another member '
+              'first.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colorScheme.onSurfaceVariant,
+              ),
+            )
+          else
+            TextButton(
+              onPressed: _leaving ? null : () => _leave(current!),
+              style: TextButton.styleFrom(foregroundColor: colorScheme.error),
+              child: Text(_leaving ? 'leaving…' : 'leave team'),
             ),
           const SizedBox(height: AppTheme.spacingMd),
         ],

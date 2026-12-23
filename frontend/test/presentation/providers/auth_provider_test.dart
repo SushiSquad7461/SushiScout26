@@ -904,55 +904,100 @@ void main() {
     });
   });
 
+  // This runs from the settings sheet too, so it must not set a loading or an
+  // error status.
   group('leaveTeam', () {
-    Future<void> leaveTeamA() async {
-      await openInTeamA();
+    late List<AuthStatus> seen;
+
+    Future<void> openIn(Map<String, String> memberships) async {
+      serverProfile(currentTeamId: 'teamA', memberships: memberships);
+      await open();
       clearInteractions(authRepository);
-      serverProfile();
-      await notifier().leaveTeam('teamA');
+      clearInteractions(authService);
+      seen = [];
+      container.listen(authProvider, (_, next) => seen.add(next.status));
     }
 
-    test('gets a token without the team, then reloads the profile', () async {
-      tokenLists({});
-      await leaveTeamA();
+    test('opens another team, then gets a token without the old one', () async {
+      await openIn({'teamA': 'admin', 'teamB': 'member'});
+      await notifier().leaveTeam('teamA');
 
       verifyInOrder([
         teamRepository.leaveTeam(teamId: 'teamA', userId: 'alice'),
+        authRepository.updateCurrentTeamId('teamB'),
         authService.forceRefreshClaims(),
-        authRepository.getCurrentUserProfile(),
       ]);
-      expect(state().status, AuthStatus.needsTeamSelection);
-      expect(state().currentTeamId, isNull);
-      expect(state().teamMemberships, isEmpty);
+      expect(state().currentTeamId, 'teamB');
+      expect(state().teamMemberships, {'teamB': 'member'});
+      expect(container.read(isTeamAdminProvider), isFalse);
+      expect(seen.toSet(), {AuthStatus.authenticated});
     });
 
-    test('still reloads the profile if the token refresh fails', () async {
+    test('with no other team asks for a team', () async {
+      await openIn({'teamA': 'member'});
+      await notifier().leaveTeam('teamA');
+
+      expect(state().status, AuthStatus.needsTeamSelection);
+      // joinTeam and createTeam need the id.
+      expect(state().userId, 'alice');
+      expect(state().currentTeamId, isNull);
+      expect(state().teamMemberships, isEmpty);
+      verify(authService.forceRefreshClaims()).called(1);
+    });
+
+    test('of a team that is not open keeps the open team', () async {
+      await openIn({'teamA': 'admin', 'teamB': 'member'});
+      await notifier().leaveTeam('teamB');
+
+      expect(state().currentTeamId, 'teamA');
+      expect(state().teamMemberships, {'teamA': 'admin'});
+      verifyNever(authRepository.updateCurrentTeamId(any));
+    });
+
+    test('works if the token refresh fails', () async {
+      await openIn({'teamA': 'admin', 'teamB': 'member'});
       when(
         authService.forceRefreshClaims(),
       ).thenAnswer((_) async => throw Exception('no network'));
-      await leaveTeamA();
+      await notifier().leaveTeam('teamA');
 
-      expect(state().status, AuthStatus.needsTeamSelection);
-      expect(state().currentTeamId, isNull);
+      expect(state().currentTeamId, 'teamB');
     });
 
-    test('keeps the team if the server refuses', () async {
+    test('throws and keeps the team if the server refuses', () async {
+      await openIn({'teamA': 'admin', 'teamB': 'member'});
       when(
         teamRepository.leaveTeam(
           teamId: anyNamed('teamId'),
           userId: anyNamed('userId'),
         ),
       ).thenAnswer((_) async => throw const AuthExceptionCannotLeaveTeam());
-      await leaveTeamA();
 
-      expect(state().status, AuthStatus.error);
-      expect(
-        state().errorMessage,
-        'Transfer ownership before you leave the team',
+      await expectLater(
+        notifier().leaveTeam('teamA'),
+        throwsA(isA<AuthExceptionCannotLeaveTeam>()),
       );
-      expect(state().userId, 'alice');
+      expect(seen, isEmpty);
       expect(state().currentTeamId, 'teamA');
       verifyNever(authService.forceRefreshClaims());
+    });
+
+    test('a sign-out before the answer wins', () async {
+      await openIn({'teamA': 'admin', 'teamB': 'member'});
+      final answer = Completer<void>();
+      when(
+        teamRepository.leaveTeam(
+          teamId: anyNamed('teamId'),
+          userId: anyNamed('userId'),
+        ),
+      ).thenAnswer((_) => answer.future);
+      final leaving = notifier().leaveTeam('teamA');
+      await notifier().signOut();
+      answer.complete();
+      await leaving;
+
+      expect(state().status, AuthStatus.unauthenticated);
+      expect(state().currentTeamId, isNull);
     });
   });
 }

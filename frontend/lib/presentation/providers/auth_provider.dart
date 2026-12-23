@@ -332,35 +332,38 @@ class AuthNotifier extends Notifier<AuthState> {
     }
   }
 
+  /// Leaves a team from the settings sheet. See [joinTeamInApp] for why this
+  /// never sets a loading or error status: it throws, and then nothing changed.
+  /// Opens another team of this person, or asks for one if there is none.
   Future<void> leaveTeam(String teamId) async {
-    try {
-      final userId = state.userId;
-      if (userId == null) return;
+    final userId = state.userId;
+    if (userId == null) return;
 
-      final teamRepo = ref.read(teamRepositoryProvider);
-      await teamRepo.leaveTeam(teamId: teamId, userId: userId);
+    await ref
+        .read(teamRepositoryProvider)
+        .leaveTeam(teamId: teamId, userId: userId);
+    if (state.userId != userId) return;
 
-      // Force-refresh the token so the reduced claim (team removed
-      // server-side) takes effect immediately, closing the isolation seam
-      // where a stale token would still grant access to the left team's
-      // data until the natural ~1h refresh. Unlike join, we're waiting for
-      // a claim to disappear, so a single forced refresh (not
-      // waitForTeamClaim's polling-for-presence) is what fits here.
-      try {
-        await ref.read(authServiceProvider).forceRefreshClaims();
-      } catch (_) {
-        // A failed refresh should not crash the leave — the profile reload
-        // below still reflects the server-side membership change, and the
-        // token will naturally refresh later.
-      }
-
-      await _loadUserProfile();
-    } catch (e) {
-      // Preserve identity — leave failed so the user is still in their teams.
+    final remaining = {...state.teamMemberships}..remove(teamId);
+    if (state.currentTeamId != teamId) {
+      state = state.copyWith(teamMemberships: remaining);
+    } else {
+      // At once, because the server now refuses the lists of the old team.
+      final next = remaining.keys.firstOrNull;
       state = state.copyWith(
-        status: AuthStatus.error,
-        errorMessage: userMessageFor(e),
+        status: next == null ? AuthStatus.needsTeamSelection : null,
+        currentTeamId: next,
+        teamMemberships: remaining,
+        isMasterTeamMember: false,
       );
+      if (next != null) _storeActiveTeam(next);
+    }
+
+    // The old token still names the team for up to an hour.
+    try {
+      await ref.read(authServiceProvider).forceRefreshClaims();
+    } catch (e) {
+      Loggers.auth.w('Token refresh after a leave failed', error: e);
     }
   }
 

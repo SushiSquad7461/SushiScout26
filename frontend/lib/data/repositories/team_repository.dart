@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import '../../core/auth/auth_exceptions.dart';
@@ -60,10 +62,23 @@ class TeamRepository {
   }
 
   /// Leaves a team via the server-side `leave_team` callable.
+  ///
+  /// Waits for the uploads first. After the leave, the server refuses each
+  /// report that this person saved offline, and the only copy is lost.
   Future<void> leaveTeam({
     required String teamId,
     required String userId,
   }) async {
+    try {
+      await _firestore.waitForPendingWrites().timeout(
+        const Duration(seconds: 10),
+      );
+    } on TimeoutException {
+      throw const AuthException(
+        'Some reports are still waiting to upload. Connect to the internet, '
+        'wait for the upload, then leave the team.',
+      );
+    }
     try {
       final callable = _functions.httpsCallable('leave_team');
       await traced(
