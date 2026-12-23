@@ -259,6 +259,47 @@ void main() {
         expect(saved, expected);
       });
     }
+
+    // An edit has no match clock, so there is no time to start from.
+    for (final (name, minutes, seconds, button, expected) in [
+      ('stores the time', '1', '5', 'set', 65),
+      ('stores a time with no minutes', '', '45', 'set', 45),
+      ('stores nothing when it is left empty', '', '', 'set', null),
+      ('stores nothing on cancel', '1', '5', 'cancel', null),
+    ]) {
+      testWidgets('with no match clock: $name', (tester) async {
+        int? saved;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: RobotDiedTimeAndReason(
+                diedAtSeconds: null,
+                liveSecondsRemaining: null,
+                onDiedAtSecondsChanged: (value) => saved = value,
+                reasonController: TextEditingController(),
+              ),
+            ),
+          ),
+        );
+        expect(find.text('mark now'), findsNothing);
+        await tester.tap(find.text('set time'));
+        await tester.pumpAndSettle();
+        final fields = find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextField),
+        );
+        for (final field in tester.widgetList<TextField>(fields)) {
+          expect(field.controller!.text, isEmpty);
+        }
+
+        await tester.enterText(find.widgetWithText(TextField, 'min'), minutes);
+        await tester.enterText(find.widgetWithText(TextField, 'sec'), seconds);
+        await tester.tap(find.text(button));
+        await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(saved, expected);
+      });
+    }
   });
 
   group('DefenseCauseSelector', () {

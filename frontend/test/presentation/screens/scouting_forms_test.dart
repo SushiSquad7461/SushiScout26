@@ -451,6 +451,34 @@ void _formTests(_Form form) {
       expect(gameData['died_at_seconds'], 65);
     });
 
+    // No match clock runs in an edit, so "mark now" stored 2:30 each time.
+    testWidgets('asks for the died time, and saves what the scout sets', (
+      tester,
+    ) async {
+      final driver = _FormDriver(tester, form);
+      final report = stored({...form.untouched});
+      await driver.seed(report);
+      await driver.openEdit(report);
+      await driver.goTo('teleop');
+      await driver.tap(find.text('Robot Died / Disabled'));
+      expect(find.text('mark now'), findsNothing);
+
+      await driver.tap(find.text('set time'));
+      await tester.tap(find.text('cancel'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('died at'), findsNothing);
+
+      await driver.tap(find.text('set time'));
+      await tester.enterText(find.widgetWithText(TextField, 'min'), '1');
+      await tester.enterText(find.widgetWithText(TextField, 'sec'), '05');
+      await tester.tap(find.text('set'));
+      await tester.pumpAndSettle();
+      expect(find.text('died at 1:05'), findsOneWidget);
+
+      await driver.finish('save');
+      expect((await driver.savedReport()).gameData['died_at_seconds'], 65);
+    });
+
     testWidgets('unchecking robot died clears the time and the reason', (
       tester,
     ) async {

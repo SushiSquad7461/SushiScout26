@@ -133,7 +133,10 @@ class _PhaseFlashOverlayState extends State<PhaseFlashOverlay>
 /// drift.
 class RobotDiedTimeAndReason extends StatelessWidget {
   final int? diedAtSeconds;
-  final ValueListenable<int> liveSecondsRemaining;
+
+  /// The running match clock. Null in an edit, where no match runs: the scout
+  /// then types the time.
+  final ValueListenable<int>? liveSecondsRemaining;
   final ValueChanged<int> onDiedAtSecondsChanged;
   final TextEditingController reasonController;
 
@@ -155,7 +158,7 @@ class RobotDiedTimeAndReason extends StatelessWidget {
     final result = await showDialog<int>(
       context: context,
       builder: (_) => _DiedTimeDialog(
-        initialSeconds: diedAtSeconds ?? liveSecondsRemaining.value,
+        initialSeconds: diedAtSeconds ?? liveSecondsRemaining?.value,
       ),
     );
     if (result != null) onDiedAtSecondsChanged(result);
@@ -163,14 +166,17 @@ class RobotDiedTimeAndReason extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final clock = liveSecondsRemaining;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (diedAtSeconds == null)
           OutlinedButton.icon(
             icon: const Icon(Icons.timer_outlined),
-            label: const Text('mark now'),
-            onPressed: () => onDiedAtSecondsChanged(liveSecondsRemaining.value),
+            label: Text(clock == null ? 'set time' : 'mark now'),
+            onPressed: () => clock == null
+                ? _editTime(context)
+                : onDiedAtSecondsChanged(clock.value),
           )
         else
           InkWell(
@@ -194,12 +200,12 @@ class RobotDiedTimeAndReason extends StatelessWidget {
   }
 }
 
-/// Closes with the time in seconds, or with null on cancel.
+/// Closes with the time in seconds, or with null on cancel or with no time.
 ///
 /// Owns its controllers, because the fields still use them while the dialog
 /// fades out.
 class _DiedTimeDialog extends StatefulWidget {
-  final int initialSeconds;
+  final int? initialSeconds;
 
   const _DiedTimeDialog({required this.initialSeconds});
 
@@ -208,12 +214,15 @@ class _DiedTimeDialog extends StatefulWidget {
 }
 
 class _DiedTimeDialogState extends State<_DiedTimeDialog> {
-  late final _minutesCtrl = TextEditingController(
-    text: '${widget.initialSeconds ~/ 60}',
-  );
-  late final _secondsCtrl = TextEditingController(
-    text: '${widget.initialSeconds % 60}',
-  );
+  late final _minutesCtrl = _controllerFor((seconds) => seconds ~/ 60);
+  late final _secondsCtrl = _controllerFor((seconds) => seconds % 60);
+
+  TextEditingController _controllerFor(int Function(int seconds) part) {
+    final initial = widget.initialSeconds;
+    return TextEditingController(
+      text: initial == null ? '' : '${part(initial)}',
+    );
+  }
 
   @override
   void dispose() {
@@ -252,6 +261,10 @@ class _DiedTimeDialogState extends State<_DiedTimeDialog> {
         ),
         FilledButton(
           onPressed: () {
+            if (_minutesCtrl.text.isEmpty && _secondsCtrl.text.isEmpty) {
+              Navigator.pop(context);
+              return;
+            }
             final minutes = int.tryParse(_minutesCtrl.text) ?? 0;
             final seconds = int.tryParse(_secondsCtrl.text) ?? 0;
             final total = (minutes * 60 + seconds).clamp(

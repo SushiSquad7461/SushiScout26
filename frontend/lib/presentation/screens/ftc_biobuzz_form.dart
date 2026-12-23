@@ -504,7 +504,9 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
                   ),
                   child: RobotDiedTimeAndReason(
                     diedAtSeconds: _diedAtSeconds,
-                    liveSecondsRemaining: _timerController.secondsRemaining,
+                    liveSecondsRemaining: _isEditing
+                        ? null
+                        : _timerController.secondsRemaining,
                     onDiedAtSecondsChanged: (s) =>
                         setState(() => _diedAtSeconds = s),
                     reasonController: _diedReasonCtrl,
