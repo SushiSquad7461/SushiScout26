@@ -131,15 +131,28 @@ A release build of the web app has minified code. To get readable stack traces:
 A report contains no error text from the server and no scouting data. Read the
 full text of a server error in the Firebase logs.
 
-### Firestore rules tests
+### Tests that need the Firestore emulator
 
-The emulator needs JDK 21 or later.
+The emulator needs JDK 21 or later. Run these commands from the repo root.
+
+This suite checks the security rules in `firestore.rules`:
 
 ```bash
-cd test/firestore-rules && npm install && cd ../..
+cd test/firestore-rules && npm ci && cd ../..
 firebase emulators:exec --only firestore \
   "cd test/firestore-rules && ./node_modules/.bin/jest --runInBand"
 ```
+
+These tests make membership changes and Sheets exports at the same moment.
+Without the emulator, pytest skips them.
+
+```bash
+firebase emulators:exec --only firestore --project demo-sushiscout \
+  "cd functions && ./venv/bin/python -m pytest tests/test_membership_emulator.py tests/test_sheet_lease_emulator.py"
+```
+
+On Windows, use `.\node_modules\.bin\jest` and
+`.\venv\Scripts\python` in these commands.
 
 ## Web app and iOS install without the App Store
 

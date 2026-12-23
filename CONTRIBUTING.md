@@ -70,6 +70,14 @@ source venv/Scripts/activate    # Activate the venv first
 python -m pytest tests/ -v      # Run tests
 ```
 
+pytest skips the tests that need the Firestore emulator.
+
+### Firestore rules and emulator tests
+
+Run these tests if you change `firestore.rules`, a membership callable, or
+the Sheets lease. The [README](README.md#tests-that-need-the-firestore-emulator)
+has the commands. CI also runs them on each pull request.
+
 ## Code Generation
 
 Riverpod uses code generation. After you change an annotated provider, run
