@@ -225,6 +225,27 @@ competition.
 - The person who creates a team is its owner. A team has exactly one owner.
 - When a person is removed, the invite code changes too.
 
+### App versions
+
+Only a compatible version of the app can sync. Version 1.0.0 is not
+compatible with earlier versions.
+
+- An earlier version cannot join a team, create a team, or upload a report.
+- If a later release is not compatible with 1.0.0, the older app shows an
+  "Update SushiScout" screen.
+
+When you deploy version 1.0.0 for the first time, use this order. Do it when
+no person is scouting:
+
+1. Deploy the functions.
+2. Deploy the web app, and publish the Android and Windows apps.
+3. Deploy the Firestore rules.
+
+If you deploy the rules first, the server refuses every report from the web
+app until you deploy the new web app. The scout sees "Match Saved!" first. The
+web app then shows a warning, but it loses the report when the scout closes the
+app. The Android and Windows apps up to version 1.0.0-rc.2 show no warning.
+
 ### Offline Support
 
 Firestore is the app's only data store, on every platform.

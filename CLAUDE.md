@@ -83,6 +83,8 @@ match list and the connection-status widgets share this subscription.
   `eventId` field (this collection was recently refactored out of a
   subcollection)
 - `tba_cache` — cached Blue Alliance API responses, with a 24-hour TTL
+- `config/app` — one document. `minSyncVersion` is the oldest sync version
+  that can write. If the document does not exist, the minimum is 1.
 - `sheet_leases` — server-only locks for the Sheets export. No rule names
   this collection, so clients cannot read it or write it.
 
@@ -284,6 +286,28 @@ or fewer.
 - A Riverpod provider that must react to state changes needs
   `overrideWith((ref) =>)`. Do not use `overrideWithValue()` for this
   case.
+- **Only a compatible app version can sync.** `syncVersion` in
+  `lib/core/sync_version.dart` is not the app version. 1.0.0 is sync
+  version 1, and older apps have none. Do not remove these parts:
+  - Each match and event write carries `syncStamp()`: `syncVersion`, and
+    `syncedAt` as a server timestamp. The rules refuse a write without
+    them. `syncedAt` must equal `request.time`, because a merge write from
+    an old app keeps the `syncVersion` that the last app stored.
+  - `create_team` and `join_team` refuse an old app with `UNIMPLEMENTED`.
+    Do not use `FAILED_PRECONDITION`. Installed apps show that code as
+    "can't leave the team".
+  - `UpdateRequiredScreen` replaces the app when `config/app` has a higher
+    minimum. The apps from before 1.0.0 do not have this screen.
+
+  This check keeps old data shapes out. It is not a security check. The
+  rules cannot check the version of a delete or a read.
+- **To raise the sync version**, do these steps between events:
+  1. Increase `syncVersion`, and release the app on every platform.
+  2. Set `minSyncVersion` in `config/app` to the new number. Use the
+     Firebase console.
+
+  A report that an old app saved offline keeps the old number. The server
+  refuses it, and the scout loses it. Ask the scouts to upload first.
 - A Firestore composite query (`teamId` + `eventId` + `isDeleted` +
   `createdAt`) may need a composite index. Deploy indexes with
   `firebase deploy --only firestore:indexes`.
@@ -387,9 +411,9 @@ or fewer.
 ## Testing
 
 - Run `flutter test` from `frontend/` to run the full Dart suite
-  (currently 650 tests). The repository tests use `fake_cloud_firestore`.
+  (currently 661 tests). The repository tests use `fake_cloud_firestore`.
 - Run `./venv/bin/python -m pytest tests/` from `functions/` to run the
-  Python suite (currently 242 tests). Ten of these tests need the Firestore
+  Python suite (currently 244 tests). Ten of these tests need the Firestore
   emulator, and pytest skips them without it. They make calls overlap, which
   the in-memory fakes cannot do. CI does not run them. After you change a
   membership callable or the Sheets lease, run them from the repo root:
@@ -398,7 +422,7 @@ or fewer.
   tests/test_sheet_lease_emulator.py"`.
 - The Firestore emulator needs JDK 21 or later. If it does not start, check
   `java -version` and set `JAVA_HOME`.
-- The Firestore rules have an automated isolation suite (49 tests). Run
+- The Firestore rules have an automated isolation suite (57 tests). Run
   it with `firebase emulators:exec --only firestore "cd
   test/firestore-rules && ./node_modules/.bin/jest --runInBand"`, from
   the repo root. Do not run `npm test` inside `emulators:exec` — that

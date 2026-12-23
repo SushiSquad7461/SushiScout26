@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:frontend/core/sync_version.dart';
 import 'package:frontend/data/repositories/firestore_repository.dart';
 import 'package:frontend/data/models/match_report.dart';
 
@@ -57,6 +58,33 @@ void main() {
     when(mockEventDocRef.set(any, any)).thenAnswer((_) async {});
 
     repo = FirestoreRepository(mockFirestore, teamId: teamId);
+  });
+
+  // The rules refuse a match or event write without these fields.
+  group('sync stamp', () {
+    void expectStamp(Object? payload) {
+      final data = payload as Map<String, dynamic>;
+      expect(data['syncVersion'], syncVersion);
+      expect(data['syncedAt'], FieldValue.serverTimestamp());
+    }
+
+    test('is on every match write', () async {
+      await repo.createMatch(eventId, match);
+      await repo.updateMatch(eventId, match);
+      await repo.trashMatch(eventId, match.id);
+      await repo.restoreMatch(eventId, match.id);
+
+      final payloads = verify(mockMatchDocRef.set(captureAny, any)).captured;
+      expect(payloads, hasLength(4));
+      payloads.forEach(expectStamp);
+    });
+
+    test('is on an event that the app creates', () async {
+      when(mockEventSnapshot.exists).thenReturn(false);
+      await repo.createMatch(eventId, match);
+
+      expectStamp(verify(mockEventDocRef.set(captureAny, any)).captured.single);
+    });
   });
 
   group('write payloads', () {

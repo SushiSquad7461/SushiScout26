@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import '../../core/auth/auth_exceptions.dart';
+import '../../core/sync_version.dart';
 import '../models/team.dart';
 
 class TeamRepository {
@@ -24,6 +25,7 @@ class TeamRepository {
       final result = await callable.call<dynamic>({
         'name': name,
         'isMasterTeam': isMasterTeam,
+        'syncVersion': syncVersion,
       });
       return _teamFromCallable(result.data);
     } on FirebaseFunctionsException catch (e) {
@@ -38,7 +40,10 @@ class TeamRepository {
   }) async {
     try {
       final callable = _functions.httpsCallable('join_team');
-      final result = await callable.call<dynamic>({'inviteCode': inviteCode});
+      final result = await callable.call<dynamic>({
+        'inviteCode': inviteCode,
+        'syncVersion': syncVersion,
+      });
       return _teamFromCallable(result.data);
     } on FirebaseFunctionsException catch (e) {
       _mapFunctionsError(e);

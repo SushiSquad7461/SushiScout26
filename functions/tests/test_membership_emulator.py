@@ -62,7 +62,7 @@ class TestMembershipOnEmulator(unittest.TestCase):
         start, results = threading.Barrier(len(calls)), [None] * len(calls)
 
         def work(i, name, person, data):
-            req = Mock(data=data, auth=Mock(uid=self.uid(person)))
+            req = Mock(data={'syncVersion': 1, **data}, auth=Mock(uid=self.uid(person)))
             req.auth.token = {'teams': {self.team_id: 'admin'}}
             start.wait()
             try:
