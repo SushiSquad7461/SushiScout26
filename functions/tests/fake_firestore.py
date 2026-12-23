@@ -3,11 +3,14 @@
 A MagicMock accepts any write, so it cannot show what a write leaves behind.
 That hid a real bug: `set(..., merge=True)` merges nested maps, so a team that
 was popped from `teamMemberships` stayed in the stored document. This fake
-applies merge, DELETE_FIELD, and Increment the way Firestore does."""
+applies merge, DELETE_FIELD, and Increment the way Firestore does. It also
+checks write preconditions, but it cannot show a transaction conflict. For
+those, see test_membership_emulator.py."""
 
 import copy
 import itertools
 
+from google.api_core.exceptions import AlreadyExists, FailedPrecondition, NotFound
 from google.cloud.firestore_v1 import DELETE_FIELD, SERVER_TIMESTAMP, Increment
 
 
@@ -37,6 +40,8 @@ class _Snapshot:
         self.id = ref.id
         self.exists = data is not None
         self._data = copy.deepcopy(data)
+        # The fake keeps no clock. "Not updated" means "holds the same data".
+        self.update_time = copy.deepcopy(data)
 
     def to_dict(self):
         return copy.deepcopy(self._data)
@@ -61,7 +66,7 @@ class _Document:
 
     def update(self, data):
         if self.path not in self._db.docs:
-            raise LookupError(f'No document to update: {self.path}')
+            raise NotFound(self.path)
         for key, value in data.items():
             current = self._db.docs[self.path]
             if value is DELETE_FIELD:
@@ -101,24 +106,43 @@ class _Query:
 
 
 class _Writes:
-    """A batch or a transaction: writes apply together, on commit."""
+    """A batch or a transaction: writes apply together, on commit, and none of
+    them apply if a precondition fails."""
 
-    def __init__(self):
-        self._writes = []
+    def __init__(self, db):
+        self._db, self._checks, self._writes = db, [], []
+
+    def create(self, ref, data):
+        def check():
+            if ref.path in self._db.docs:
+                raise AlreadyExists(ref.path)
+        self._checks.append(check)
+        self.set(ref, data)
 
     def set(self, ref, data, merge=False):
         self._writes.append(lambda: ref.set(data, merge=merge))
 
-    def update(self, ref, data):
+    def update(self, ref, data, option=None):
+        self._expect(ref, {'exists': True, **(option or {})})
         self._writes.append(lambda: ref.update(data))
 
-    def delete(self, ref):
+    def delete(self, ref, option=None):
+        self._expect(ref, option or {})
         self._writes.append(ref.delete)
 
+    def _expect(self, ref, option):
+        def check():
+            stored = self._db.docs.get(ref.path)
+            if option.get('exists') and stored is None:
+                raise NotFound(ref.path)
+            if 'last_update_time' in option and stored != option['last_update_time']:
+                raise FailedPrecondition(ref.path)
+        self._checks.append(check)
+
     def commit(self):
-        for write in self._writes:
-            write()
-        self._writes = []
+        for step in self._checks + self._writes:
+            step()
+        self._checks, self._writes = [], []
 
 
 class FakeFirestore:
@@ -130,10 +154,14 @@ class FakeFirestore:
         return _Query(self, name)
 
     def batch(self):
-        return _Writes()
+        return _Writes(self)
 
     def transaction(self):
-        return _Writes()
+        return _Writes(self)
+
+    @staticmethod
+    def write_option(**option):
+        return option
 
 
 def fake_transactional(fn):

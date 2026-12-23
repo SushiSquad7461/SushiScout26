@@ -10,7 +10,8 @@ import time
 from firebase_functions import https_fn, firestore_fn, logger, options
 from firebase_admin import initialize_app, firestore, auth as fb_auth
 from google.api_core.exceptions import (
-    Aborted, GoogleAPIError, RetryError, ServerError, TooManyRequests)
+    Aborted, AlreadyExists, FailedPrecondition, GoogleAPIError, NotFound,
+    RetryError, ServerError, TooManyRequests)
 from google.auth.exceptions import GoogleAuthError, TransportError
 from googleapiclient.errors import HttpError
 from httplib2 import ServerNotFoundError
@@ -501,26 +502,42 @@ def join_team(req: https_fn.CallableRequest) -> dict:
     uid = req.auth.uid
     db = get_db()
 
+    invalid_code = https_fn.HttpsError(
+        https_fn.FunctionsErrorCode.NOT_FOUND, "Invalid invite code")
+    already_member = https_fn.HttpsError(
+        https_fn.FunctionsErrorCode.ALREADY_EXISTS, "Already a member of this team")
+
     teams = list(db.collection('teams').where('inviteCode', '==', code).limit(1).get())
     if not teams:
-        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "Invalid invite code")
-    team_doc = teams[0]
-    team_id = team_doc.id
-    team = team_doc.to_dict() or {}
-
+        raise invalid_code
+    team_id = teams[0].id
     team_ref = db.collection('teams').document(team_id)
     member_ref = team_ref.collection('members').document(uid)
     if member_ref.get().exists:
-        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.ALREADY_EXISTS, "Already a member of this team")
+        raise already_member
+    # Check the code again, and keep this read after the member read.
+    # remove_team_member deletes the member document and changes the code in
+    # one commit. If that commit is what cleared the member document, this read
+    # finds the new code, and the removed person does not get back in.
+    team = team_ref.get().to_dict() or {}
+    if team.get('inviteCode') != code:
+        raise invalid_code
 
     batch = db.batch()
-    batch.set(member_ref, {'role': 'member', 'userId': uid, 'joinedAt': firestore.SERVER_TIMESTAMP})
+    # `create` fails if the document exists, so a double tap counts once. Do
+    # not use a transaction that reads the team: a whole team joins at the same
+    # time, and the calls would block each other.
+    batch.create(member_ref, {'role': 'member', 'userId': uid,
+                              'joinedAt': firestore.SERVER_TIMESTAMP})
     batch.update(team_ref, {'memberCount': firestore.Increment(1)})
     # A removed member who has the new code was invited back.
     batch.delete(team_ref.collection('removedMembers').document(uid))
     batch.set(db.collection('users').document(uid),
               {'currentTeamId': team_id, 'teamMemberships': {team_id: 'member'}}, merge=True)
-    batch.commit()
+    try:
+        batch.commit()
+    except AlreadyExists:
+        raise already_member
 
     _sync_team_claims(db, uid)
     return {'teamId': team_id, 'name': team.get('name'), 'inviteCode': code,
@@ -558,32 +575,43 @@ def leave_team(req: https_fn.CallableRequest) -> dict:
     db = get_db()
 
     team_ref = db.collection('teams').document(team_id)
-    team_snap = team_ref.get()
-    if not team_snap.exists:
-        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "Team not found")
-    team = team_snap.to_dict() or {}
-
     member_ref = team_ref.collection('members').document(uid)
-    member_snap = member_ref.get()
-    if not member_snap.exists:
-        raise https_fn.HttpsError(https_fn.FunctionsErrorCode.PERMISSION_DENIED, "Not a member of this team")
-    if (member_snap.to_dict() or {}).get('role') == 'admin':
-        admins = list(team_ref.collection('members').where('role', '==', 'admin').get())
-        if len(admins) <= 1:
-            raise https_fn.HttpsError(https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
-                                      "The last admin cannot leave the team")
-
     user_ref = db.collection('users').document(uid)
-    user_update = _user_without_team(user_ref.get(), team_id)
 
-    batch = db.batch()
-    batch.delete(member_ref)
-    batch.update(team_ref, {'memberCount': firestore.Increment(-1)})
-    batch.set(user_ref, user_update, merge=True)
-    batch.commit()
+    for _ in range(5):
+        # Read the team before the admins. See the precondition below.
+        team_snap = team_ref.get()
+        if not team_snap.exists:
+            raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "Team not found")
+        member_snap = member_ref.get()
+        if not member_snap.exists:
+            raise https_fn.HttpsError(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                                      "Not a member of this team")
+        team_unchanged = None
+        if _is_admin_record(member_snap):
+            admins = list(team_ref.collection('members').where('role', '==', 'admin').get())
+            if len(admins) <= 1:
+                raise https_fn.HttpsError(https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+                                          "The last admin cannot leave the team")
+            # Every departure changes the team document. If another admin left
+            # after the read above, this commit fails, so both cannot leave.
+            team_unchanged = db.write_option(last_update_time=team_snap.update_time)
+        user_update = _user_without_team(user_ref.get(), team_id)
 
-    _sync_team_claims(db, uid)
-    return {'success': True, 'currentTeamId': user_update['currentTeamId']}
+        batch = db.batch()
+        # The precondition makes a double tap count once.
+        batch.delete(member_ref, option=db.write_option(exists=True))
+        batch.update(team_ref, {'memberCount': firestore.Increment(-1)}, option=team_unchanged)
+        batch.set(user_ref, user_update, merge=True)
+        try:
+            batch.commit()
+        except (FailedPrecondition, NotFound):
+            continue  # another change came first, so check everything again
+        _sync_team_claims(db, uid)
+        return {'success': True, 'currentTeamId': user_update['currentTeamId']}
+
+    raise https_fn.HttpsError(https_fn.FunctionsErrorCode.ABORTED,
+                              "The team is busy. Try again in a moment.")
 
 
 def _unique_invite_code(db) -> str:
@@ -696,6 +724,16 @@ def _require_admin_of_team(req: https_fn.CallableRequest) -> str:
     return team_id
 
 
+def _member_argument(req: https_fn.CallableRequest) -> str:
+    """The request's userId. It becomes a document id and an Auth uid."""
+    user_id = req.data.get('userId')
+    if (not isinstance(user_id, str) or not user_id or '/' in user_id
+            or len(user_id) > 128):
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Missing or invalid userId")
+    return user_id
+
+
 @https_fn.on_call()
 def list_team_members(req: https_fn.CallableRequest) -> dict:
     """List a team's members with names. Admin-only.
@@ -737,10 +775,7 @@ def remove_team_member(req: https_fn.CallableRequest) -> dict:
         refuse that token's writes, and its reads of the new invite code.
       - The entry in their user document. See _user_without_team."""
     team_id = _require_admin_of_team(req)
-    user_id = req.data.get('userId')
-    if not isinstance(user_id, str) or not user_id or '/' in user_id:
-        raise https_fn.HttpsError(
-            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Missing or invalid userId")
+    user_id = _member_argument(req)
     if user_id == req.auth.uid:
         raise https_fn.HttpsError(
             https_fn.FunctionsErrorCode.FAILED_PRECONDITION,

@@ -10,7 +10,7 @@ with patch('firebase_admin.initialize_app'):
 
 from firebase_functions import https_fn  # noqa: E402
 
-from tests.fake_firestore import FakeFirestore, fake_transactional  # noqa: E402
+from tests.fake_firestore import FakeFirestore, _Query, fake_transactional  # noqa: E402
 
 
 def _req(uid, data):
@@ -82,28 +82,59 @@ class TestCreateTeam(unittest.TestCase):
 class TestJoinTeam(unittest.TestCase):
     def setUp(self):
         main._db = None
+        self.db = FakeFirestore({
+            'teams/team_x': {'name': '254', 'inviteCode': 'ABC123', 'memberCount': 1},
+            'teams/team_x/members/uid1': {'role': 'admin'},
+        })
+        patcher = patch('main.get_db', return_value=self.db)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = patch('main._set_team_claims')
+        self.claims = patcher.start()
+        self.addCleanup(patcher.stop)
 
-    @patch('main._set_team_claims')
-    @patch('main.get_db')
-    def test_rejects_when_already_member(self, mock_db, mock_claims):
-        db = mock_db.return_value
-        team_doc = Mock(id='team_x')
-        team_doc.to_dict.return_value = {'name': 'X', 'memberCount': 2}
-        db.collection.return_value.where.return_value.limit.return_value.get.return_value = [team_doc]
-        # member doc already exists -> ALREADY_EXISTS
-        db.collection.return_value.document.return_value.collection.return_value.document.return_value.get.return_value = Mock(exists=True)
+    def join(self, uid, code):
+        return main.join_team.__wrapped__.__wrapped__(_req(uid, {'inviteCode': code}))
 
-        with self.assertRaises(https_fn.HttpsError):
-            main.join_team.__wrapped__.__wrapped__(_req('uid1', {'inviteCode': 'ABC123'}))
-        mock_claims.assert_not_called()
+    def test_joins_and_counts_the_new_member(self):
+        result = self.join('uid2', 'abc123')
+        self.assertEqual((result['teamId'], result['memberCount']), ('team_x', 2))
+        self.assertEqual(self.db.docs['teams/team_x']['memberCount'], 2)
+        self.assertEqual(self.db.docs['teams/team_x/members/uid2']['role'], 'member')
+        self.claims.assert_called_once_with('uid2', {'team_x': 'member'})
 
-    @patch('main._set_team_claims')
-    @patch('main.get_db')
-    def test_invalid_code_raises(self, mock_db, mock_claims):
-        db = mock_db.return_value
-        db.collection.return_value.where.return_value.limit.return_value.get.return_value = []
-        with self.assertRaises(https_fn.HttpsError):
-            main.join_team.__wrapped__.__wrapped__(_req('uid1', {'inviteCode': 'NOPE00'}))
+    def test_rejects_when_already_member(self):
+        with self.assertRaises(https_fn.HttpsError) as cm:
+            self.join('uid1', 'ABC123')
+        self.assertEqual(cm.exception.code, https_fn.FunctionsErrorCode.ALREADY_EXISTS)
+        self.assertEqual(self.db.docs['teams/team_x']['memberCount'], 1)
+        self.claims.assert_not_called()
+
+    def test_invalid_code_raises(self):
+        with self.assertRaises(https_fn.HttpsError) as cm:
+            self.join('uid2', 'NOPE00')
+        self.assertEqual(cm.exception.code, https_fn.FunctionsErrorCode.NOT_FOUND)
+
+    def test_old_code_fails_if_a_removal_changes_it_during_the_join(self):
+        """The removed person knows the old code. If the join trusts its first
+        look at the code, they get back in and the marker is deleted."""
+        self.db.docs['teams/team_x/members/bob'] = {'role': 'member'}
+        real_get = _Query.get
+
+        def removal_commits_after_the_code_lookup(query, **kwargs):
+            found = real_get(query, **kwargs)
+            del self.db.docs['teams/team_x/members/bob']
+            self.db.docs['teams/team_x']['inviteCode'] = 'NEWCODE1'
+            self.db.docs['teams/team_x/removedMembers/bob'] = {'removedBy': 'uid1'}
+            return found
+
+        with patch.object(_Query, 'get', removal_commits_after_the_code_lookup):
+            with self.assertRaises(https_fn.HttpsError) as cm:
+                self.join('bob', 'ABC123')
+        self.assertEqual(cm.exception.code, https_fn.FunctionsErrorCode.NOT_FOUND)
+        self.assertNotIn('teams/team_x/members/bob', self.db.docs)
+        self.assertIn('teams/team_x/removedMembers/bob', self.db.docs)
+        self.claims.assert_not_called()
 
 
 class TestLeaveTeam(unittest.TestCase):
@@ -113,20 +144,16 @@ class TestLeaveTeam(unittest.TestCase):
     @patch('main._set_team_claims')
     @patch('main.get_db')
     def test_last_admin_cannot_leave(self, mock_db, mock_claims):
-        db = mock_db.return_value
-        team_ref = MagicMock()
-        team_ref.get.return_value = Mock(exists=True, **{'to_dict.return_value': {'memberCount': 2}})
-        member_snap = Mock(exists=True)
-        member_snap.to_dict.return_value = {'role': 'admin'}
-        team_ref.collection.return_value.document.return_value.get.return_value = member_snap
-        # Only one admin in the members subcollection -> leaving is blocked,
-        # even though memberCount (2) would have passed the old buggy check.
-        admin_doc = Mock()
-        team_ref.collection.return_value.where.return_value.get.return_value = [admin_doc]
-        db.collection.return_value.document.return_value = team_ref
-
-        with self.assertRaises(https_fn.HttpsError):
+        # memberCount is 2, but only one of the two is an admin.
+        db = mock_db.return_value = FakeFirestore({
+            'teams/team_x': {'memberCount': 2},
+            'teams/team_x/members/uid1': {'role': 'admin'},
+            'teams/team_x/members/uid2': {'role': 'member'},
+        })
+        with self.assertRaises(https_fn.HttpsError) as cm:
             main.leave_team.__wrapped__.__wrapped__(_req('uid1', {'teamId': 'team_x'}))
+        self.assertEqual(cm.exception.code, https_fn.FunctionsErrorCode.FAILED_PRECONDITION)
+        self.assertIn('teams/team_x/members/uid1', db.docs)
         mock_claims.assert_not_called()
 
     @patch('main._set_team_claims')
