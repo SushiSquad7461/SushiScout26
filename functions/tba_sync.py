@@ -7,6 +7,8 @@ import requests
 import os
 from datetime import datetime, timedelta
 
+from services import monitoring
+
 _db = None
 
 CACHE_TTL_HOURS = 24
@@ -26,6 +28,7 @@ def _get_db():
 
 
 @https_fn.on_call(secrets=["TBA_API_KEY"])
+@monitoring.monitored
 def fetch_event_schedule(req: https_fn.CallableRequest) -> any:
     """
     Syncs FRC event data from The Blue Alliance (TBA).

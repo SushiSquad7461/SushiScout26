@@ -664,3 +664,16 @@ class TestSetTeamSheetCredentialFailure(unittest.TestCase):
         )
         self.assertNotIn('Share it as Editor', ctx.exception.message)
         mock_get_db.return_value.collection.return_value.document.return_value.set.assert_not_called()
+
+    @patch.object(main, '_is_admin_record', Mock(return_value=True))
+    @patch('services.sheets_service.get_sheets_service')
+    @patch.object(main, 'get_db')
+    @patch.object(main.monitoring, 'report')
+    def test_an_unexpected_failure_reaches_sentry(self, report, _db, mock_get_svc):
+        failure = AttributeError('a bug in the check')
+        mock_get_svc.return_value.verify_write_access.side_effect = failure
+
+        with self.assertRaises(main.https_fn.HttpsError):
+            main.set_team_sheet.__wrapped__.__wrapped__(self._req())
+
+        report.assert_called_once_with(failure)

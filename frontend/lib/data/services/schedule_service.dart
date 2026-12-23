@@ -1,6 +1,7 @@
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/logger.dart';
+import '../../core/tracing.dart';
 
 final scheduleServiceProvider = Provider<ScheduleService>((ref) {
   return ScheduleService();
@@ -23,7 +24,7 @@ class ScheduleService {
   final Logger _logger = const Logger('SCHEDULE');
 
   ScheduleService({FirebaseFunctions? functions})
-      : _functions = functions ?? FirebaseFunctions.instance;
+    : _functions = functions ?? FirebaseFunctions.instance;
 
   /// Resolve the callable function name and param key for a program type.
   /// FTC uses the FIRST Events API (`eventCode`); everything else uses TBA
@@ -44,14 +45,20 @@ class ScheduleService {
   }) async {
     final config = callableConfigFor(programType);
 
-    _logger.i('Fetching $programType schedule for $eventCode');
+    _logger.i(
+      'Fetching a schedule',
+      data: {'programType': programType, 'eventCode': eventCode},
+    );
 
     try {
       final callable = _functions.httpsCallable(config.functionName);
-      final result = await callable
-          .call<Map<String, dynamic>>({config.paramKey: eventCode});
+      final result = await traced(
+        config.functionName,
+        'function.call',
+        () => callable.call<Map<String, dynamic>>({config.paramKey: eventCode}),
+      );
       final data = Map<String, dynamic>.from(result.data);
-      _logger.i('Schedule fetch result: $data');
+      _logger.i('Fetched a schedule', data: data);
       return data;
     } on FirebaseFunctionsException catch (e) {
       _logger.e('Schedule fetch failed', error: e);

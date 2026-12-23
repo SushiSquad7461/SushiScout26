@@ -286,6 +286,21 @@ or fewer.
 - A Riverpod provider that must react to state changes needs
   `overrideWith((ref) =>)`. Do not use `overrideWithValue()` for this
   case.
+- **Sentry reports must hold no personal data and no scouting data.** This
+  rule applies to the app and to the functions:
+  - `Logger.i`, `w`, `e`, and `f` send their `message` to Sentry. Keep it a
+    fixed text. Put values in `data`, which stays on the device.
+  - `configureSentry` turns off print breadcrumbs. Release builds otherwise
+    attach `debugPrint` lines, and some of them quote raw error text.
+  - The SDK also catches errors that the app does not. `beforeSend` in
+    `configureSentry` removes their text. On web, a second SDK in JavaScript
+    skips that filter, so `dropJavaScriptErrorText` covers it. Keep both.
+  - A native crash on Android or iOS passes neither filter.
+  - `functions/services/monitoring.py` runs the SDK with no integrations. Do
+    not turn on the logging integration. `firebase-functions` logs each crash
+    with its text.
+  - Put `@monitoring.monitored` below the Firebase decorator on each new
+    function. `tests/test_monitoring.py` fails without it.
 - **Only a compatible app version can sync.** `syncVersion` in
   `lib/core/sync_version.dart` is not the app version. 1.0.0 is sync
   version 1, and older apps have none. Do not remove these parts:
@@ -422,9 +437,9 @@ or fewer.
 ## Testing
 
 - Run `flutter test` from `frontend/` to run the full Dart suite
-  (currently 661 tests). The repository tests use `fake_cloud_firestore`.
+  (currently 671 tests). The repository tests use `fake_cloud_firestore`.
 - Run `./venv/bin/python -m pytest tests/` from `functions/` to run the
-  Python suite (currently 246 tests). Ten of these tests need the Firestore
+  Python suite (currently 261 tests). Ten of these tests need the Firestore
   emulator, and pytest skips them without it. They make calls overlap, which
   the in-memory fakes cannot do. CI does not run them. After you change a
   membership callable or the Sheets lease, run them from the repo root:

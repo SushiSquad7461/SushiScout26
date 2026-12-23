@@ -7,6 +7,8 @@ import requests
 import os
 from datetime import datetime, timedelta
 
+from services import monitoring
+
 _db = None
 
 CACHE_TTL_HOURS = 24
@@ -35,6 +37,7 @@ def _get_ftc_season():
 
 
 @https_fn.on_call(secrets=["FTC_API_USERNAME", "FTC_API_KEY"])
+@monitoring.monitored
 def fetch_ftc_schedule(req: https_fn.CallableRequest) -> dict:
     """Fetch FTC match schedule from the FIRST Tech Challenge Events API.
 

@@ -16,8 +16,11 @@ from google.auth.exceptions import GoogleAuthError, TransportError
 from googleapiclient.errors import HttpError
 from httplib2 import ServerNotFoundError
 
+from services import monitoring
+
 # Initialize Firebase Admin
 initialize_app()
+monitoring.init()
 
 # Failures that a retry usually clears. `retry=True` on the Firestore trigger
 # would be the natural home for this, but firebase-functions 0.7.0 does not
@@ -234,6 +237,7 @@ def _export_documents(spreadsheet_id: str, tab: str, event_id: str, team_id: str
                     report_id, {**data, 'programType': program_type}))
             except Exception as e:
                 logger.error(f"Failed to sync report {report_id}: {e}")
+                monitoring.report(e)
                 unreadable.add(key)
     # A report we cannot convert keeps the row it has.
     for key in unreadable:
@@ -362,6 +366,7 @@ def sync_report_to_sheets(event_id: str, report_id: str, report_data: dict) -> N
     # the Sheets quota, which refills once per minute.
     timeout_sec=540,
 )
+@monitoring.monitored
 def on_match_written(event: firestore_fn.Event):
     """Trigger when a match report is created, updated, or deleted in Firestore."""
     report_id = event.params['reportId']
@@ -505,6 +510,7 @@ def _sync_team_claims(db, uid: str) -> None:
 
 
 @https_fn.on_call()
+@monitoring.monitored
 def create_team(req: https_fn.CallableRequest) -> dict:
     """Create a team, make the caller its owner, and set their claim."""
     if not req.auth:
@@ -547,6 +553,7 @@ def create_team(req: https_fn.CallableRequest) -> dict:
 
 
 @https_fn.on_call()
+@monitoring.monitored
 def join_team(req: https_fn.CallableRequest) -> dict:
     """Join a team by invite code. The code is verified server-side — it is
     the only proof of authorization, so this must never be a client write."""
@@ -651,6 +658,7 @@ def _retry_on_conflict(attempt):
 
 
 @https_fn.on_call()
+@monitoring.monitored
 def leave_team(req: https_fn.CallableRequest) -> dict:
     """Leave a team. The owner must transfer the team first, so that a team
     always has somebody who can manage it."""
@@ -711,6 +719,7 @@ def _unique_invite_code(db) -> str:
 
 
 @https_fn.on_call()
+@monitoring.monitored
 def regenerate_invite_code(req: https_fn.CallableRequest) -> dict:
     """Rotate a team's invite code. Admin-only, server-side.
 
@@ -820,6 +829,7 @@ def _member_argument(req: https_fn.CallableRequest) -> str:
 
 
 @https_fn.on_call()
+@monitoring.monitored
 def list_team_members(req: https_fn.CallableRequest) -> dict:
     """List a team's members with names. Admin-only.
 
@@ -849,6 +859,7 @@ def list_team_members(req: https_fn.CallableRequest) -> dict:
 
 
 @https_fn.on_call()
+@monitoring.monitored
 def remove_team_member(req: https_fn.CallableRequest) -> dict:
     """Remove another person from a team. Admin-only, and only the owner can
     remove an admin.
@@ -932,6 +943,7 @@ def remove_team_member(req: https_fn.CallableRequest) -> dict:
 
 
 @https_fn.on_call()
+@monitoring.monitored
 def set_team_member_role(req: https_fn.CallableRequest) -> dict:
     """Make a member an admin, or an admin a member. Owner-only.
 
@@ -974,6 +986,7 @@ def set_team_member_role(req: https_fn.CallableRequest) -> dict:
 
 
 @https_fn.on_call()
+@monitoring.monitored
 def transfer_team_ownership(req: https_fn.CallableRequest) -> dict:
     """Give a team to another member. Owner-only.
 
@@ -1081,6 +1094,7 @@ def _claim_sheet_for_team(db, team_id: str, sheet_id: str) -> bool:
     memory=options.MemoryOption.MB_512,
     concurrency=1,
 )
+@monitoring.monitored
 def set_team_sheet(req: https_fn.CallableRequest) -> dict:
     """Point a team's Sheets export at a spreadsheet the team owns.
 
@@ -1120,6 +1134,10 @@ def set_team_sheet(req: https_fn.CallableRequest) -> dict:
     except Exception as e:
         # Not a sharing problem, so do not say "share it as Editor".
         logger.error(f"Could not check sheet {sheet_id} for team {team_id}: {e}")
+        # Google's refusal of a file is normal. Anything else can be our fault,
+        # and the HttpsError below would hide it from Sentry.
+        if not (isinstance(e, HttpError) or _is_transient(e)):
+            monitoring.report(e)
         if _is_transient(e):
             raise https_fn.HttpsError(
                 code=https_fn.FunctionsErrorCode.UNAVAILABLE,
@@ -1181,6 +1199,7 @@ def set_team_sheet(req: https_fn.CallableRequest) -> dict:
     # Normally a few seconds. The rest is for the lease and the Sheets quota.
     timeout_sec=300,
 )
+@monitoring.monitored
 def backfill_event_to_sheets(req: https_fn.CallableRequest) -> dict:
     """Make the event's tab agree with Firestore, in one batch.
 

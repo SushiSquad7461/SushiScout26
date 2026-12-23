@@ -228,7 +228,10 @@ class FirestoreRepository implements ScoutingRepository {
       // ancillary read must not be allowed to block a save longer than that.
       docSnapshot = await eventDoc.get().timeout(const Duration(seconds: 5));
     } on TimeoutException {
-      _logger.w('Event $eventId read timed out; using fallback programType');
+      _logger.w(
+        'Event read timed out; using fallback programType',
+        data: {'eventId': eventId},
+      );
       return fallbackProgramType;
     } on FirebaseException catch (e, stackTrace) {
       // This read exists only to double-check a programType the caller
@@ -244,8 +247,9 @@ class FirestoreRepository implements ScoutingRepository {
       // remotely, and a wrong guess would risk clobbering its real fields).
       if (e.code == 'unavailable') {
         _logger.w(
-          'Event $eventId not cached and client is offline; using fallback programType',
+          'Event not cached and client is offline; using fallback programType',
           error: e,
+          data: {'eventId': eventId},
         );
         return fallbackProgramType;
       }
@@ -261,7 +265,7 @@ class FirestoreRepository implements ScoutingRepository {
       return Event.fromFirestore(docSnapshot).programType;
     }
 
-    _logger.i('Auto-creating event $eventId in Firestore');
+    _logger.i('Auto-creating an event', data: {'eventId': eventId});
     final rawCode = Event.rawCodeFromComposite(eventId, teamId);
     _fireWrite(
       () => eventDoc.set({

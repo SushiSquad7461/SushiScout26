@@ -19,6 +19,11 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
+rem The upload of debug symbols needs a token. A failed upload keeps the build.
+if defined SENTRY_AUTH_TOKEN (
+  call dart run sentry_dart_plugin --sentry-define=build_path=build/app --sentry-define=symbols_path=build/app --sentry-define=upload_source_maps=false
+  if errorlevel 1 echo WARNING: the upload of debug symbols to Sentry failed.
+)
 echo.
 echo Build complete! Output: build\app\outputs\flutter-apk\app-release.apk
 pause

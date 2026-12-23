@@ -21,6 +21,25 @@ if [ -z "${SENTRY_DSN:-}" ]; then
   } >&2
 fi
 
-flutter build web --release \
+# Source maps let Sentry name real files and lines. Their upload needs a token.
+source_maps=""
+if [ -n "${SENTRY_AUTH_TOKEN:-}" ]; then
+  source_maps="--source-maps"
+fi
+
+flutter build web --release $source_maps \
   --dart-define=SENTRY_DSN="${SENTRY_DSN:-}" \
   --dart-define=SENTRY_ENVIRONMENT="${SENTRY_ENVIRONMENT:-production}"
+
+if [ -n "$source_maps" ]; then
+  # A web build has no native symbols. Without the define, the plugin scans the
+  # whole folder for them, and fails on long Windows paths under build/.
+  # A failed upload must not stop a deploy at an event.
+  dart run sentry_dart_plugin --sentry-define=upload_debug_symbols=false ||
+    echo "WARNING: the upload to Sentry failed. Crash reports will not be readable." >&2
+else
+  echo "SENTRY_AUTH_TOKEN is empty. Crash reports from this build are minified." >&2
+fi
+
+# Never publish the source maps.
+find build/web -name '*.map' -delete
