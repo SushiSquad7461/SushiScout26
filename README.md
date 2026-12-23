@@ -130,8 +130,9 @@ TestFlight.
 
 ### Deploying
 
-Every push to `master` deploys the web app automatically
-(`.github/workflows/deploy-web.yml`). To deploy by hand, run this command:
+The web app does not deploy automatically. The GitHub Action
+(`.github/workflows/deploy-web.yml`) does not work and is disabled. To deploy,
+run this command:
 
 ```bash
 firebase deploy --only hosting
@@ -139,12 +140,13 @@ firebase deploy --only hosting
 
 The `hosting.predeploy` setting in `firebase.json` runs
 `flutter build web --release` for you. This step prevents a stale
-`build/web` directory from reaching production. The CI deploy also runs
-`flutter analyze` and the test suite first.
+`build/web` directory from reaching production. Run `flutter analyze` and
+`flutter test` before you deploy.
 
 ### One-time CI setup
 
-The deploy workflow needs a `FIREBASE_SERVICE_ACCOUNT` repository secret.
+To repair the deploy workflow, add a `FIREBASE_SERVICE_ACCOUNT` repository
+secret. Then enable the workflow in GitHub.
 Run this command to create it:
 
 ```bash

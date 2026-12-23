@@ -326,15 +326,26 @@ or fewer.
   `-d chrome`.
 - **The web build is a shipping platform, not a developer convenience.**
   `firebase.json` has a `hosting` block that serves
-  `frontend/build/web`. `.github/workflows/deploy-web.yml` deploys this
-  build on every push to `master`. iOS scouts install this build from
-  Safari as a PWA, instead of paying for an Apple Developer account, so
-  a regression in the web build is user-facing. `hosting.predeploy` runs
+  `frontend/build/web`. iOS scouts install this build from Safari as a
+  PWA, instead of paying for an Apple Developer account, so a regression
+  in the web build is user-facing. `hosting.predeploy` runs
   `flutter build web --release` for every deploy, so never point
   `public` at a hand-built directory — that would bring back the
-  stale-build failure mode. The deploy job also runs `flutter analyze`
-  and `flutter test` first. Note that `test.yml` shares the same trigger
-  but runs as an independent workflow, so it cannot block a deploy.
+  stale-build failure mode.
+- **The web app does NOT deploy automatically.** A push or merge to
+  `master` does not update the live site. The GitHub Action
+  `.github/workflows/deploy-web.yml` does not work:
+  - The repository has no `FIREBASE_SERVICE_ACCOUNT` secret, so each run
+    failed at the deploy step.
+  - The workflow is disabled in GitHub.
+
+  Deploy by hand:
+  1. Run `flutter analyze --no-fatal-infos` from `frontend/`.
+  2. Run `flutter test` from `frontend/`.
+  3. Run `firebase deploy --only hosting` from the repo root.
+
+  The build reads `SENTRY_DSN` from your shell. If you do not set it, the
+  deployed app does not send errors to Sentry.
 - **A Hosting `headers[].source` rule matches the request path, not the
   file the server sends.** A scout who loads `https://…web.app/`
   requests the path `/`, and that path does NOT match a `/index.html`
