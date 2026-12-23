@@ -132,6 +132,18 @@ void main() {
 
   const noMatches = MatchesView(matches: [], isFromCache: false);
 
+  Stream<MatchesView> refused() => Stream.error(
+    FirebaseException(plugin: 'cloud_firestore', code: 'permission-denied'),
+  );
+
+  /// Riverpod retries a failed stream for about 40 s. A test must not end
+  /// while one of those timers runs.
+  Future<void> finishRetries(WidgetTester tester) async {
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(seconds: 5));
+    }
+  }
+
   Future<void> openMenu(WidgetTester tester, String item) async {
     await tester.tap(find.byIcon(Icons.menu));
     await tester.pumpAndSettle();
@@ -503,12 +515,7 @@ void main() {
               ? Stream.value(
                   MatchesView(matches: [_match(1)], isFromCache: false),
                 )
-              : Stream.error(
-                  FirebaseException(
-                    plugin: 'cloud_firestore',
-                    code: 'permission-denied',
-                  ),
-                ),
+              : refused(),
         ),
       );
       // Riverpod retries for about 40 s. The scout must not wait that long.
@@ -541,12 +548,7 @@ void main() {
               ? Stream.value(
                   MatchesView(matches: [_match(1)], isFromCache: false),
                 )
-              : Stream.error(
-                  FirebaseException(
-                    plugin: 'cloud_firestore',
-                    code: 'permission-denied',
-                  ),
-                ),
+              : refused(),
         ),
       );
       online = false;
@@ -571,9 +573,7 @@ void main() {
       expect(find.byType(RefreshProgressIndicator), findsNothing);
 
       // When the retries end, the error must not escape from the pull.
-      for (var i = 0; i < 12; i++) {
-        await tester.pump(const Duration(seconds: 5));
-      }
+      await finishRetries(tester);
       expect(tester.takeException(), isNull);
     });
   });
@@ -678,6 +678,76 @@ void main() {
     expect(find.text('Team 254'), findsNothing);
   });
 
+  // The provider keeps the reports of the event before while the next list
+  // loads, and after it failed.
+  group('after a change of the event', () {
+    const didNotLoad =
+        'The match list did not load. Pull down on the list to try again.';
+
+    /// Loads one report of 2026casj, then changes to an event whose list is
+    /// [next].
+    Future<void> changeEvent(
+      WidgetTester tester,
+      Stream<MatchesView> Function() next,
+    ) async {
+      var matches = () =>
+          Stream.value(MatchesView(matches: [_match(1)], isFromCache: false));
+      final container = await pumpDashboard(
+        tester,
+        repo: _MatchesRepository(() => matches()),
+      );
+      expect(find.text('q1 • team 4198'), findsOneWidget);
+      matches = next;
+      await container.read(settingsProvider.notifier).setEventCode('2026wasno');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    /// Not [openMenu]: a list that loads shows an endless spinner.
+    Future<void> tapInMenu(WidgetTester tester, String item) async {
+      await tester.tap(find.byIcon(Icons.menu));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.tap(find.text(item));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    for (final (state, next) in [
+      ('loads', () => const Stream<MatchesView>.empty()),
+      ('failed', refused),
+    ]) {
+      testWidgets('export does not use the old reports while the list $state', (
+        tester,
+      ) async {
+        await changeEvent(tester, next);
+        await tapInMenu(tester, 'export');
+
+        expect(find.text('export as csv'), findsNothing);
+        expect(find.text(didNotLoad), findsOneWidget);
+        await finishRetries(tester);
+      });
+
+      testWidgets('search does not use the old reports while the list $state', (
+        tester,
+      ) async {
+        await changeEvent(tester, next);
+        await tapInMenu(tester, 'search matches');
+
+        expect(find.text('Team 4198'), findsNothing);
+        expect(find.text(didNotLoad), findsOneWidget);
+        await finishRetries(tester);
+      });
+    }
+
+    testWidgets('an empty list has nothing to export', (tester) async {
+      await changeEvent(tester, () => Stream.value(noMatches));
+      await tapInMenu(tester, 'export');
+
+      expect(find.text('No matches to export.'), findsOneWidget);
+    });
+  });
+
   // export_service_share_test.dart checks the files. Here the device refuses
   // the temporary file, so no test writes to the disk. The message names the
   // exporter that ran.
@@ -690,6 +760,24 @@ void main() {
 
       expect(find.text('No matches to export.'), findsOneWidget);
       expect(find.text('export as csv'), findsNothing);
+    });
+
+    // The list on the device is still correct, only not up to date.
+    testWidgets('still offers the reports when the stream fails later', (
+      tester,
+    ) async {
+      await pumpDashboard(
+        tester,
+        repo: _MatchesRepository(() async* {
+          yield MatchesView(matches: [_match(1)], isFromCache: false);
+          yield* refused();
+        }),
+      );
+      expect(find.text('Error loading matches'), findsOneWidget);
+      await openMenu(tester, 'export');
+
+      expect(find.text('export as csv'), findsOneWidget);
+      await finishRetries(tester);
     });
 
     for (final (item, message) in [

@@ -91,11 +91,34 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     }
   }
 
-  Future<void> _showExportOptions(BuildContext context, WidgetRef ref) async {
-    final matches =
-        ref.read(matchesViewProvider).value?.matches ?? const <MatchReport>[];
+  /// The loaded reports of the current event, for export and search. Tells the
+  /// scout, and returns null, if the match list did not load.
+  ///
+  /// While a list loads, and after it failed, [matchesViewProvider] still holds
+  /// the reports of the event before.
+  List<MatchReport>? _currentMatches() {
+    final view = ref.read(matchesViewProvider);
+    final eventId = ref.read(currentEventIdProvider);
+    final matches = [
+      for (final match in view.value?.matches ?? const <MatchReport>[])
+        if (match.eventId == eventId) match,
+    ];
+    if (matches.isNotEmpty || !(view.isLoading || view.hasError)) {
+      return matches;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'The match list did not load. Pull down on the list to try again.',
+        ),
+      ),
+    );
+    return null;
+  }
 
-    if (!context.mounted) return;
+  void _showExportOptions(BuildContext context) {
+    final matches = _currentMatches();
+    if (matches == null) return;
 
     if (matches.isEmpty) {
       ScaffoldMessenger.of(
@@ -115,7 +138,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               title: const Text("export as csv"),
               onTap: () {
                 Navigator.pop(context);
-                _exportCsv(context, ref);
+                _exportCsv(matches);
               },
             ),
             ListTile(
@@ -140,22 +163,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     );
   }
 
-  Future<void> _exportCsv(BuildContext context, WidgetRef ref) async {
-    final matches =
-        ref.read(matchesViewProvider).value?.matches ?? const <MatchReport>[];
-
-    if (!context.mounted) return;
-
-    if (matches.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text("No matches to export."),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-      return;
-    }
-
+  Future<void> _exportCsv(List<MatchReport> matches) async {
     // Built by ExportService rather than string-interpolated here: the old
     // inline version quoted `comments` without doubling embedded quotes (so a
     // comment could break out of its field and inject columns) and escaped no
@@ -164,7 +172,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     try {
       await ExportService.exportToCsv(matches);
     } catch (e) {
-      if (context.mounted) {
+      if (mounted) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text("Export failed: $e")));
@@ -271,19 +279,15 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         onSelected: (value) async {
                           switch (value) {
                             case 'search':
-                              final matches =
-                                  ref
-                                      .read(matchesViewProvider)
-                                      .value
-                                      ?.matches ??
-                                  const <MatchReport>[];
+                              final matches = _currentMatches();
+                              if (matches == null) return;
                               showSearch(
                                 context: context,
                                 delegate: MatchSearchDelegate(matches),
                               );
                               break;
                             case 'export':
-                              _showExportOptions(context, ref);
+                              _showExportOptions(context);
                               break;
                             case 'trash':
                               Navigator.of(context).push(
