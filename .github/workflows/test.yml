@@ -24,6 +24,8 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos
       - run: flutter test
+      # `flutter test` skips this file, because it needs a browser.
+      - run: dart run test:test -p chrome test/core/web_error_text_web_test.dart
 
   python-test:
     runs-on: ubuntu-latest
