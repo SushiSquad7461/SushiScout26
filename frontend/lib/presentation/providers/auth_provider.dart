@@ -101,7 +101,14 @@ class AuthNotifier extends Notifier<AuthState> {
         return;
       }
       
-      if (profile.currentTeamId == null) {
+      // A switch made offline can reach the server after this person was
+      // removed from that team. Open another one, as leave_team does.
+      final memberships = profile.teamMemberships;
+      final stored = profile.currentTeamId;
+      final teamId = stored == null || memberships.containsKey(stored)
+          ? stored
+          : memberships.keys.firstOrNull;
+      if (teamId == null) {
         state = AuthState(
           status: AuthStatus.needsTeamSelection,
           userId: profile.id,
@@ -113,7 +120,7 @@ class AuthNotifier extends Notifier<AuthState> {
         return;
       }
       
-      final team = await _readTeam(profile.currentTeamId!);
+      final team = await _readTeam(teamId);
       if (sessionEnded()) return;
 
       state = AuthState(
@@ -122,7 +129,7 @@ class AuthNotifier extends Notifier<AuthState> {
         userEmail: profile.email,
         displayName: profile.displayName,
         photoUrl: profile.photoUrl,
-        currentTeamId: profile.currentTeamId,
+        currentTeamId: teamId,
         teamMemberships: profile.teamMemberships,
         isMasterTeamMember: team?.isMasterTeam ?? false,
       );

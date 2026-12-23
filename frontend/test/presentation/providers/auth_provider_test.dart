@@ -159,6 +159,30 @@ void main() {
       expect(state().userId, 'alice');
     });
 
+    // A switch made offline can reach the server after an admin removed this
+    // person from that team. The rules then refuse every read of it.
+    test('opens another team if the last one is not theirs now', () async {
+      when(
+        teamRepository.getTeam('teamB'),
+      ).thenAnswer((_) async => throw firestoreError('permission-denied'));
+      serverProfile(currentTeamId: 'teamB', memberships: {'teamA': 'admin'});
+      await open();
+
+      expect(state().status, AuthStatus.authenticated);
+      expect(state().currentTeamId, 'teamA');
+    });
+
+    test('asks for a team if the last one was their only one', () async {
+      when(
+        teamRepository.getTeam('teamB'),
+      ).thenAnswer((_) async => throw firestoreError('permission-denied'));
+      serverProfile(currentTeamId: 'teamB');
+      await open();
+
+      expect(state().status, AuthStatus.needsTeamSelection);
+      expect(state().userId, 'alice');
+    });
+
     test('shows an error if the profile cannot be read', () async {
       when(
         authRepository.getCurrentUserProfile(),
