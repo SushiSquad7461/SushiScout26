@@ -99,7 +99,44 @@ python -m pytest tests/ -v     # Verify tests pass
 
 ### Release builds for Android and Windows
 
-Run the script for your platform on a Windows computer. `SENTRY_DSN` tells
+GitHub Actions builds the releases, so your computer does not need the signing
+key:
+
+1. Set the new version in `frontend/pubspec.yaml`, and merge it into `master`.
+2. Open **Actions**, select **release**, and select **Run workflow**.
+3. Enter the tag, for example `v1.0.1`. It must match the version.
+4. Approve the `sign` job when GitHub asks you.
+5. Open the draft release, examine it, and publish it.
+
+Approve the job only if you started the run, or you know why it runs.
+
+#### The signing key
+
+The key is a secret of the `release` environment. That environment accepts only
+`master`, and it waits for an approval. To upload the key again, restore the
+keystore and its `key.properties` from your backup into one folder. Then run:
+
+```bash
+scripts/release/set_signing_secrets.sh path/to/key.properties
+```
+
+A new key needs three more steps:
+
+1. Put its SHA-256 fingerprint in `release.yml` and in the script.
+2. Add its SHA-1 and SHA-256 fingerprints to the Android app in Firebase.
+3. Download `google-services.json` again.
+
+The workflow also uses the secret `SENTRY_AUTH_TOKEN` of that environment, and
+the repository variable `SENTRY_DSN`.
+
+GitHub does not show a secret again. Keep a backup of the keystore and its
+passwords in a password manager. If you lose the key, each person must remove
+the app before they install a new version. Reports that did not upload are
+lost.
+
+#### Local builds
+
+To build on a Windows computer, run the script for your platform. `SENTRY_DSN` tells
 the app where to send crash reports. The script prints a warning if you do
 not set it, because the app then sends no crash reports.
 

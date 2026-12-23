@@ -347,6 +347,11 @@ or fewer.
   `flutter build web --release` for every deploy, so never point
   `public` at a hand-built directory — that would bring back the
   stale-build failure mode.
+- **Android and Windows releases come from
+  `.github/workflows/release.yml`.** The repository is public, and many people
+  can push to it. So do not add a checkout or a build step to the `sign` job:
+  it is the only job that can read the signing key. Do not remove the approval
+  or the `master` limit of the `release` environment.
 - **The web app does NOT deploy automatically.** A push or merge to
   `master` does not update the live site. The GitHub Action
   `.github/workflows/deploy-web.yml` does not work:

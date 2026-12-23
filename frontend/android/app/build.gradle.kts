@@ -19,6 +19,9 @@ val hasReleaseKeystore = keystorePropertiesFile.exists()
 if (hasReleaseKeystore) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
+// .github/workflows/release.yml builds without the key, and signs the APK in a
+// later job that runs no build code. Only that workflow sets this.
+val unsignedRelease = System.getenv("SUSHISCOUT_UNSIGNED_RELEASE") == "true"
 
 android {
     namespace = "com.sushiscout.frontend"
@@ -94,7 +97,7 @@ flutter {
 // Without a signing config, Gradle reports success and leaves an unsigned release.
 // Fail before anything compiles instead. Only packaging is blocked, so debug builds,
 // profile builds, and release lint still work without the key.
-if (!hasReleaseKeystore) {
+if (!hasReleaseKeystore && !unsignedRelease) {
     gradle.taskGraph.whenReady {
         val packagesRelease = allTasks.any {
             it.project == project && it.name in setOf("packageRelease", "packageReleaseBundle")

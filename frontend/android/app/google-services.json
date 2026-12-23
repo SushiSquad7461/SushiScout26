@@ -22,6 +22,14 @@
           }
         },
         {
+          "client_id": "80003441956-prvt3sf2a63486itemn7jprls9ic8a63.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.sushiscout.frontend",
+            "certificate_hash": "715620f861c0a1d21c209227a18abdde2baabe5f"
+          }
+        },
+        {
           "client_id": "80003441956-qgvqphr8kte3ab2aaj7sa2k9840ck58p.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
