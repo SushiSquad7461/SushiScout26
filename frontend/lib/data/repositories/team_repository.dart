@@ -155,23 +155,6 @@ class TeamRepository {
     return null;
   }
 
-  Future<void> updateTeamSettings({
-    required String teamId,
-    String? defaultEventCode,
-  }) async {
-    final ref = _firestore.collection('teamSettings').doc(teamId);
-
-    // Only include fields the caller actually provided. Previously this
-    // wrote `null` for any unspecified field, silently overwriting the
-    // existing value.
-    final data = <String, Object?>{
-      'updatedAt': Timestamp.fromDate(DateTime.now()),
-    };
-    if (defaultEventCode != null) data['defaultEventCode'] = defaultEventCode;
-
-    await ref.set(data, SetOptions(merge: true));
-  }
-
   /// Point the team's Sheets export at [sheetId] (a full Sheets URL or a
   /// bare id). Server-side only: rules deny client writes to googleSheetId.
   ///
@@ -287,6 +270,28 @@ class TeamRepository {
       );
     } on FirebaseFunctionsException catch (e) {
       throw AuthException(e.message ?? "Couldn't remove that person");
+    }
+  }
+
+  /// Deletes a team for good, via the server-side `delete_team` callable.
+  /// Owner-only. The server compares [typedNumber] with the team number.
+  Future<void> deleteTeam({
+    required String teamId,
+    required String typedNumber,
+  }) async {
+    try {
+      // A big team takes longer than the 60 second default.
+      final callable = _functions.httpsCallable(
+        'delete_team',
+        options: HttpsCallableOptions(timeout: const Duration(minutes: 9)),
+      );
+      await traced(
+        'delete_team',
+        'function.call',
+        () => callable.call<dynamic>({'teamId': teamId, 'name': typedNumber}),
+      );
+    } on FirebaseFunctionsException catch (e) {
+      throw AuthException(e.message ?? "Couldn't delete the team");
     }
   }
 

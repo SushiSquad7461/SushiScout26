@@ -155,6 +155,15 @@ void main() {
       expect(functions.calls, isEmpty);
     });
 
+    // A big team takes longer than the 60 second default.
+    test('deleteTeam waits 9 minutes', () async {
+      await repo.deleteTeam(teamId: 'teamA', typedNumber: '254');
+
+      expect(functions.calls.single.$1, 'delete_team');
+      expect(functions.calls.single.$2, {'teamId': 'teamA', 'name': '254'});
+      expect(functions.options?.timeout, const Duration(minutes: 9));
+    });
+
     test('regenerateInviteCode', () async {
       functions.answer = {'inviteCode': 'NEWCODE2'};
       final code = await repo.regenerateInviteCode(
@@ -266,8 +275,9 @@ void main() {
       await repo.transferOwnership(teamId: 'teamA', userId: 'sam');
       await repo.removeMember(teamId: 'teamA', userId: 'kim');
       await repo.leaveTeam(teamId: 'teamA', userId: 'alice');
+      await repo.deleteTeam(teamId: 'teamA', typedNumber: '254');
 
-      expect(functions.calls, hasLength(8));
+      expect(functions.calls, hasLength(9));
       expect(firestore.dump(), before);
     });
   });
@@ -331,6 +341,7 @@ void main() {
         () => repo.removeMember(teamId: 'teamA', userId: 'sam'),
         () => repo.setMemberRole(teamId: 'teamA', userId: 'sam', role: 'admin'),
         () => repo.transferOwnership(teamId: 'teamA', userId: 'sam'),
+        () => repo.deleteTeam(teamId: 'teamA', typedNumber: '254'),
       ];
       for (final (code, message) in [
         ('not-found', 'That person is not in this team'),

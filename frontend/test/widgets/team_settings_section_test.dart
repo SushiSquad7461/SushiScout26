@@ -21,11 +21,12 @@ import 'package:mockito/mockito.dart';
 import 'team_settings_section_test.mocks.dart';
 
 extension on Team {
-  Team copyWithOwner(String ownerId) => Team(
+  Team ownedBy(String ownerId) => Team(
     id: id,
     name: name,
     inviteCode: inviteCode,
-    createdBy: ownerId,
+    createdBy: createdBy,
+    ownerId: ownerId,
     createdAt: createdAt,
     memberCount: memberCount,
   );
@@ -261,7 +262,7 @@ void main() {
     }) async {
       await grow(tester);
       when(mockTeamRepository.getUserTeams('alice')).thenAnswer(
-        (_) async => [team('teamA'), team('teamB').copyWithOwner('kim')],
+        (_) async => [team('teamA'), team('teamB').ownedBy('kim')],
       );
       final c = authedContainer(current: current);
       if (memberships != null) {
@@ -397,6 +398,108 @@ void main() {
       await tester.tap(leave);
       await tester.pumpAndSettle();
       expect(find.textContaining('1 report was not saved'), findsOneWidget);
+    });
+
+    group('delete team', () {
+      final delete = find.widgetWithText(TextButton, 'delete team');
+      final confirmDelete = find.widgetWithText(FilledButton, 'delete forever');
+      final number = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      );
+
+      void verifyNothingDeleted() => verifyNever(
+        mockTeamRepository.deleteTeam(
+          teamId: anyNamed('teamId'),
+          typedNumber: anyNamed('typedNumber'),
+        ),
+      );
+
+      testWidgets('only the owner has the button', (tester) async {
+        await open(tester, memberships: {'teamA': 'admin', 'teamB': 'admin'});
+        expect(delete, findsNothing);
+      });
+
+      testWidgets('needs the exact team number', (tester) async {
+        final c = await open(tester, current: 'teamA');
+        await tester.tap(delete);
+        await tester.pumpAndSettle();
+        expect(find.text('delete Team teamA?'), findsOneWidget);
+        expect(tester.widget<FilledButton>(confirmDelete).onPressed, isNull);
+
+        for (final typed in ['Team', 'Team teamB', 'Team teamAA']) {
+          await tester.enterText(number, typed);
+          await tester.pump();
+          expect(tester.widget<FilledButton>(confirmDelete).onPressed, isNull);
+          // The enter key must not go around the button.
+          await tester.testTextInput.receiveAction(TextInputAction.done);
+          await tester.pumpAndSettle();
+        }
+        expect(find.byType(AlertDialog), findsOneWidget);
+        verifyNothingDeleted();
+
+        await tester.enterText(number, ' Team teamA ');
+        await tester.pump();
+        await tester.tap(confirmDelete);
+        await tester.pumpAndSettle();
+        verify(
+          mockTeamRepository.deleteTeam(
+            teamId: 'teamA',
+            typedNumber: 'Team teamA',
+          ),
+        ).called(1);
+        expect(c.read(currentTeamIdProvider), 'teamB');
+      });
+
+      testWidgets('cancel deletes nothing', (tester) async {
+        final c = await open(tester, current: 'teamA');
+        await tester.tap(delete);
+        await tester.pumpAndSettle();
+        await tester.enterText(number, 'Team teamA');
+        await tester.pump();
+        await tester.tap(find.text('cancel'));
+        await tester.pumpAndSettle();
+
+        verifyNothingDeleted();
+        expect(c.read(currentTeamIdProvider), 'teamA');
+      });
+
+      testWidgets('closes the settings after the last team', (tester) async {
+        await open(
+          tester,
+          current: 'teamA',
+          memberships: {'teamA': 'admin'},
+        );
+        await tester.tap(delete);
+        await tester.pumpAndSettle();
+        await tester.enterText(number, 'Team teamA');
+        await tester.pump();
+        await tester.tap(confirmDelete);
+        await tester.pumpAndSettle();
+        expect(find.byType(TeamSettingsSection), findsNothing);
+      });
+
+      testWidgets('a failure shows why, and can be tried again', (
+        tester,
+      ) async {
+        when(
+          mockTeamRepository.deleteTeam(
+            teamId: anyNamed('teamId'),
+            typedNumber: anyNamed('typedNumber'),
+          ),
+        ).thenAnswer((_) async => throw const AuthException('Try again.'));
+        final c = await open(tester, current: 'teamA');
+        await tester.tap(delete);
+        await tester.pumpAndSettle();
+        await tester.enterText(number, 'Team teamA');
+        await tester.pump();
+        await tester.tap(confirmDelete);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Try again.'), findsOneWidget);
+        expect(c.read(currentTeamIdProvider), 'teamA');
+        expect(tester.widget<TextButton>(delete).onPressed, isNotNull);
+      });
     });
 
     testWidgets('the owner is told to transfer the team first', (tester) async {
@@ -791,7 +894,7 @@ void main() {
       String code = 'OLDCODE1',
     }) {
       when(mockTeamRepository.getUserTeams('alice')).thenAnswer(
-        (_) async => [team('teamA', code: code).copyWith(ownerId: owner)],
+        (_) async => [team('teamA', code: code).ownedBy(owner)],
       );
       when(
         mockTeamRepository.listMembers('teamA'),
@@ -839,7 +942,7 @@ void main() {
       await grow(tester);
       when(
         mockTeamRepository.getUserTeams('alice'),
-      ).thenAnswer((_) async => [team('teamB').copyWith(ownerId: 'dana')]);
+      ).thenAnswer((_) async => [team('teamB').ownedBy('dana')]);
       await tester.pumpWidget(wrap(authedContainer(current: 'teamB')));
       await tester.pumpAndSettle();
 

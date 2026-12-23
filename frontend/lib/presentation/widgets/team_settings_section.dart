@@ -27,7 +27,7 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
   bool _joining = false;
   bool _creating = false;
   bool _regenerating = false;
-  bool _leaving = false;
+  bool _closing = false; // a leave or a delete runs
   String? _error;
 
   @override
@@ -119,16 +119,38 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
         ],
       ),
     );
+    if (confirmed != true) return;
+    await _closeTeam(
+      team,
+      () => ref.read(authProvider.notifier).leaveTeam(team.id),
+    );
+  }
+
+  Future<void> _delete(Team team) async {
+    final typed = await showDialog<String>(
+      context: context,
+      builder: (_) => _DeleteTeamDialog(name: team.name),
+    );
+    if (typed == null) return;
+    await _closeTeam(
+      team,
+      () => ref
+          .read(authProvider.notifier)
+          .deleteTeam(team.id, typedNumber: typed),
+    );
+  }
+
+  /// Runs a leave or a delete, and leaves this screen if no team is left.
+  Future<void> _closeTeam(Team team, Future<void> Function() close) async {
     // As in _regenerate: the team can change while the dialog is open.
-    if (confirmed != true || !mounted) return;
-    if (ref.read(currentTeamIdProvider) != team.id) return;
+    if (!mounted || ref.read(currentTeamIdProvider) != team.id) return;
 
     setState(() {
-      _leaving = true;
+      _closing = true;
       _error = null;
     });
     try {
-      await ref.read(authProvider.notifier).leaveTeam(team.id);
+      await close();
       if (!mounted) return;
       ref.invalidate(userTeamsProvider);
       if (ref.read(currentTeamIdProvider) == null) {
@@ -138,7 +160,7 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
     } catch (e) {
       if (mounted) setState(() => _error = userMessageFor(e));
     } finally {
-      if (mounted) setState(() => _leaving = false);
+      if (mounted) setState(() => _closing = false);
     }
   }
 
@@ -345,19 +367,24 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
               ],
             ),
           // The server refuses the owner, so that a team always has one.
-          if (current.ownerId == userId)
+          if (current.ownerId == userId) ...[
             Text(
               'You own this team. To leave it, transfer it to another member '
               'first.',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: colorScheme.onSurfaceVariant,
               ),
-            )
-          else
+            ),
             TextButton(
-              onPressed: _leaving ? null : () => _leave(current!),
+              onPressed: _closing ? null : () => _delete(current!),
               style: TextButton.styleFrom(foregroundColor: colorScheme.error),
-              child: Text(_leaving ? 'leaving…' : 'leave team'),
+              child: Text(_closing ? 'deleting…' : 'delete team'),
+            ),
+          ] else
+            TextButton(
+              onPressed: _closing ? null : () => _leave(current!),
+              style: TextButton.styleFrom(foregroundColor: colorScheme.error),
+              child: Text(_closing ? 'leaving…' : 'leave team'),
             ),
           const SizedBox(height: AppTheme.spacingMd),
         ],
@@ -449,6 +476,79 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
                   : const Text('create'),
             ),
           ],
+        ),
+      ],
+    );
+  }
+}
+
+/// Closes with the typed number, or with null on cancel.
+class _DeleteTeamDialog extends StatefulWidget {
+  final String name;
+
+  const _DeleteTeamDialog({required this.name});
+
+  @override
+  State<_DeleteTeamDialog> createState() => _DeleteTeamDialogState();
+}
+
+class _DeleteTeamDialogState extends State<_DeleteTeamDialog> {
+  final _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  bool get _matches => _ctrl.text.trim() == widget.name;
+
+  void _confirm() => Navigator.pop(context, widget.name);
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return AlertDialog(
+      title: Text('delete ${widget.name}?'),
+      // With the keyboard open, a small phone has little room.
+      scrollable: true,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'This deletes the team and all its reports and events, for every '
+            'member. You cannot undo it. Rows that are already in your Google '
+            'Sheet stay there.',
+          ),
+          const SizedBox(height: AppTheme.spacingMd),
+          Text('Type ${widget.name} to confirm.'),
+          const SizedBox(height: AppTheme.spacingSm),
+          TextField(
+            controller: _ctrl,
+            autofocus: true,
+            decoration: const InputDecoration(labelText: 'team number'),
+            onChanged: (_) => setState(() {}),
+            onSubmitted: (_) {
+              if (_matches) _confirm();
+            },
+            // The keyboard stays open if the number is wrong.
+            onEditingComplete: () {},
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('cancel'),
+        ),
+        FilledButton(
+          onPressed: _matches ? _confirm : null,
+          style: FilledButton.styleFrom(
+            backgroundColor: colorScheme.error,
+            foregroundColor: colorScheme.onError,
+          ),
+          child: const Text('delete forever'),
         ),
       ],
     );
