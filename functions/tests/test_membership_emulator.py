@@ -42,8 +42,10 @@ class TestMembershipOnEmulator(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def seed(self, **roles):
-        """Create the team. Each uid gets a suffix, because the tests share one database."""
-        self.team.set({'name': '254', 'inviteCode': self.code, 'memberCount': len(roles)})
+        """Create a team that alice owns. Each uid gets a suffix, because the
+        tests share one database."""
+        self.team.set({'name': '254', 'inviteCode': self.code, 'memberCount': len(roles),
+                       'ownerId': self.uid('alice')})
         for name, role in roles.items():
             uid = self.uid(name)
             self.team.collection('members').document(uid).set({'role': role, 'userId': uid})
@@ -102,37 +104,59 @@ class TestMembershipOnEmulator(unittest.TestCase):
         self.assertEqual(results.count('ok'), 1, results)
         self.assertCountIsRight(1)
 
-    def test_two_admins_cannot_both_leave(self):
-        self.seed(alice='admin', bob='admin', sam='member')
-        results = self.at_once(('leave_team', 'alice', {'teamId': self.team_id}),
-                               ('leave_team', 'bob', {'teamId': self.team_id}))
-        self.assertEqual(sorted(results, key=str),
-                         sorted(['ok', Code.FAILED_PRECONDITION], key=str))
-        self.assertCountIsRight(2)
+    def assertOwnerIsAnAdmin(self):
+        owner = self.team.get().get('ownerId')
+        member = self.team.collection('members').document(owner).get()
+        self.assertTrue(member.exists, 'the owner is not in the team')
+        self.assertEqual(member.get('role'), 'admin')
+        self.assertEqual(self.claims[owner], {self.team_id: 'admin'})
 
-    def test_a_double_tap_on_promote_is_not_an_error(self):
+    def about(self, name, **extra):
+        return {'teamId': self.team_id, 'userId': self.uid(name), **extra}
+
+    def test_a_double_tap_on_an_owner_action_is_harmless(self):
         self.seed(alice='admin', bob='member')
-        data = {'teamId': self.team_id, 'userId': self.uid('bob')}
-        results = self.at_once(*[('promote_team_member', 'alice', data)] * 3)
-        self.assertEqual(results, ['ok'] * 3)
+        promote = ('set_team_member_role', 'alice', self.about('bob', role='admin'))
+        self.assertEqual(self.at_once(*[promote] * 3), ['ok'] * 3)
         self.assertEqual(self.claims[self.uid('bob')], {self.team_id: 'admin'})
-        self.assertCountIsRight(2)
+
+        transfer = ('transfer_team_ownership', 'alice', self.about('bob'))
+        results = self.at_once(*[transfer] * 3)
+        self.assertIn('ok', results)
+        self.assertLessEqual(set(results), {'ok', Code.PERMISSION_DENIED})
+        self.assertEqual(self.team.get().get('ownerId'), self.uid('bob'))
+        self.assertOwnerIsAnAdmin()
+
+    def test_the_team_always_has_an_owner(self):
+        """Each call can pick bob as the owner, or take him away. Whatever the
+        order, the owner must be an admin of the team at the end."""
+        for bob in ('member', 'admin'):
+            for rival in (('leave_team', 'bob', {'teamId': None}),
+                          ('remove_team_member', 'alice', self.about('bob')),
+                          ('set_team_member_role', 'alice', self.about('bob', role='member'))):
+                with self.subTest(bob=bob, rival=rival[0]):
+                    self.team_id = uuid.uuid4().hex
+                    self.team = self.db.collection('teams').document(self.team_id)
+                    self.seed(alice='admin', bob=bob)
+                    name, caller, extra = rival
+                    data = self.about('bob', **{k: v for k, v in extra.items() if k == 'role'})
+                    results = self.at_once(
+                        ('transfer_team_ownership', 'alice', self.about('bob')),
+                        (name, caller, data))
+                    self.assertTrue(all(r == 'ok' or isinstance(r, Code) for r in results), results)
+                    self.assertOwnerIsAnAdmin()
+                    self.assertCountIsRight(len(self.team.collection('members').get()))
 
     def test_promote_and_remove_at_once_agree(self):
         self.seed(alice='admin', bob='member')
-        data = {'teamId': self.team_id, 'userId': self.uid('bob')}
-        promoted, removed = self.at_once(('promote_team_member', 'alice', data),
-                                         ('remove_team_member', 'alice', data))
-        member = self.team.collection('members').document(self.uid('bob')).get()
-        if removed == 'ok':
-            self.assertEqual((member.exists, self.claims[self.uid('bob')]), (False, {}))
-            self.assertIn(promoted, ('ok', Code.NOT_FOUND))
-            self.assertCountIsRight(1)
-        else:
-            self.assertEqual((promoted, removed), ('ok', Code.FAILED_PRECONDITION))
-            self.assertEqual(member.get('role'), 'admin')
-            self.assertEqual(self.claims[self.uid('bob')], {self.team_id: 'admin'})
-            self.assertCountIsRight(2)
+        promoted, removed = self.at_once(
+            ('set_team_member_role', 'alice', self.about('bob', role='admin')),
+            ('remove_team_member', 'alice', self.about('bob')))
+        # The owner may remove an admin, so the removal applies in both orders.
+        self.assertEqual(removed, 'ok')
+        self.assertIn(promoted, ('ok', Code.NOT_FOUND))
+        self.assertEqual(self.claims[self.uid('bob')], {})
+        self.assertCountIsRight(1)
 
 
 if __name__ == '__main__':

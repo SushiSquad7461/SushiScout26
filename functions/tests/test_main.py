@@ -327,6 +327,12 @@ class TestExtractSheetId(unittest.TestCase):
 
 class TestSetTeamSheet(unittest.TestCase):
 
+    def setUp(self):
+        for target in ('main.get_db', 'main._is_admin_record'):
+            patcher = patch(target)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def _req(self, role='admin', sheet='1AbC-dEf_123'):
         req = Mock()
         req.auth = Mock()
@@ -638,6 +644,7 @@ class TestSetTeamSheetCredentialFailure(unittest.TestCase):
         req.data = {'teamId': 't1', 'sheetId': '1AbC-dEf_123'}
         return req
 
+    @patch.object(main, '_is_admin_record', Mock(return_value=True))
     @patch('services.sheets_service.get_sheets_service')
     @patch.object(main, 'get_db')
     def test_credentials_failure_is_not_reported_as_a_sharing_problem(

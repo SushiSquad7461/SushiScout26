@@ -453,7 +453,7 @@ def _sync_team_claims(db, uid: str) -> None:
 
 @https_fn.on_call()
 def create_team(req: https_fn.CallableRequest) -> dict:
-    """Create a team, make the caller its admin, and set their claim."""
+    """Create a team, make the caller its owner, and set their claim."""
     if not req.auth:
         raise https_fn.HttpsError(https_fn.FunctionsErrorCode.UNAUTHENTICATED, "Must be authenticated")
     data = req.data or {}
@@ -475,7 +475,7 @@ def create_team(req: https_fn.CallableRequest) -> dict:
     batch = db.batch()
     batch.set(team_ref, {
         'name': name, 'inviteCode': invite_code, 'createdBy': uid,
-        'createdAt': now, 'isMasterTeam': is_master, 'memberCount': 1,
+        'ownerId': uid, 'createdAt': now, 'isMasterTeam': is_master, 'memberCount': 1,
     })
     batch.set(team_ref.collection('members').document(uid),
               {'role': 'admin', 'userId': uid, 'joinedAt': now})
@@ -487,7 +487,8 @@ def create_team(req: https_fn.CallableRequest) -> dict:
 
     _sync_team_claims(db, uid)
     return {'teamId': team_id, 'name': name, 'inviteCode': invite_code,
-            'createdBy': uid, 'isMasterTeam': is_master, 'memberCount': 1}
+            'createdBy': uid, 'ownerId': uid, 'isMasterTeam': is_master,
+            'memberCount': 1}
 
 
 @https_fn.on_call()
@@ -541,7 +542,7 @@ def join_team(req: https_fn.CallableRequest) -> dict:
 
     _sync_team_claims(db, uid)
     return {'teamId': team_id, 'name': team.get('name'), 'inviteCode': code,
-            'createdBy': team.get('createdBy'),
+            'createdBy': team.get('createdBy'), 'ownerId': _team_owner(team),
             'isMasterTeam': team.get('isMasterTeam', False),
             'memberCount': team.get('memberCount', 0) + 1}
 
@@ -563,9 +564,33 @@ def _user_without_team(user_snap, team_id: str) -> dict:
     }
 
 
+def _team_owner(team: dict) -> str | None:
+    """The uid of the person who owns a team.
+
+    The owner is also an admin, and only they can change who the admins are.
+    A team from before the owner role has no ownerId. Its creator owns it: at
+    that time only the creator could be an admin, and could not leave."""
+    return team.get('ownerId') or team.get('createdBy')
+
+
+def _retry_on_conflict(attempt):
+    """Run `attempt`, and run it again if its write precondition fails.
+
+    That happens when another call changed a document after `attempt` read it.
+    `attempt` must read and check everything itself."""
+    for _ in range(5):
+        try:
+            return attempt()
+        except (FailedPrecondition, NotFound):
+            continue
+    raise https_fn.HttpsError(https_fn.FunctionsErrorCode.ABORTED,
+                              "The team is busy. Try again in a moment.")
+
+
 @https_fn.on_call()
 def leave_team(req: https_fn.CallableRequest) -> dict:
-    """Leave a team. Blocks the last admin from orphaning the team."""
+    """Leave a team. The owner must transfer the team first, so that a team
+    always has somebody who can manage it."""
     if not req.auth:
         raise https_fn.HttpsError(https_fn.FunctionsErrorCode.UNAUTHENTICATED, "Must be authenticated")
     team_id = (req.data or {}).get('teamId')
@@ -578,40 +603,33 @@ def leave_team(req: https_fn.CallableRequest) -> dict:
     member_ref = team_ref.collection('members').document(uid)
     user_ref = db.collection('users').document(uid)
 
-    for _ in range(5):
-        # Read the team before the admins. See the precondition below.
+    def leave() -> str | None:
+        # Read the member before the team. A transfer changes both in one
+        # commit, so this either finds the new owner here or fails below.
+        member_snap = member_ref.get()
         team_snap = team_ref.get()
         if not team_snap.exists:
             raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "Team not found")
-        member_snap = member_ref.get()
         if not member_snap.exists:
             raise https_fn.HttpsError(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
                                       "Not a member of this team")
-        team_unchanged = None
-        if _is_admin_record(member_snap):
-            admins = list(team_ref.collection('members').where('role', '==', 'admin').get())
-            if len(admins) <= 1:
-                raise https_fn.HttpsError(https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
-                                          "The last admin cannot leave the team")
-            # Every departure changes the team document. If another admin left
-            # after the read above, this commit fails, so both cannot leave.
-            team_unchanged = db.write_option(last_update_time=team_snap.update_time)
+        if _team_owner(team_snap.to_dict() or {}) == uid:
+            raise https_fn.HttpsError(https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+                                      "Transfer ownership before you leave the team")
         user_update = _user_without_team(user_ref.get(), team_id)
 
         batch = db.batch()
-        # The precondition makes a double tap count once.
-        batch.delete(member_ref, option=db.write_option(exists=True))
-        batch.update(team_ref, {'memberCount': firestore.Increment(-1)}, option=team_unchanged)
+        # The precondition also makes a double tap count once.
+        batch.delete(member_ref, option=db.write_option(
+            last_update_time=member_snap.update_time))
+        batch.update(team_ref, {'memberCount': firestore.Increment(-1)})
         batch.set(user_ref, user_update, merge=True)
-        try:
-            batch.commit()
-        except (FailedPrecondition, NotFound):
-            continue  # another change came first, so check everything again
-        _sync_team_claims(db, uid)
-        return {'success': True, 'currentTeamId': user_update['currentTeamId']}
+        batch.commit()
+        return user_update['currentTeamId']
 
-    raise https_fn.HttpsError(https_fn.FunctionsErrorCode.ABORTED,
-                              "The team is busy. Try again in a moment.")
+    current_team_id = _retry_on_conflict(leave)
+    _sync_team_claims(db, uid)
+    return {'success': True, 'currentTeamId': current_team_id}
 
 
 def _unique_invite_code(db) -> str:
@@ -636,19 +654,7 @@ def regenerate_invite_code(req: https_fn.CallableRequest) -> dict:
     isTeamMember(teamId)` with no field allowlist. It also generated the code
     with dart:math Random() over 6 chars and skipped the uniqueness check.
     Rules now deny all client writes to the team doc; this is the only path."""
-    if not req.auth:
-        raise https_fn.HttpsError(
-            https_fn.FunctionsErrorCode.UNAUTHENTICATED, "Must be authenticated")
-
-    team_id = (req.data or {}).get('teamId') or ''
-    if not team_id:
-        raise https_fn.HttpsError(
-            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Missing teamId")
-
-    if not _is_team_admin(req.auth.token, team_id):
-        raise https_fn.HttpsError(
-            https_fn.FunctionsErrorCode.PERMISSION_DENIED,
-            "Only a team admin can regenerate the invite code")
+    team_id = _require_admin_of_team(req)
 
     db = get_db()
     team_ref = db.collection('teams').document(team_id)
@@ -704,8 +710,9 @@ def _is_admin_record(member_snap) -> bool:
 def _require_admin_of_team(req: https_fn.CallableRequest) -> str:
     """The request's teamId, once the caller is proven to be its admin.
 
-    A claim can be up to an hour older than the membership, so this checks
-    the member document too."""
+    Use this in every admin-only callable. A claim can be up to an hour older
+    than the membership, and the owner may have demoted or removed the caller
+    since, so this checks the member document too."""
     if not req.auth:
         raise https_fn.HttpsError(
             https_fn.FunctionsErrorCode.UNAUTHENTICATED, "Must be authenticated")
@@ -720,8 +727,20 @@ def _require_admin_of_team(req: https_fn.CallableRequest) -> str:
             .collection('members').document(req.auth.uid).get()):
         raise https_fn.HttpsError(
             https_fn.FunctionsErrorCode.PERMISSION_DENIED,
-            "Only a team admin can manage members")
+            "Only a team admin can do that")
     return team_id
+
+
+def _require_owner(team_ref, uid: str) -> None:
+    """Refuse everybody except the team's owner.
+
+    Read the target's member document before you call this. A transfer changes
+    the team and the new owner's member document in one commit, so a write that
+    requires an unchanged member document then cannot act on a new owner."""
+    if _team_owner(team_ref.get().to_dict() or {}) != uid:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+            "Only the team owner can do that")
 
 
 def _member_argument(req: https_fn.CallableRequest) -> str:
@@ -765,7 +784,8 @@ def list_team_members(req: https_fn.CallableRequest) -> dict:
 
 @https_fn.on_call()
 def remove_team_member(req: https_fn.CallableRequest) -> dict:
-    """Remove another person from a team. Admin-only.
+    """Remove another person from a team. Admin-only, and only the owner can
+    remove an admin.
 
     Deleting the member document is not enough, because three things could
     let the person back in:
@@ -788,15 +808,18 @@ def remove_team_member(req: https_fn.CallableRequest) -> dict:
     user_ref = db.collection('users').document(user_id)
     new_code = _unique_invite_code(db)
 
-    def check_removable(member_snap) -> None:
+    def check_removable(member_snap, transaction=None) -> None:
         if not member_snap.exists:
             raise https_fn.HttpsError(
                 https_fn.FunctionsErrorCode.NOT_FOUND,
                 "That person is not in this team")
-        if _is_admin_record(member_snap):
+        # The owner is an admin too, and cannot pass this check for themselves,
+        # because the caller is never the target. So nobody removes the owner.
+        if _is_admin_record(member_snap) and _team_owner(
+                team_ref.get(transaction=transaction).to_dict() or {}) != req.auth.uid:
             raise https_fn.HttpsError(
-                https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
-                "A team admin can't be removed")
+                https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                "Only the team owner can remove an admin")
 
     @firestore.transactional
     def remove(transaction) -> None:
@@ -806,8 +829,8 @@ def remove_team_member(req: https_fn.CallableRequest) -> dict:
         if not _is_admin_record(caller_snap):
             raise https_fn.HttpsError(
                 https_fn.FunctionsErrorCode.PERMISSION_DENIED,
-                "Only a team admin can manage members")
-        check_removable(member_snap)
+                "Only a team admin can do that")
+        check_removable(member_snap, transaction)
 
         now = firestore.SERVER_TIMESTAMP
         transaction.delete(member_ref)
@@ -838,43 +861,93 @@ def remove_team_member(req: https_fn.CallableRequest) -> dict:
 
 
 @https_fn.on_call()
-def promote_team_member(req: https_fn.CallableRequest) -> dict:
-    """Make a member of a team an admin. Admin-only.
+def set_team_member_role(req: https_fn.CallableRequest) -> dict:
+    """Make a member an admin, or an admin a member. Owner-only.
 
-    Nothing reverses this. No callable takes the role away, and
-    remove_team_member refuses an admin.
+    The claim changes after the commit. If that step fails, the caller can
+    repeat the call. Until then a demoted person's claim still says admin, but
+    each admin-only callable also checks the member document."""
+    team_id = _require_admin_of_team(req)
+    user_id = _member_argument(req)
+    role = req.data.get('role')
+    if role not in ('admin', 'member'):
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Missing or invalid role")
 
-    The claim changes after the commit, so a failure in between leaves the
-    person with too little access, not too much. The admin can then call this
-    again, so a person who is already an admin is not an error."""
+    db = get_db()
+    team_ref = db.collection('teams').document(team_id)
+    member_ref = team_ref.collection('members').document(user_id)
+
+    def change_role() -> None:
+        member_snap = member_ref.get()
+        _require_owner(team_ref, req.auth.uid)
+        if user_id == req.auth.uid:
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+                "Transfer ownership before you change your own role")
+        if not member_snap.exists:
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.NOT_FOUND, "That person is not in this team")
+        batch = db.batch()
+        batch.update(member_ref, {'role': role}, option=db.write_option(
+            last_update_time=member_snap.update_time))
+        batch.set(db.collection('users').document(user_id),
+                  {'teamMemberships': {team_id: role}}, merge=True)
+        batch.commit()
+
+    _retry_on_conflict(change_role)
+    _sync_team_claims(db, user_id)
+
+    logger.info(f"Role of {user_id} in team {team_id} set to {role} by {req.auth.uid}")
+    return {'success': True}
+
+
+@https_fn.on_call()
+def transfer_team_ownership(req: https_fn.CallableRequest) -> dict:
+    """Give a team to another member. Owner-only.
+
+    The new owner becomes an admin. The old owner stays an admin, and only the
+    new owner can change that."""
     team_id = _require_admin_of_team(req)
     user_id = _member_argument(req)
 
-    # Nobody could remove a deleted account that is an admin. leave_team would
-    # also count it, and let the last real admin leave.
-    try:
-        fb_auth.get_user(user_id)
-    except fb_auth.UserNotFoundError:
-        raise https_fn.HttpsError(
-            https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
-            "That account was deleted, so it can't be an admin")
-
     db = get_db()
-    batch = db.batch()
-    # `update` fails if the member document does not exist, so this cannot
-    # bring back a person whom another admin removes at the same moment.
-    batch.update(db.collection('teams').document(team_id)
-                 .collection('members').document(user_id), {'role': 'admin'})
-    batch.set(db.collection('users').document(user_id),
-              {'teamMemberships': {team_id: 'admin'}}, merge=True)
-    try:
+    team_ref = db.collection('teams').document(team_id)
+    member_ref = team_ref.collection('members').document(user_id)
+
+    def transfer() -> None:
+        member_snap = member_ref.get()
+        _require_owner(team_ref, req.auth.uid)
+        if user_id == req.auth.uid:
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+                "You already own this team")
+        if not member_snap.exists:
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.NOT_FOUND, "That person is not in this team")
+        # Nobody could transfer the team back from a deleted account.
+        try:
+            fb_auth.get_user(user_id)
+        except fb_auth.UserNotFoundError:
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+                "That account was deleted, so it can't own the team")
+
+        now = firestore.SERVER_TIMESTAMP
+        batch = db.batch()
+        batch.update(team_ref, {'ownerId': user_id, 'updatedAt': now})
+        # Keep ownerSince. Firestore ignores a write that changes nothing, so
+        # without it, making an admin the owner would not change this document,
+        # and leave_team at the same moment could not detect the transfer.
+        batch.update(member_ref, {'role': 'admin', 'ownerSince': now})
+        batch.set(db.collection('users').document(user_id),
+                  {'teamMemberships': {team_id: 'admin'}}, merge=True)
         batch.commit()
-    except NotFound:
-        raise https_fn.HttpsError(
-            https_fn.FunctionsErrorCode.NOT_FOUND, "That person is not in this team")
+
+    _retry_on_conflict(transfer)
     _sync_team_claims(db, user_id)
 
-    logger.info(f"User {user_id} made an admin of team {team_id} by {req.auth.uid}")
+    logger.info(f"Team {team_id} transferred from {req.auth.uid} to {user_id}")
     return {'success': True}
 
 
@@ -920,21 +993,8 @@ def set_team_sheet(req: https_fn.CallableRequest) -> dict:
     Validated server-side and stored with the Admin SDK: rules deny client
     writes to googleSheetId, the same server-authoritative pattern used for
     team membership."""
-    if not req.auth:
-        raise https_fn.HttpsError(
-            code=https_fn.FunctionsErrorCode.UNAUTHENTICATED,
-            message="Must be authenticated"
-        )
-
-    team_id = (req.data or {}).get('teamId') or ''
-    raw_sheet = (req.data or {}).get('sheetId') or ''
-
-    if not _is_team_admin(req.auth.token, team_id):
-        raise https_fn.HttpsError(
-            code=https_fn.FunctionsErrorCode.PERMISSION_DENIED,
-            message="Only a team admin can configure the team's Google Sheet"
-        )
-
+    team_id = _require_admin_of_team(req)
+    raw_sheet = req.data.get('sheetId') or ''
     sheet_id = _extract_sheet_id(raw_sheet)
     if not sheet_id:
         raise https_fn.HttpsError(

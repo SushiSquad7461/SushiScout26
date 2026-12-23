@@ -316,6 +316,9 @@ describe('teams doc is server-authoritative', () => {
     await assertFails(
       updateDoc(doc(memberOfTeamA(), 'teams/teamA'), { createdBy: 'mem' })
     );
+    await assertFails(
+      updateDoc(doc(adminOfTeamA(), 'teams/teamA'), { ownerId: 'mem' })
+    );
   });
 
   test('member cannot forge memberCount or isMasterTeam', async () => {

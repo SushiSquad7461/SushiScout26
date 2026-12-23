@@ -1,6 +1,8 @@
 """Tests for the membership callables: create_team / join_team / leave_team /
-list_team_members / remove_team_member / promote_team_member."""
+list_team_members / remove_team_member / set_team_member_role /
+transfer_team_ownership."""
 
+import copy
 import json
 import unittest
 from unittest.mock import MagicMock, Mock, patch
@@ -41,6 +43,8 @@ class TestCreateTeam(unittest.TestCase):
         mock_claims.assert_called_once_with('uid1', {team_id: 'admin'})
         self.assertEqual(result['inviteCode'], 'ABC123')
         self.assertEqual(db.docs[f'teams/{team_id}/members/uid1']['role'], 'admin')
+        self.assertEqual(db.docs[f'teams/{team_id}']['ownerId'], 'uid1')
+        self.assertEqual(result['ownerId'], 'uid1')
 
     def test_rejects_non_numeric_name(self):
         with self.assertRaises(https_fn.HttpsError) as cm:
@@ -83,7 +87,8 @@ class TestJoinTeam(unittest.TestCase):
     def setUp(self):
         main._db = None
         self.db = FakeFirestore({
-            'teams/team_x': {'name': '254', 'inviteCode': 'ABC123', 'memberCount': 1},
+            'teams/team_x': {'name': '254', 'inviteCode': 'ABC123', 'memberCount': 1,
+                             'createdBy': 'uid1'},
             'teams/team_x/members/uid1': {'role': 'admin'},
         })
         patcher = patch('main.get_db', return_value=self.db)
@@ -99,6 +104,7 @@ class TestJoinTeam(unittest.TestCase):
     def test_joins_and_counts_the_new_member(self):
         result = self.join('uid2', 'abc123')
         self.assertEqual((result['teamId'], result['memberCount']), ('team_x', 2))
+        self.assertEqual(result['ownerId'], 'uid1')
         self.assertEqual(self.db.docs['teams/team_x']['memberCount'], 2)
         self.assertEqual(self.db.docs['teams/team_x/members/uid2']['role'], 'member')
         self.claims.assert_called_once_with('uid2', {'team_x': 'member'})
@@ -141,36 +147,40 @@ class TestLeaveTeam(unittest.TestCase):
     def setUp(self):
         main._db = None
 
-    @patch('main._set_team_claims')
-    @patch('main.get_db')
-    def test_last_admin_cannot_leave(self, mock_db, mock_claims):
-        # memberCount is 2, but only one of the two is an admin.
-        db = mock_db.return_value = FakeFirestore({
-            'teams/team_x': {'memberCount': 2},
-            'teams/team_x/members/uid1': {'role': 'admin'},
-            'teams/team_x/members/uid2': {'role': 'member'},
-        })
-        with self.assertRaises(https_fn.HttpsError) as cm:
-            main.leave_team.__wrapped__.__wrapped__(_req('uid1', {'teamId': 'team_x'}))
-        self.assertEqual(cm.exception.code, https_fn.FunctionsErrorCode.FAILED_PRECONDITION)
-        self.assertIn('teams/team_x/members/uid1', db.docs)
-        mock_claims.assert_not_called()
+    def leave(self, db, uid):
+        with patch('main.get_db', return_value=db), \
+                patch('main._set_team_claims') as self.claims:
+            return main.leave_team.__wrapped__.__wrapped__(_req(uid, {'teamId': 'team_x'}))
 
-    @patch('main._set_team_claims')
-    @patch('main.get_db')
-    def test_non_last_admin_can_leave(self, mock_db, mock_claims):
-        # Two admins in the members subcollection -> this admin may leave.
-        mock_db.return_value = FakeFirestore({
-            'teams/team_x': {'memberCount': 2},
+    def test_owner_cannot_leave(self):
+        """The team would have nobody who can manage its admins. A team from
+        before the owner role has no ownerId, and its creator owns it."""
+        for team in ({'ownerId': 'uid1', 'createdBy': 'uid2'}, {'createdBy': 'uid1'}):
+            with self.subTest(team=team):
+                db = FakeFirestore({
+                    'teams/team_x': {'memberCount': 2, **team},
+                    'teams/team_x/members/uid1': {'role': 'admin'},
+                    'teams/team_x/members/uid2': {'role': 'admin'},
+                })
+                with self.assertRaises(https_fn.HttpsError) as cm:
+                    self.leave(db, 'uid1')
+                self.assertEqual(cm.exception.code,
+                                 https_fn.FunctionsErrorCode.FAILED_PRECONDITION)
+                self.assertIn('teams/team_x/members/uid1', db.docs)
+                self.claims.assert_not_called()
+
+    def test_admin_who_is_not_the_owner_can_leave(self):
+        # uid1 created the team, then transferred it to uid2.
+        db = FakeFirestore({
+            'teams/team_x': {'memberCount': 2, 'ownerId': 'uid2', 'createdBy': 'uid1'},
             'teams/team_x/members/uid1': {'role': 'admin'},
             'teams/team_x/members/uid2': {'role': 'admin'},
             'users/uid1': {'currentTeamId': 'team_x',
                            'teamMemberships': {'team_x': 'admin'}},
         })
-
-        result = main.leave_team.__wrapped__.__wrapped__(_req('uid1', {'teamId': 'team_x'}))
-        self.assertTrue(result['success'])
-        mock_claims.assert_called_once_with('uid1', {})
+        self.assertTrue(self.leave(db, 'uid1')['success'])
+        self.assertEqual(db.docs['teams/team_x']['memberCount'], 1)
+        self.claims.assert_called_once_with('uid1', {})
 
     @patch('main._set_team_claims')
     @patch('main.get_db')
@@ -195,20 +205,24 @@ class TestLeaveTeam(unittest.TestCase):
 
 
 class _MemberManagementCase(unittest.TestCase):
-    """alice is the admin of teamA. bob is a member of teamA and teamB."""
+    """alice owns teamA. dana is an admin of teamA. bob is a member of teamA
+    and teamB."""
 
     def setUp(self):
         main._db = None
         self.real_set_team_claims = main._set_team_claims
         self.db = FakeFirestore({
-            'teams/teamA': {'name': '254', 'inviteCode': 'OLDCODE1', 'memberCount': 2},
+            'teams/teamA': {'name': '254', 'inviteCode': 'OLDCODE1', 'memberCount': 3,
+                            'ownerId': 'alice', 'createdBy': 'alice'},
             'teams/teamA/members/alice': {'role': 'admin'},
+            'teams/teamA/members/dana': {'role': 'admin'},
             'teams/teamA/members/bob': {'role': 'member'},
             'users/alice': {'currentTeamId': 'teamA', 'teamMemberships': {'teamA': 'admin'}},
+            'users/dana': {'currentTeamId': 'teamA', 'teamMemberships': {'teamA': 'admin'}},
             'users/bob': {'currentTeamId': 'teamA', 'displayName': 'Bob',
                           'teamMemberships': {'teamA': 'member', 'teamB': 'member'}},
         })
-        self.claims = {'alice': {'teamA': 'admin'},
+        self.claims = {'alice': {'teamA': 'admin'}, 'dana': {'teamA': 'admin'},
                        'bob': {'teamA': 'member', 'teamB': 'member'}}
         for target, value in (
             ('main.get_db', Mock(return_value=self.db)),
@@ -242,7 +256,7 @@ class TestRemoveTeamMember(_MemberManagementCase):
 
         self.assertTrue(result['success'])
         self.assertNotIn('teams/teamA/members/bob', self.db.docs)
-        self.assertEqual(self.db.docs['teams/teamA']['memberCount'], 1)
+        self.assertEqual(self.db.docs['teams/teamA']['memberCount'], 2)
         # Only teamA goes. The rest of the profile stays.
         self.assertEqual(self.db.docs['users/bob'], {
             'currentTeamId': 'teamB', 'displayName': 'Bob',
@@ -336,12 +350,35 @@ class TestRemoveTeamMember(_MemberManagementCase):
                           'remove_team_member', 'alice',
                           {'teamId': 'teamA', 'userId': 'alice'})
 
-    def test_admin_cannot_remove_another_admin(self):
-        self.db.docs['teams/teamA/members/bob']['role'] = 'admin'
-        self.assertDenied(https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
-                          'remove_team_member', 'alice', self.BOB)
+    def test_admin_can_remove_a_member_but_not_an_admin(self):
+        self.db.docs['teams/teamA/members/eve'] = {'role': 'admin'}
+        for target in ('eve', 'alice'):  # another admin, and the owner
+            with self.subTest(target=target):
+                self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                                  'remove_team_member', 'dana',
+                                  {'teamId': 'teamA', 'userId': target})
+                self.assertIn(f'teams/teamA/members/{target}', self.db.docs)
+                self.assertEqual(self.db.docs['teams/teamA']['inviteCode'], 'OLDCODE1')
+        self.assertEqual(self.claims['alice'], {'teamA': 'admin'})
+        self.assertTrue(self.call('remove_team_member', 'dana', self.BOB)['success'])
+
+    def test_owner_can_remove_an_admin(self):
+        self.call('remove_team_member', 'alice', {'teamId': 'teamA', 'userId': 'dana'})
+        self.assertNotIn('teams/teamA/members/dana', self.db.docs)
+        self.assertEqual(self.claims['dana'], {})
+
+    def test_member_who_becomes_owner_during_the_call_stays(self):
+        def transfer_commits_first(fn):
+            def run(transaction):
+                self.db.docs['teams/teamA']['ownerId'] = 'bob'
+                self.db.docs['teams/teamA/members/bob']['role'] = 'admin'
+                return fake_transactional(fn)(transaction)
+            return run
+
+        with patch('main.firestore.transactional', transfer_commits_first):
+            self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                              'remove_team_member', 'dana', self.BOB)
         self.assertIn('teams/teamA/members/bob', self.db.docs)
-        self.assertEqual(self.db.docs['teams/teamA']['inviteCode'], 'OLDCODE1')
 
     def test_person_outside_the_team_is_not_found(self):
         self.assertDenied(https_fn.FunctionsErrorCode.NOT_FOUND,
@@ -359,108 +396,167 @@ class TestRemoveTeamMember(_MemberManagementCase):
                                   'remove_team_member', 'alice', data)
 
 
-class TestPromoteTeamMember(_MemberManagementCase):
-    BOB = {'teamId': 'teamA', 'userId': 'bob'}
+class _OwnerOnlyCase(_MemberManagementCase):
+    """The checks that both owner-only callables share."""
+    NAME = DATA = None
+
+    def assertNothingChanged(self):
+        self.assertEqual(self.db.docs, self.before)
+        self.assertEqual(self.claims, self.claims_before)
 
     def setUp(self):
         super().setUp()
         patcher = patch('main.fb_auth.get_user')
         self.get_user = patcher.start()
         self.addCleanup(patcher.stop)
+        self.before = copy.deepcopy(self.db.docs)
+        self.claims_before = copy.deepcopy(self.claims)
 
-    def assertBobIsStillAMember(self):
-        self.assertEqual(self.db.docs['teams/teamA/members/bob']['role'], 'member')
-        self.assertEqual(self.claims['bob'], {'teamA': 'member', 'teamB': 'member'})
+    def check_shared_rules(self):
+        E = https_fn.FunctionsErrorCode
+        for uid, teams, code in (
+                (None, None, E.UNAUTHENTICATED),
+                ('bob', None, E.PERMISSION_DENIED),                # a member
+                ('bob', {'teamA': 'admin'}, E.PERMISSION_DENIED),  # an old token
+                ('dana', None, E.PERMISSION_DENIED),               # an admin
+                ('alice', {'teamB': 'admin'}, E.PERMISSION_DENIED)):
+            with self.subTest(uid=uid, teams=teams):
+                self.assertDenied(code, self.NAME, uid, self.DATA, teams=teams)
+                self.assertNothingChanged()
+        self.assertDenied(E.NOT_FOUND, self.NAME, 'alice', {**self.DATA, 'userId': 'carol'})
+        self.assertDenied(E.FAILED_PRECONDITION, self.NAME, 'alice',
+                          {**self.DATA, 'userId': 'alice'})
+        for bad in ({'teamId': None}, {'userId': None}, {'userId': 'bob/x'},
+                    {'userId': ['bob']}, {'userId': 'x' * 129}):
+            with self.subTest(bad=bad):
+                self.assertDenied(E.INVALID_ARGUMENT, self.NAME, 'alice', {**self.DATA, **bad})
+        self.assertNothingChanged()
 
-    def test_admin_promotes_a_member(self):
-        result = self.call('promote_team_member', 'alice', self.BOB)
 
-        self.assertTrue(result['success'])
+class TestSetTeamMemberRole(_OwnerOnlyCase):
+    NAME = 'set_team_member_role'
+    DATA = {'teamId': 'teamA', 'userId': 'bob', 'role': 'admin'}
+
+    def test_shared_rules(self):
+        self.check_shared_rules()
+
+    def test_unknown_roles_are_rejected(self):
+        for role in ('owner', '', None, ['admin']):
+            with self.subTest(role=role):
+                self.assertDenied(https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+                                  self.NAME, 'alice', {**self.DATA, 'role': role})
+        self.assertNothingChanged()
+
+    def test_owner_promotes_and_demotes(self):
+        self.call(self.NAME, 'alice', self.DATA)
         self.assertEqual(self.db.docs['teams/teamA/members/bob']['role'], 'admin')
         # Only the teamA role changes. The rest of the profile stays.
         self.assertEqual(self.db.docs['users/bob'], {
             'currentTeamId': 'teamA', 'displayName': 'Bob',
             'teamMemberships': {'teamA': 'admin', 'teamB': 'member'}})
         self.assertEqual(self.claims['bob'], {'teamA': 'admin', 'teamB': 'member'})
-        self.assertEqual(self.db.docs['teams/teamA'], {
-            'name': '254', 'inviteCode': 'OLDCODE1', 'memberCount': 2})
 
-    def test_new_admin_can_do_admin_work_and_cannot_be_removed(self):
-        self.call('promote_team_member', 'alice', self.BOB)
-        self.db.docs['teams/teamA/members/carol'] = {'role': 'member'}
-        self.call('remove_team_member', 'bob', {'teamId': 'teamA', 'userId': 'carol'})
-        self.assertNotIn('teams/teamA/members/carol', self.db.docs)
-        self.assertDenied(https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
-                          'remove_team_member', 'alice', self.BOB)
+        self.call(self.NAME, 'alice', {**self.DATA, 'role': 'member'})
+        self.assertNothingChanged()
 
-    def test_the_old_admin_can_leave_after_a_promotion(self):
-        self.call('promote_team_member', 'alice', self.BOB)
+    def test_owner_of_a_team_from_before_the_owner_role(self):
+        del self.db.docs['teams/teamA']['ownerId']
+        self.assertTrue(self.call(self.NAME, 'alice', self.DATA)['success'])
+        self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                          self.NAME, 'dana', self.DATA)
+
+    def test_demoted_admin_loses_every_admin_tool_at_once(self):
+        """Their token says admin for up to an hour after the demotion."""
+        self.call(self.NAME, 'alice', {'teamId': 'teamA', 'userId': 'dana', 'role': 'member'})
+        for name, data in (
+                ('list_team_members', {}), ('remove_team_member', {'userId': 'bob'}),
+                ('regenerate_invite_code', {}), ('set_team_sheet', {'sheetId': '1AbC-dEf_123'})):
+            with self.subTest(name=name):
+                self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                                  name, 'dana', {'teamId': 'teamA', **data},
+                                  teams={'teamA': 'admin'})
+
+    def test_a_second_call_repairs_a_claim_that_failed(self):
+        with patch('main._set_team_claims', side_effect=RuntimeError('auth is down')):
+            with self.assertRaises(RuntimeError):
+                self.call(self.NAME, 'alice', self.DATA)
+        self.call(self.NAME, 'alice', self.DATA)
+        self.assertEqual(self.claims['bob']['teamA'], 'admin')
+
+
+class TestTransferTeamOwnership(_OwnerOnlyCase):
+    NAME = 'transfer_team_ownership'
+    DATA = {'teamId': 'teamA', 'userId': 'bob'}
+
+    def test_shared_rules(self):
+        self.check_shared_rules()
+
+    def test_new_owner_takes_over_and_the_old_owner_stays_an_admin(self):
+        self.call(self.NAME, 'alice', self.DATA)
+        self.assertEqual(self.db.docs['teams/teamA']['ownerId'], 'bob')
+        self.assertEqual(self.db.docs['teams/teamA']['createdBy'], 'alice')
+        self.assertEqual(self.db.docs['teams/teamA/members/bob']['role'], 'admin')
+        self.assertEqual(self.claims['bob'], {'teamA': 'admin', 'teamB': 'member'})
+        self.assertEqual(self.claims['alice'], {'teamA': 'admin'})
+
+        demote = {'teamId': 'teamA', 'role': 'member'}
+        self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                          'set_team_member_role', 'alice', {**demote, 'userId': 'bob'})
+        self.call('set_team_member_role', 'bob', {**demote, 'userId': 'alice'})
+        self.assertEqual(self.claims['alice'], {'teamA': 'member'})
+
+    def test_old_owner_can_then_leave(self):
+        self.call(self.NAME, 'alice', self.DATA)
         self.call('leave_team', 'alice', {'teamId': 'teamA'})
         self.assertNotIn('teams/teamA/members/alice', self.db.docs)
 
-    def test_a_second_call_repairs_a_claim_that_failed(self):
-        """The role commits before the claim. If the claim call fails, the
-        admin must be able to try again."""
-        with patch('main._set_team_claims', side_effect=RuntimeError('auth is down')):
-            with self.assertRaises(RuntimeError):
-                self.call('promote_team_member', 'alice', self.BOB)
-        self.assertEqual(self.claims['bob']['teamA'], 'member')
+    def during(self, helper, action):
+        """Run `action` once, right after main.<helper> returns."""
+        real, pending = getattr(main, helper), [action]
 
-        self.call('promote_team_member', 'alice', self.BOB)
-        self.assertEqual(self.claims['bob']['teamA'], 'admin')
+        def wrapped(*args):
+            result = real(*args)
+            if pending:
+                pending.pop()()
+            return result
+        return patch(f'main.{helper}', side_effect=wrapped)
 
-    def test_deleted_account_cannot_become_an_admin(self):
-        # Nobody could remove it, and leave_team would count it as an admin.
+    def test_admin_who_becomes_owner_while_they_leave_must_stay(self):
+        def transfer():
+            self.call(self.NAME, 'alice', {'teamId': 'teamA', 'userId': 'dana'})
+        # leave_team calls this helper after its checks, just before the commit.
+        with self.during('_user_without_team', transfer):
+            self.assertDenied(https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+                              'leave_team', 'dana', {'teamId': 'teamA'})
+        self.assertEqual(self.db.docs['teams/teamA']['ownerId'], 'dana')
+        self.assertIn('teams/teamA/members/dana', self.db.docs)
+
+    def test_admin_who_becomes_owner_during_a_demotion_stays_an_admin(self):
+        def transfer():
+            self.call(self.NAME, 'alice', {'teamId': 'teamA', 'userId': 'dana'})
+        with self.during('_require_owner', transfer):
+            self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                              'set_team_member_role', 'alice',
+                              {'teamId': 'teamA', 'userId': 'dana', 'role': 'member'})
+        self.assertEqual(self.db.docs['teams/teamA/members/dana']['role'], 'admin')
+        self.assertEqual(self.claims['dana'], {'teamA': 'admin'})
+
+    def test_deleted_account_cannot_become_the_owner(self):
+        # Nobody could transfer the team again.
         self.get_user.side_effect = main.fb_auth.UserNotFoundError('gone')
         self.assertDenied(https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
-                          'promote_team_member', 'alice', self.BOB)
-        self.assertBobIsStillAMember()
-
-    def test_unauthenticated_is_denied(self):
-        self.assertDenied(https_fn.FunctionsErrorCode.UNAUTHENTICATED,
-                          'promote_team_member', None, self.BOB)
-
-    def test_member_cannot_promote_themselves(self):
-        self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
-                          'promote_team_member', 'bob', self.BOB)
-        self.assertBobIsStillAMember()
-
-    def test_a_forged_or_stale_admin_claim_is_not_enough(self):
-        self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
-                          'promote_team_member', 'bob', self.BOB,
-                          teams={'teamA': 'admin'})
-        self.assertBobIsStillAMember()
-
-    def test_admin_of_another_team_is_denied(self):
-        self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
-                          'promote_team_member', 'alice', self.BOB,
-                          teams={'teamB': 'admin'})
-        self.assertBobIsStillAMember()
-
-    def test_person_outside_the_team_is_not_found(self):
-        self.assertDenied(https_fn.FunctionsErrorCode.NOT_FOUND,
-                          'promote_team_member', 'alice',
-                          {'teamId': 'teamA', 'userId': 'carol'})
-        self.assertNotIn('teams/teamA/members/carol', self.db.docs)
-        self.assertNotIn('users/carol', self.db.docs)
-
-    def test_invalid_arguments_are_rejected(self):
-        for data in ({}, {'teamId': 'teamA'}, {'userId': 'bob'},
-                     {'teamId': 'teamA', 'userId': 'bob/x'},
-                     {'teamId': 'teamA', 'userId': ['bob']},
-                     {'teamId': 'teamA', 'userId': 'x' * 129}):
-            with self.subTest(data=data):
-                self.assertDenied(https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
-                                  'promote_team_member', 'alice', data)
+                          self.NAME, 'alice', self.DATA)
+        self.assertNothingChanged()
 
 
 class TestListTeamMembers(_MemberManagementCase):
     def setUp(self):
         super().setUp()
         accounts = [Mock(uid='alice', email='alice@example.com'),
-                    Mock(uid='bob', email='bob@example.com')]
-        accounts[0].display_name = 'Alice'
-        accounts[1].display_name = None
+                    Mock(uid='bob', email='bob@example.com'),
+                    Mock(uid='dana', email='dana@example.com')]
+        for account, name in zip(accounts, ('Alice', None, 'Dana')):
+            account.display_name = name
         patcher = patch('main.fb_auth.get_users', return_value=Mock(users=accounts))
         self.get_users = patcher.start()
         self.addCleanup(patcher.stop)
@@ -470,6 +566,8 @@ class TestListTeamMembers(_MemberManagementCase):
         self.assertEqual(result, {'members': [
             {'userId': 'alice', 'role': 'admin', 'displayName': 'Alice',
              'email': 'alice@example.com'},
+            {'userId': 'dana', 'role': 'admin', 'displayName': 'Dana',
+             'email': 'dana@example.com'},
             {'userId': 'bob', 'role': 'member', 'displayName': '',
              'email': 'bob@example.com'},
         ]})
@@ -477,14 +575,15 @@ class TestListTeamMembers(_MemberManagementCase):
     def test_member_with_a_deleted_account_is_still_listed(self):
         self.get_users.return_value = Mock(users=[])
         result = self.call('list_team_members', 'alice', {'teamId': 'teamA'})
-        self.assertEqual([m['userId'] for m in result['members']], ['alice', 'bob'])
+        self.assertEqual(sorted(m['userId'] for m in result['members']),
+                         ['alice', 'bob', 'dana'])
 
     def test_looks_accounts_up_in_groups_of_100(self):
         for i in range(150):
             self.db.docs[f'teams/teamA/members/u{i}'] = {'role': 'member'}
         result = self.call('list_team_members', 'alice', {'teamId': 'teamA'})
-        self.assertEqual(len(result['members']), 152)
-        self.assertEqual([len(c.args[0]) for c in self.get_users.call_args_list], [100, 52])
+        self.assertEqual(len(result['members']), 153)
+        self.assertEqual([len(c.args[0]) for c in self.get_users.call_args_list], [100, 53])
 
     def test_plain_member_is_denied(self):
         # The list holds email addresses.
@@ -552,6 +651,10 @@ class TestRegenerateInviteCode(unittest.TestCase):
 
     def setUp(self):
         main._db = None
+        # test_demoted_admin_loses_every_admin_tool_at_once covers this check.
+        patcher = patch('main._is_admin_record', return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     @staticmethod
     def _req_with_claim(uid, teams, data):
