@@ -9,7 +9,7 @@ with patch('firebase_admin.initialize_app'):
     import main  # noqa: E402
 
 from firebase_functions import https_fn  # noqa: E402
-from google.api_core.exceptions import FailedPrecondition  # noqa: E402
+from google.api_core.exceptions import Aborted, FailedPrecondition  # noqa: E402
 
 from tests.fakes import FakeBatch, FakeFirestore, FakeQuery  # noqa: E402
 
@@ -311,6 +311,30 @@ class TestLeaveTeam(_MemberManagementCase):
             self.assertDenied(https_fn.FunctionsErrorCode.ABORTED,
                               'leave_team', 'bob', {'teamId': 'teamA'})
         self.assertEqual(self.db.docs, before)
+
+    def test_a_write_that_firestore_stops_is_tried_again(self):
+        """Firestore stops one of two writes that lock the same documents. The
+        client library does not retry that, and the app showed "INTERNAL"."""
+        real_commit, person = FakeBatch.commit, {'teamId': 'teamA', 'userId': 'bob'}
+        start = copy.deepcopy(self.db.docs)
+        for name, uid, data in (
+                ('leave_team', 'bob', {'teamId': 'teamA'}),
+                ('remove_team_member', 'alice', person),
+                ('set_team_member_role', 'alice', {**person, 'role': 'admin'}),
+                ('transfer_team_ownership', 'alice', person)):
+            with self.subTest(callable=name):
+                self.db.docs.clear()
+                self.db.docs.update(copy.deepcopy(start))
+                self.claims['bob'] = {'teamA': 'member', 'teamB': 'member'}
+                stops = [Aborted('Transaction lock timeout.')]
+
+                def commit(batch):
+                    if stops:
+                        raise stops.pop()
+                    real_commit(batch)
+                with patch.object(FakeBatch, 'commit', commit), patch('main.fb_auth.get_user'):
+                    self.assertTrue(self.call(name, uid, data)['success'])
+                self.assertNotEqual(self.db.docs, start)
 
     def test_a_missing_team_is_refused(self):
         for team_id, error in ((None, 'INVALID_ARGUMENT'), ('gone', 'NOT_FOUND')):

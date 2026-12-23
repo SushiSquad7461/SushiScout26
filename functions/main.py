@@ -644,14 +644,15 @@ def _team_owner(team: dict) -> str | None:
 
 
 def _retry_on_conflict(attempt):
-    """Run `attempt`, and run it again if its write precondition fails.
+    """Run `attempt`, and run it again if its write precondition fails, or if
+    Firestore stops the write because another call locks the same documents.
 
-    That happens when another call changed a document after `attempt` read it.
-    `attempt` must read and check everything itself."""
+    Another call can change a document after `attempt` read it, so `attempt`
+    must read and check everything itself."""
     for _ in range(5):
         try:
             return attempt()
-        except (FailedPrecondition, NotFound):
+        except (Aborted, FailedPrecondition, NotFound):
             continue
     raise https_fn.HttpsError(https_fn.FunctionsErrorCode.ABORTED,
                               "The team is busy. Try again in a moment.")
