@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +16,18 @@ import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
 
 import 'auth_provider_test.mocks.dart';
+
+/// Firestore keeps an offline write on the device at once, but the future of
+/// that write completes only when the server answers.
+class _OfflineAuthRepository extends AuthRepository {
+  _OfflineAuthRepository({required super.authService, super.firestore});
+
+  @override
+  Future<void> updateCurrentTeamId(String teamId) {
+    unawaited(super.updateCurrentTeamId(teamId));
+    return Completer<void>().future;
+  }
+}
 
 @GenerateNiceMocks([
   MockSpec<AuthService>(),
@@ -56,6 +69,9 @@ void main() {
   void tokenLists(Map<String, String> teams) => when(
     authService.forceRefreshClaims(),
   ).thenAnswer((_) async => {'teams': teams});
+
+  FirebaseException firestoreError(String code) =>
+      FirebaseException(plugin: 'cloud_firestore', code: code);
 
   AuthState state() => container.read(authProvider);
   AuthNotifier notifier() => container.read(authProvider.notifier);
@@ -457,32 +473,125 @@ void main() {
       expect(container.read(isTeamAdminProvider), isFalse);
     });
 
-    for (final (name, fail) in <(String, void Function())>[
-      (
-        'the team cannot be read',
-        () => when(
-          teamRepository.getTeam('teamB'),
-        ).thenAnswer((_) async => throw Exception('offline')),
-      ),
-      (
-        'the choice cannot be stored',
-        () => when(
-          authRepository.updateCurrentTeamId(any),
-        ).thenAnswer((_) async => throw Exception('refused')),
-      ),
-    ]) {
-      test('throws and stays in the old team if $name', () async {
-        await openInTwoTeams();
-        fail();
+    // A server refusal means that somebody removed this person.
+    test('throws and stays in the old team if the server refuses', () async {
+      await openInTwoTeams();
+      when(
+        teamRepository.getTeam('teamB'),
+      ).thenAnswer((_) async => throw firestoreError('permission-denied'));
 
-        await expectLater(
-          notifier().switchTeam('teamB'),
-          throwsA(isA<Exception>()),
-        );
-        expect(state().status, AuthStatus.authenticated);
-        expect(state().currentTeamId, 'teamA');
+      await expectLater(
+        notifier().switchTeam('teamB'),
+        throwsA(isA<FirebaseException>()),
+      );
+      expect(state().status, AuthStatus.authenticated);
+      expect(state().currentTeamId, 'teamA');
+      verifyNever(authRepository.updateCurrentTeamId(any));
+    });
+
+    test('does not wait for the server to store the choice', () async {
+      await openInTwoTeams();
+      when(
+        authRepository.updateCurrentTeamId(any),
+      ).thenAnswer((_) => Completer<void>().future);
+
+      unawaited(notifier().switchTeam('teamB'));
+      await pumpEventQueue();
+      expect(state().currentTeamId, 'teamB');
+    });
+
+    test('works offline, also for a team that is not on the device', () async {
+      await openInTwoTeams();
+      when(
+        teamRepository.getTeam('teamB'),
+      ).thenAnswer((_) async => throw firestoreError('unavailable'));
+
+      await notifier().switchTeam('teamB');
+      expect(state().status, AuthStatus.authenticated);
+      expect(state().currentTeamId, 'teamB');
+      verify(authRepository.updateCurrentTeamId('teamB')).called(1);
+    });
+
+    // A captive portal can leave a read without any answer. testWidgets has a
+    // fake clock.
+    testWidgets('waits at most 5 seconds for the team', (tester) async {
+      serverProfile(
+        currentTeamId: 'teamA',
+        memberships: {'teamA': 'admin', 'teamB': 'member'},
+      );
+      when(
+        authRepository.authStateChanges,
+      ).thenAnswer((_) => Stream.value(firebaseUser));
+      container.read(authProvider);
+      await tester.pump();
+      when(
+        teamRepository.getTeam('teamB'),
+      ).thenAnswer((_) => Completer<Team?>().future);
+
+      unawaited(notifier().switchTeam('teamB'));
+      await tester.pump(const Duration(seconds: 5));
+      expect(state().currentTeamId, 'teamB');
+    });
+
+    test('keeps the new team if the choice cannot be stored', () async {
+      await openInTwoTeams();
+      when(
+        authRepository.updateCurrentTeamId(any),
+      ).thenAnswer((_) async => throw firestoreError('permission-denied'));
+
+      await notifier().switchTeam('teamB');
+      await pumpEventQueue();
+      expect(state().status, AuthStatus.authenticated);
+      expect(state().currentTeamId, 'teamB');
+    });
+
+    test('a restart that is still offline opens the new team', () async {
+      final firestore = FakeFirebaseFirestore();
+      final user = firestore.doc('users/alice');
+      await user.set({
+        'email': 'alice@x.org',
+        'currentTeamId': 'teamA',
+        'teamMemberships': {'teamA': 'admin', 'teamB': 'member'},
       });
-    }
+      when(
+        authService.authStateChanges,
+      ).thenAnswer((_) => Stream.value(firebaseUser));
+      when(authService.currentUser).thenReturn(firebaseUser);
+      when(
+        authService.getUserProfile('alice'),
+      ).thenAnswer((_) async => UserProfile.fromFirestore(await user.get()));
+      when(
+        teamRepository.getTeam('teamB'),
+      ).thenAnswer((_) async => throw firestoreError('unavailable'));
+
+      Future<ProviderContainer> start() async {
+        final app = ProviderContainer(
+          overrides: [
+            authServiceProvider.overrideWithValue(authService),
+            authRepositoryProvider.overrideWithValue(
+              _OfflineAuthRepository(
+                authService: authService,
+                firestore: firestore,
+              ),
+            ),
+            teamRepositoryProvider.overrideWithValue(teamRepository),
+          ],
+        );
+        addTearDown(app.dispose);
+        app.read(authProvider);
+        await pumpEventQueue();
+        return app;
+      }
+
+      final app = await start();
+      expect(app.read(currentTeamIdProvider), 'teamA');
+      unawaited(app.read(authProvider.notifier).switchTeam('teamB'));
+      await pumpEventQueue();
+
+      final restarted = (await start()).read(authProvider);
+      expect(restarted.status, AuthStatus.authenticated);
+      expect(restarted.currentTeamId, 'teamB');
+    });
   });
 
   group('leaveTeam', () {

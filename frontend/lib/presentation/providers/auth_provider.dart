@@ -104,8 +104,7 @@ class AuthNotifier extends Notifier<AuthState> {
         return;
       }
       
-      final teamRepo = ref.read(teamRepositoryProvider);
-      final team = await teamRepo.getTeam(profile.currentTeamId!);
+      final team = await _readTeam(profile.currentTeamId!);
       
       state = AuthState(
         status: AuthStatus.authenticated,
@@ -125,6 +124,24 @@ class AuthNotifier extends Notifier<AuthState> {
         errorMessage: e.toString(),
       );
     }
+  }
+
+  /// The team, or null if the server does not answer. The app must open and
+  /// switch teams without a network. Throws if the server refuses the read.
+  Future<Team?> _readTeam(String teamId) async {
+    try {
+      // On a captive portal, this read can wait forever.
+      return await ref
+          .read(teamRepositoryProvider)
+          .getTeam(teamId)
+          .timeout(const Duration(seconds: 5));
+    } on TimeoutException {
+      Loggers.auth.w('Team read timed out');
+    } on FirebaseException catch (e) {
+      if (e.code != 'unavailable') rethrow;
+      Loggers.auth.w('Offline, and the team is not on the device', error: e);
+    }
+    return null;
   }
 
   Future<void> _refreshStaleClaims(Map<String, String> memberships) async {
@@ -323,10 +340,11 @@ class AuthNotifier extends Notifier<AuthState> {
     }
   }
 
-  /// Switches the active team. Persists the new `currentTeamId` to Firestore
-  /// so it survives restarts. NOTE: this deliberately does NOT catch failures
-  /// into a global `AuthStatus.error` — its only callers are the in-app team
-  /// flows (`joinTeamInApp`/`createTeamInApp` and the settings section), which
+  /// Switches the active team, also without a network. Persists the new
+  /// `currentTeamId` to Firestore so it survives restarts. NOTE: this
+  /// deliberately does NOT catch a refused read into a global
+  /// `AuthStatus.error` — its only callers are the in-app team flows
+  /// (`joinTeamInApp`/`createTeamInApp` and the settings section), which
   /// surface errors inline and must not tear the settings modal down via a
   /// global status flip. On failure the exception propagates and state is left
   /// unchanged (identity + previous active team preserved).
@@ -334,16 +352,26 @@ class AuthNotifier extends Notifier<AuthState> {
     final userId = state.userId;
     if (userId == null) return;
 
-    final teamRepo = ref.read(teamRepositoryProvider);
-    final team = await teamRepo.getTeam(teamId);
-
-    // Persist to Firestore so it survives app restarts.
-    final authRepo = ref.read(authRepositoryProvider);
-    await authRepo.updateCurrentTeamId(teamId);
+    final team = await _readTeam(teamId);
 
     state = state.copyWith(
       currentTeamId: teamId,
       isMasterTeamMember: team?.isMasterTeam ?? false,
+    );
+    _storeActiveTeam(teamId);
+  }
+
+  /// Not awaited: offline, the write completes only when the network returns.
+  /// Firestore keeps it on the device, so a restart still opens this team.
+  void _storeActiveTeam(String teamId) {
+    unawaited(
+      ref
+          .read(authRepositoryProvider)
+          .updateCurrentTeamId(teamId)
+          .catchError(
+            (Object e) =>
+                Loggers.auth.e('Could not store the active team', error: e),
+          ),
     );
   }
 

@@ -52,6 +52,7 @@ class AuthRepository {
     return null;
   }
 
+  /// Completes when the server has the write, so never while offline.
   Future<void> updateCurrentTeamId(String teamId) async {
     final user = _authService.currentUser;
     if (user == null) return;
