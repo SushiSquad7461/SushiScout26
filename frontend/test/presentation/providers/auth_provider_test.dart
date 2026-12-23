@@ -613,6 +613,7 @@ void main() {
 
       expect(state().status, AuthStatus.unauthenticated);
       expect(state().currentTeamId, isNull);
+      expect(state().teamMemberships, isEmpty);
     });
 
     test('a slow stale-token check does not hold up a join', () async {
