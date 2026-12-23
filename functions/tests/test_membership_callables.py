@@ -378,6 +378,32 @@ class TestRemoveTeamMember(_MemberManagementCase):
         self.call('join_team', 'carol', {**join, 'syncVersion': 2})
         self.assertIn('teams/teamA/members/carol', self.db.docs)
 
+    def test_the_version_from_an_android_app_is_read(self):
+        # The Android SDK sends each int in this form, and the Python SDK does
+        # not decode it.
+        def android(value):
+            return {'@type': 'type.googleapis.com/google.protobuf.Int64Value',
+                    'value': value}
+        self.claims['carol'] = {}
+        for value in ('0', 'x', None):
+            with self.subTest(value=value):
+                self.assertDenied(https_fn.FunctionsErrorCode.UNIMPLEMENTED,
+                                  'create_team', 'carol',
+                                  {'name': '1678', 'syncVersion': android(value)})
+        self.call('create_team', 'carol', {'name': '1678', 'syncVersion': android('1')})
+        self.call('join_team', 'carol',
+                  {'inviteCode': 'OLDCODE1', 'syncVersion': android('1')})
+
+    def test_a_minimum_that_is_not_a_number_is_ignored(self):
+        for minimum in ('2', None, True):
+            with self.subTest(minimum=minimum):
+                self.claims['carol'] = {}
+                self.db.docs['config/app'] = {'minSyncVersion': minimum}
+                self.assertDenied(https_fn.FunctionsErrorCode.UNIMPLEMENTED,
+                                  'create_team', 'carol',
+                                  {'name': '1678', 'syncVersion': 0})
+                self.call('create_team', 'carol', {'name': '1678', 'syncVersion': 1})
+
     def test_create_and_join_are_refused_when_the_claim_is_full(self):
         full = {f'team{i:016d}': 'member' for i in range(30)}
         self.db.docs['users/carol'] = {'teamMemberships': full}

@@ -581,6 +581,16 @@ describe('only a compatible app version can write reports and events', () => {
     await assertSucceeds(setDoc(matchDoc(alice()), match));
   });
 
+  // Someone types the number by hand in the Firebase console. The app ignores
+  // a minimum that is not a number, so the rules must ignore it too.
+  test('a minimum that is not a number does not stop every team', async () => {
+    for (const minSyncVersion of ['2', null, true]) {
+      await setMinimum({ minSyncVersion });
+      await assertSucceeds(setDoc(matchDoc(alice()), match));
+      await assertFails(rawSetDoc(matchDoc(alice()), match));
+    }
+  });
+
   test('signed-in users can read config/app, and no client can write it', async () => {
     await assertSucceeds(getDoc(doc(alice(), 'config/app')));
     await assertFails(getDoc(doc(testEnv.unauthenticatedContext().firestore(), 'config/app')));

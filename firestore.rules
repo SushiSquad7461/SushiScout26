@@ -43,10 +43,13 @@ service cloud.firestore {
         && request.resource.data.get('syncedAt', null) == request.time;
     }
     // To raise the minimum, set config/app.minSyncVersion. Keep the default the
-    // same as _DEFAULT_MIN_SYNC_VERSION in functions/main.py.
+    // same as _DEFAULT_MIN_SYNC_VERSION in functions/main.py. Ignore a value that
+    // is not a number, as the app does: the comparison would fail, and the rules
+    // would refuse every report while the app shows no update screen.
     function minSyncVersion() {
       let path = /databases/$(database)/documents/config/app;
-      return exists(path) ? get(path).data.get('minSyncVersion', 1) : 1;
+      let minimum = exists(path) ? get(path).data.get('minSyncVersion', 1) : 1;
+      return minimum is number ? minimum : 1;
     }
 
     match /config/{doc} { allow read: if isSignedIn(); allow write: if false; }
