@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
 # Copies the Android release key into the `release` environment of the GitHub
-# repository, so .github/workflows/release.yml can sign the app. Run it once,
-# on the computer that has frontend/android/key.properties. It needs `gh`
+# repository, so .github/workflows/release.yml can sign the app. It needs `gh`
 # (signed in as a repository admin) and `keytool` (from the JDK).
+#
+# Usage: set_signing_secrets.sh [path/to/key.properties]
+# The default is frontend/android/key.properties. A relative storeFile starts
+# from the folder of that file.
 #
 # The script prints no password and writes no file. GitHub encrypts each value,
 # and does not show it again, so keep your own backup of the keystore.
 set -euo pipefail
 
 repo=SushiSquad7461/SushiScout
-# The certificate of the apps that people have. Keep in step with release.yml.
-expected=1dec8c1f96534fa8009b3cfdb5f2b964114c9dbaa4be81a48749e28bc90dfcad
+# The certificate of the released apps. Keep in step with release.yml.
+expected=8a77bd2ff23013c2863af66810752cfaeb57750b41529be7509f3bc7f3e23163
 
-android="$(cd "$(dirname "$0")/../../frontend/android" && pwd)"
-properties="$android/key.properties"
+properties="${1:-$(dirname "$0")/../../frontend/android/key.properties}"
 [ -f "$properties" ] || { echo "Not found: $properties" >&2; exit 1; }
 
 property() {
@@ -21,8 +23,7 @@ property() {
 }
 
 keystore="$(property storeFile)"
-# Gradle reads a relative path from frontend/android.
-[[ "$keystore" = /* ]] || keystore="$android/$keystore"
+[[ "$keystore" = /* ]] || keystore="$(dirname "$properties")/$keystore"
 [ -f "$keystore" ] || { echo "Not found: $keystore" >&2; exit 1; }
 
 export STORE_PASSWORD
@@ -33,7 +34,7 @@ key_password="$(property keyPassword)"
 actual="$(keytool -list -v -keystore "$keystore" -alias "$key_alias" -storepass:env STORE_PASSWORD |
   sed -n 's/.*SHA256: *//p' | head -n 1 | tr -d ':\r ' | tr 'A-F' 'a-f')"
 if [ "$actual" != "$expected" ]; then
-  echo "This is not the key that signed the released apps. Nothing was uploaded." >&2
+  echo "This is not the release key. Nothing was uploaded." >&2
   exit 1
 fi
 

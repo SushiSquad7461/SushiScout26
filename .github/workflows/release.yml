@@ -137,9 +137,9 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          # The certificate of the apps that people have now. It is public.
-          # Android refuses an update that another key signed.
-          CERTIFICATE_SHA256: 1dec8c1f96534fa8009b3cfdb5f2b964114c9dbaa4be81a48749e28bc90dfcad
+          # The certificate of the released apps. It is public. Android refuses
+          # an update that another key signed.
+          CERTIFICATE_SHA256: 8a77bd2ff23013c2863af66810752cfaeb57750b41529be7509f3bc7f3e23163
         run: |
           set -euo pipefail
           if [ -z "$KEYSTORE_BASE64" ]; then
