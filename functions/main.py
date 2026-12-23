@@ -519,8 +519,14 @@ def join_team(req: https_fn.CallableRequest) -> dict:
 
     invalid_code = https_fn.HttpsError(
         https_fn.FunctionsErrorCode.NOT_FOUND, "Invalid invite code")
-    already_member = https_fn.HttpsError(
-        https_fn.FunctionsErrorCode.ALREADY_EXISTS, "Already a member of this team")
+
+    def already_member() -> https_fn.HttpsError:
+        # An earlier call can commit the join and then fail to set the claim.
+        # Repair the claim here, or that person can never use the team.
+        if team_id in _user_memberships(db, uid):
+            _sync_team_claims(db, uid)
+        return https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.ALREADY_EXISTS, "Already a member of this team")
 
     teams = list(db.collection('teams').where('inviteCode', '==', code).limit(1).get())
     if not teams:
@@ -529,7 +535,7 @@ def join_team(req: https_fn.CallableRequest) -> dict:
     team_ref = db.collection('teams').document(team_id)
     member_ref = team_ref.collection('members').document(uid)
     if member_ref.get().exists:
-        raise already_member
+        raise already_member()
     # Check the code again, and keep this read after the member read.
     # remove_team_member deletes the member document and changes the code in
     # one commit. If that commit is what cleared the member document, this read
@@ -553,7 +559,7 @@ def join_team(req: https_fn.CallableRequest) -> dict:
     try:
         batch.commit()
     except AlreadyExists:
-        raise already_member
+        raise already_member()
 
     _sync_team_claims(db, uid)
     return {'teamId': team_id, 'name': team.get('name'), 'inviteCode': code,
@@ -626,6 +632,9 @@ def leave_team(req: https_fn.CallableRequest) -> dict:
         if not team_snap.exists:
             raise https_fn.HttpsError(https_fn.FunctionsErrorCode.NOT_FOUND, "Team not found")
         if not member_snap.exists:
+            # An earlier call can commit the leave and then fail to set the
+            # claim, which would keep this person's access to the team.
+            _sync_team_claims(db, uid)
             raise https_fn.HttpsError(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
                                       "Not a member of this team")
         if _team_owner(team_snap.to_dict() or {}) == uid:
@@ -927,7 +936,12 @@ def transfer_team_ownership(req: https_fn.CallableRequest) -> dict:
     """Give a team to another member. Owner-only.
 
     The new owner becomes an admin. The old owner stays an admin, and only the
-    new owner can change that."""
+    new owner can change that.
+
+    A plain member becomes an admin first, claim included, and the owner after
+    that. An owner whose claim does not say admin can use no admin tool, and the
+    old owner cannot repeat the transfer. In this order, a failure leaves the
+    old owner in charge, and they can try again."""
     team_id = _require_admin_of_team(req)
     user_id = _member_argument(req)
 
@@ -935,7 +949,8 @@ def transfer_team_ownership(req: https_fn.CallableRequest) -> dict:
     team_ref = db.collection('teams').document(team_id)
     member_ref = team_ref.collection('members').document(user_id)
 
-    def transfer() -> None:
+    def checked_member():
+        """The new owner's member document, if the caller may transfer to them."""
         member_snap = member_ref.get()
         _require_owner(team_ref, req.auth.uid)
         if user_id == req.auth.uid:
@@ -952,7 +967,21 @@ def transfer_team_ownership(req: https_fn.CallableRequest) -> dict:
             raise https_fn.HttpsError(
                 https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
                 "That account was deleted, so it can't own the team")
+        return member_snap
 
+    def promote() -> None:
+        member_snap = checked_member()
+        if _is_admin_record(member_snap):
+            return
+        batch = db.batch()
+        batch.update(member_ref, {'role': 'admin'}, option=db.write_option(
+            last_update_time=member_snap.update_time))
+        batch.set(db.collection('users').document(user_id),
+                  {'teamMemberships': {team_id: 'admin'}}, merge=True)
+        batch.commit()
+
+    def transfer() -> None:
+        checked_member()
         now = firestore.SERVER_TIMESTAMP
         batch = db.batch()
         batch.update(team_ref, {'ownerId': user_id, 'updatedAt': now})
@@ -964,7 +993,10 @@ def transfer_team_ownership(req: https_fn.CallableRequest) -> dict:
                   {'teamMemberships': {team_id: 'admin'}}, merge=True)
         batch.commit()
 
+    _retry_on_conflict(promote)
+    _sync_team_claims(db, user_id)
     _retry_on_conflict(transfer)
+    # Again, because a demotion can land between the two steps.
     _sync_team_claims(db, user_id)
 
     logger.info(f"Team {team_id} transferred from {req.auth.uid} to {user_id}")

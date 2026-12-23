@@ -258,6 +258,28 @@ class _MemberManagementCase(unittest.TestCase):
         self.assertEqual(cm.exception.code, code)
 
 
+class TestRepeatAfterAFailedClaim(_MemberManagementCase):
+    """join_team and leave_team commit first and set the claim after. If that
+    second step fails, the person taps again, and that call must repair it."""
+
+    def fail_then_repeat(self, code, *args):
+        with patch('main._set_team_claims', side_effect=RuntimeError('auth is down')):
+            with self.assertRaises(RuntimeError):
+                self.call(*args)
+        self.assertDenied(code, *args)
+
+    def test_join(self):
+        self.claims['carol'] = {}
+        self.fail_then_repeat(https_fn.FunctionsErrorCode.ALREADY_EXISTS,
+                              'join_team', 'carol', {'inviteCode': 'OLDCODE1'})
+        self.assertEqual(self.claims['carol'], {'teamA': 'member'})
+
+    def test_leave(self):
+        self.fail_then_repeat(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                              'leave_team', 'bob', {'teamId': 'teamA'})
+        self.assertEqual(self.claims['bob'], {'teamB': 'member'})
+
+
 class TestRemoveTeamMember(_MemberManagementCase):
     BOB = {'teamId': 'teamA', 'userId': 'bob'}
 
@@ -560,6 +582,18 @@ class TestTransferTeamOwnership(_OwnerOnlyCase):
                               {'teamId': 'teamA', 'userId': 'dana', 'role': 'member'})
         self.assertEqual(self.db.docs['teams/teamA/members/dana']['role'], 'admin')
         self.assertEqual(self.claims['dana'], {'teamA': 'admin'})
+
+    def test_a_failed_claim_leaves_a_transfer_that_can_be_repeated(self):
+        """An owner whose claim does not say admin is refused by every admin
+        tool, and the old owner could not repeat the transfer for them."""
+        with patch('main._set_team_claims', side_effect=RuntimeError('auth is down')):
+            with self.assertRaises(RuntimeError):
+                self.call(self.NAME, 'alice', self.DATA)
+        self.assertEqual(self.db.docs['teams/teamA']['ownerId'], 'alice')
+
+        self.call(self.NAME, 'alice', self.DATA)
+        self.assertEqual(self.db.docs['teams/teamA']['ownerId'], 'bob')
+        self.assertEqual(self.claims['bob']['teamA'], 'admin')
 
     def test_deleted_account_cannot_become_the_owner(self):
         # Nobody could transfer the team again.
