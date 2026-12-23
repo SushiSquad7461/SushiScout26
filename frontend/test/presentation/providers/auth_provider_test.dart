@@ -1,0 +1,535 @@
+import 'dart:async';
+
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:frontend/core/auth/auth_exceptions.dart';
+import 'package:frontend/core/auth/auth_service.dart';
+import 'package:frontend/core/auth/auth_state.dart';
+import 'package:frontend/data/models/team.dart';
+import 'package:frontend/data/models/user_profile.dart';
+import 'package:frontend/data/repositories/auth_repository.dart';
+import 'package:frontend/data/repositories/team_repository.dart';
+import 'package:frontend/presentation/providers/auth_provider.dart';
+import 'package:mockito/annotations.dart';
+import 'package:mockito/mockito.dart';
+
+import 'auth_provider_test.mocks.dart';
+
+@GenerateNiceMocks([
+  MockSpec<AuthService>(),
+  MockSpec<AuthRepository>(),
+  MockSpec<TeamRepository>(),
+  MockSpec<User>(),
+])
+void main() {
+  late ProviderContainer container;
+  late MockAuthService authService;
+  late MockAuthRepository authRepository;
+  late MockTeamRepository teamRepository;
+  late MockUser firebaseUser;
+
+  Team team(String id, {bool isMasterTeam = false}) => Team(
+    id: id,
+    name: 'Team $id',
+    inviteCode: 'CODE$id',
+    createdBy: 'alice',
+    createdAt: DateTime(2026, 1, 1),
+    memberCount: 3,
+    isMasterTeam: isMasterTeam,
+  );
+
+  /// What the server stores for alice.
+  void serverProfile({
+    String? currentTeamId,
+    Map<String, String> memberships = const {},
+  }) => when(authRepository.getCurrentUserProfile()).thenAnswer(
+    (_) async => UserProfile(
+      id: 'alice',
+      email: 'alice@x.org',
+      currentTeamId: currentTeamId,
+      teamMemberships: memberships,
+      createdAt: DateTime(2026, 1, 1),
+    ),
+  );
+
+  void tokenLists(Map<String, String> teams) => when(
+    authService.forceRefreshClaims(),
+  ).thenAnswer((_) async => {'teams': teams});
+
+  AuthState state() => container.read(authProvider);
+  AuthNotifier notifier() => container.read(authProvider.notifier);
+
+  setUp(() {
+    authService = MockAuthService();
+    authRepository = MockAuthRepository();
+    teamRepository = MockTeamRepository();
+    firebaseUser = MockUser();
+    container = ProviderContainer(
+      overrides: [
+        authServiceProvider.overrideWithValue(authService),
+        authRepositoryProvider.overrideWithValue(authRepository),
+        teamRepositoryProvider.overrideWithValue(teamRepository),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    when(
+      authRepository.authStateChanges,
+    ).thenAnswer((_) => const Stream.empty());
+    when(firebaseUser.uid).thenReturn('alice');
+    when(firebaseUser.email).thenReturn('alice@x.org');
+    when(authRepository.currentUser).thenReturn(firebaseUser);
+    for (final id in ['teamA', 'teamB']) {
+      when(teamRepository.getTeam(id)).thenAnswer((_) async => team(id));
+    }
+  });
+
+  /// Opens the app as alice.
+  Future<void> open() async {
+    when(
+      authRepository.authStateChanges,
+    ).thenAnswer((_) => Stream.value(firebaseUser));
+    container.read(authProvider);
+    await pumpEventQueue();
+  }
+
+  /// Opens the app as alice, who is an admin of teamA.
+  Future<void> openInTeamA() async {
+    serverProfile(currentTeamId: 'teamA', memberships: {'teamA': 'admin'});
+    await open();
+    expect(state().status, AuthStatus.authenticated);
+  }
+
+  group('opening the app', () {
+    test('with nobody signed in goes to the login screen', () async {
+      when(
+        authRepository.authStateChanges,
+      ).thenAnswer((_) => Stream.value(null));
+      expect(state().status, AuthStatus.loading);
+      await pumpEventQueue();
+      expect(state().status, AuthStatus.unauthenticated);
+    });
+
+    test('restores the last team and the roles', () async {
+      serverProfile(
+        currentTeamId: 'teamB',
+        memberships: {'teamA': 'admin', 'teamB': 'member'},
+      );
+      await open();
+
+      expect(state().status, AuthStatus.authenticated);
+      expect(state().userId, 'alice');
+      expect(state().currentTeamId, 'teamB');
+      expect(state().teamMemberships, {'teamA': 'admin', 'teamB': 'member'});
+    });
+
+    test('as a new person asks for a team', () async {
+      when(
+        authRepository.getCurrentUserProfile(),
+      ).thenAnswer((_) async => null);
+      await open();
+
+      expect(state().status, AuthStatus.needsTeamSelection);
+      // joinTeam and createTeam need the id.
+      expect(state().userId, 'alice');
+    });
+
+    test('with no active team asks for a team', () async {
+      serverProfile();
+      await open();
+
+      expect(state().status, AuthStatus.needsTeamSelection);
+      expect(state().userId, 'alice');
+    });
+
+    test('shows an error if the profile cannot be read', () async {
+      when(
+        authRepository.getCurrentUserProfile(),
+      ).thenAnswer((_) async => throw Exception('unavailable'));
+      await open();
+
+      expect(state().status, AuthStatus.error);
+      expect(state().errorMessage, isNotNull);
+    });
+
+    // Another admin promoted this person, so their token is out of date.
+    test('refreshes a token that has an old role', () async {
+      await openInTeamA();
+      verify(authService.refreshStaleClaims({'teamA': 'admin'})).called(1);
+    });
+
+    test('does not wait for a slow token refresh', () async {
+      when(
+        authService.refreshStaleClaims(any),
+      ).thenAnswer((_) => Completer<void>().future);
+      await openInTeamA();
+    });
+
+    test('works if the token refresh fails', () async {
+      when(
+        authService.refreshStaleClaims(any),
+      ).thenAnswer((_) async => throw Exception('no network'));
+      await openInTeamA();
+    });
+  });
+
+  test('a session that ends clears the user and the team', () async {
+    final users = StreamController<User?>();
+    addTearDown(users.close);
+    serverProfile(currentTeamId: 'teamA', memberships: {'teamA': 'admin'});
+    when(authRepository.authStateChanges).thenAnswer((_) => users.stream);
+    container.read(authProvider);
+    users.add(firebaseUser);
+    await pumpEventQueue();
+    expect(container.read(currentTeamIdProvider), 'teamA');
+
+    users.add(null);
+    await pumpEventQueue();
+    expect(state().status, AuthStatus.unauthenticated);
+    expect(container.read(currentUserIdProvider), isNull);
+    expect(container.read(currentTeamIdProvider), isNull);
+    expect(container.read(isTeamAdminProvider), isFalse);
+  });
+
+  group('signOut', () {
+    test('clears the user and the team', () async {
+      await openInTeamA();
+      await notifier().signOut();
+
+      verify(authRepository.signOut()).called(1);
+      expect(state().status, AuthStatus.unauthenticated);
+      expect(state().userId, isNull);
+      expect(state().currentTeamId, isNull);
+      expect(state().teamMemberships, isEmpty);
+    });
+
+    // A state with no user would show the login screen to a person who is
+    // still signed in.
+    test('keeps the user if it fails', () async {
+      await openInTeamA();
+      when(
+        authRepository.signOut(),
+      ).thenAnswer((_) async => throw Exception('x'));
+      await notifier().signOut();
+
+      expect(state().status, AuthStatus.error);
+      expect(state().userId, 'alice');
+      expect(state().currentTeamId, 'teamA');
+    });
+  });
+
+  // The rules trust only the claim in the token. If the app reads team data
+  // before the new token arrives, every read is refused.
+  group('the first team', () {
+    Future<void> openWithNoTeam() async {
+      serverProfile();
+      await open();
+      clearInteractions(authRepository);
+      clearInteractions(authService);
+    }
+
+    void serverJoins() =>
+        when(
+          teamRepository.joinTeamByCode(
+            inviteCode: anyNamed('inviteCode'),
+            userId: anyNamed('userId'),
+          ),
+        ).thenAnswer((_) async {
+          serverProfile(
+            currentTeamId: 'teamB',
+            memberships: {'teamB': 'member'},
+          );
+          return team('teamB');
+        });
+
+    test('joinTeam gets the new claim before it loads the team', () async {
+      await openWithNoTeam();
+      serverJoins();
+      tokenLists({'teamB': 'member'});
+
+      await notifier().joinTeam('CODE');
+
+      verifyInOrder([
+        teamRepository.joinTeamByCode(inviteCode: 'CODE', userId: 'alice'),
+        authService.forceRefreshClaims(),
+        authRepository.getCurrentUserProfile(),
+      ]);
+      expect(state().status, AuthStatus.authenticated);
+      expect(state().currentTeamId, 'teamB');
+    });
+
+    test('createTeam gets the new claim before it loads the team', () async {
+      await openWithNoTeam();
+      when(
+        teamRepository.createTeam(
+          name: anyNamed('name'),
+          createdBy: anyNamed('createdBy'),
+          isMasterTeam: anyNamed('isMasterTeam'),
+        ),
+      ).thenAnswer((_) async {
+        serverProfile(currentTeamId: 'teamB', memberships: {'teamB': 'admin'});
+        return team('teamB');
+      });
+      tokenLists({'teamB': 'admin'});
+
+      await notifier().createTeam('254');
+
+      verifyInOrder([
+        teamRepository.createTeam(name: '254', createdBy: 'alice'),
+        authService.forceRefreshClaims(),
+        authRepository.getCurrentUserProfile(),
+      ]);
+      expect(state().status, AuthStatus.authenticated);
+      expect(container.read(isTeamAdminProvider), isTrue);
+    });
+
+    // testWidgets has a fake clock.
+    testWidgets('joinTeam asks again if the claim is late', (tester) async {
+      serverProfile();
+      when(
+        authRepository.authStateChanges,
+      ).thenAnswer((_) => Stream.value(firebaseUser));
+      container.read(authProvider);
+      await tester.pump();
+      clearInteractions(authRepository);
+      serverJoins();
+      tokenLists({});
+
+      final joined = notifier().joinTeam('CODE');
+      await tester.pump();
+      verify(authService.forceRefreshClaims()).called(1);
+      verifyNever(authRepository.getCurrentUserProfile());
+
+      tokenLists({'teamB': 'member'});
+      await tester.pump(const Duration(seconds: 1));
+      await joined;
+      verify(authService.forceRefreshClaims()).called(1);
+      expect(state().currentTeamId, 'teamB');
+    });
+
+    // Without the user id, the app would show the login screen instead of the
+    // team screen with the message.
+    test('a refused code shows the reason and keeps the user', () async {
+      await openWithNoTeam();
+      when(
+        teamRepository.joinTeamByCode(
+          inviteCode: anyNamed('inviteCode'),
+          userId: anyNamed('userId'),
+        ),
+      ).thenAnswer((_) async => throw const AuthExceptionInvalidInviteCode());
+
+      await notifier().joinTeam('NOPE');
+
+      expect(state().status, AuthStatus.error);
+      expect(state().errorMessage, 'Invalid invite code');
+      expect(state().userId, 'alice');
+      verifyNever(authService.forceRefreshClaims());
+    });
+
+    test('a failed createTeam keeps the user', () async {
+      await openWithNoTeam();
+      when(
+        teamRepository.createTeam(
+          name: anyNamed('name'),
+          createdBy: anyNamed('createdBy'),
+          isMasterTeam: anyNamed('isMasterTeam'),
+        ),
+      ).thenAnswer((_) async => throw const AuthException('Update the app'));
+
+      await notifier().createTeam('254');
+
+      expect(state().status, AuthStatus.error);
+      expect(state().errorMessage, 'Update the app');
+      expect(state().userId, 'alice');
+    });
+  });
+
+  // The settings sheet lies over the dashboard. A loading or error status
+  // replaces the dashboard, and the sheet closes with it.
+  group('another team, from the settings sheet', () {
+    late List<AuthStatus> seen;
+
+    Future<void> openSettings() async {
+      await openInTeamA();
+      clearInteractions(authRepository);
+      clearInteractions(authService);
+      seen = [];
+      container.listen(authProvider, (_, next) => seen.add(next.status));
+    }
+
+    void serverAnswers(Future<Team> Function() answer) {
+      when(
+        teamRepository.joinTeamByCode(
+          inviteCode: anyNamed('inviteCode'),
+          userId: anyNamed('userId'),
+        ),
+      ).thenAnswer((_) => answer());
+      when(
+        teamRepository.createTeam(
+          name: anyNamed('name'),
+          createdBy: anyNamed('createdBy'),
+          isMasterTeam: anyNamed('isMasterTeam'),
+        ),
+      ).thenAnswer((_) => answer());
+    }
+
+    Future<Team> addsTeamB() async {
+      serverProfile(
+        currentTeamId: 'teamB',
+        memberships: {'teamA': 'admin', 'teamB': 'member'},
+      );
+      return team('teamB');
+    }
+
+    for (final (name, call) in <(String, Future<void> Function())>[
+      ('joinTeamInApp', () => notifier().joinTeamInApp('CODE')),
+      ('createTeamInApp', () => notifier().createTeamInApp('254')),
+    ]) {
+      test('$name gets the new claim, then switches to the team', () async {
+        await openSettings();
+        serverAnswers(addsTeamB);
+        tokenLists({'teamA': 'admin', 'teamB': 'member'});
+
+        await call();
+
+        verifyInOrder([
+          authService.forceRefreshClaims(),
+          authRepository.getCurrentUserProfile(),
+          authRepository.updateCurrentTeamId('teamB'),
+        ]);
+        expect(state().currentTeamId, 'teamB');
+        expect(state().teamMemberships, {'teamA': 'admin', 'teamB': 'member'});
+        expect(seen.toSet(), {AuthStatus.authenticated});
+      });
+
+      test('$name throws on failure and changes nothing', () async {
+        await openSettings();
+        serverAnswers(() async => throw const AuthException('bad code'));
+
+        await expectLater(call(), throwsA(isA<AuthException>()));
+        expect(seen, isEmpty);
+        expect(state().currentTeamId, 'teamA');
+      });
+    }
+
+    test('a slow stale-token check does not hold up a join', () async {
+      when(
+        authService.refreshStaleClaims(any),
+      ).thenAnswer((_) => Completer<void>().future);
+      await openSettings();
+      serverAnswers(addsTeamB);
+      tokenLists({'teamB': 'member'});
+
+      var done = false;
+      unawaited(notifier().joinTeamInApp('CODE').then((_) => done = true));
+      await pumpEventQueue();
+      expect(done, isTrue);
+    });
+  });
+
+  group('switchTeam', () {
+    Future<void> openInTwoTeams() async {
+      serverProfile(
+        currentTeamId: 'teamA',
+        memberships: {'teamA': 'admin', 'teamB': 'member'},
+      );
+      await open();
+    }
+
+    test('stores the team, and needs no new token', () async {
+      await openInTwoTeams();
+      expect(container.read(isTeamAdminProvider), isTrue);
+      when(
+        teamRepository.getTeam('teamB'),
+      ).thenAnswer((_) async => team('teamB', isMasterTeam: true));
+
+      await notifier().switchTeam('teamB');
+
+      verify(authRepository.updateCurrentTeamId('teamB')).called(1);
+      // The claim already lists every team of this person, and a refresh fails
+      // without a network.
+      verifyNever(authService.forceRefreshClaims());
+      expect(state().status, AuthStatus.authenticated);
+      expect(container.read(currentTeamIdProvider), 'teamB');
+      expect(state().isMasterTeamMember, isTrue);
+      // An admin of teamA is a plain member of teamB.
+      expect(container.read(isTeamAdminProvider), isFalse);
+    });
+
+    for (final (name, fail) in <(String, void Function())>[
+      (
+        'the team cannot be read',
+        () => when(
+          teamRepository.getTeam('teamB'),
+        ).thenAnswer((_) async => throw Exception('offline')),
+      ),
+      (
+        'the choice cannot be stored',
+        () => when(
+          authRepository.updateCurrentTeamId(any),
+        ).thenAnswer((_) async => throw Exception('refused')),
+      ),
+    ]) {
+      test('throws and stays in the old team if $name', () async {
+        await openInTwoTeams();
+        fail();
+
+        await expectLater(
+          notifier().switchTeam('teamB'),
+          throwsA(isA<Exception>()),
+        );
+        expect(state().status, AuthStatus.authenticated);
+        expect(state().currentTeamId, 'teamA');
+      });
+    }
+  });
+
+  group('leaveTeam', () {
+    Future<void> leaveTeamA() async {
+      await openInTeamA();
+      clearInteractions(authRepository);
+      serverProfile();
+      await notifier().leaveTeam('teamA');
+    }
+
+    test('gets a token without the team, then reloads the profile', () async {
+      tokenLists({});
+      await leaveTeamA();
+
+      verifyInOrder([
+        teamRepository.leaveTeam(teamId: 'teamA', userId: 'alice'),
+        authService.forceRefreshClaims(),
+        authRepository.getCurrentUserProfile(),
+      ]);
+      expect(state().status, AuthStatus.needsTeamSelection);
+      expect(state().currentTeamId, isNull);
+      expect(state().teamMemberships, isEmpty);
+    });
+
+    test('still reloads the profile if the token refresh fails', () async {
+      when(
+        authService.forceRefreshClaims(),
+      ).thenAnswer((_) async => throw Exception('no network'));
+      await leaveTeamA();
+
+      expect(state().status, AuthStatus.needsTeamSelection);
+      expect(state().currentTeamId, isNull);
+    });
+
+    test('keeps the team if the server refuses', () async {
+      when(
+        teamRepository.leaveTeam(
+          teamId: anyNamed('teamId'),
+          userId: anyNamed('userId'),
+        ),
+      ).thenAnswer((_) async => throw const AuthExceptionCannotLeaveTeam());
+      await leaveTeamA();
+
+      expect(state().status, AuthStatus.error);
+      expect(state().userId, 'alice');
+      expect(state().currentTeamId, 'teamA');
+      verifyNever(authService.forceRefreshClaims());
+    });
+  });
+}

@@ -1,19 +1,19 @@
-import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:mockito/annotations.dart';
-import 'package:mockito/mockito.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:frontend/presentation/providers/auth_provider.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/core/auth/auth_exceptions.dart';
 import 'package:frontend/core/auth/auth_service.dart';
+import 'package:frontend/core/auth/auth_state.dart';
 import 'package:frontend/data/repositories/auth_repository.dart';
+import 'package:frontend/presentation/providers/auth_provider.dart';
+import 'package:mockito/annotations.dart';
+import 'package:mockito/mockito.dart';
 
 import 'auth_provider_email_test.mocks.dart';
 
-@GenerateNiceMocks([
-  MockSpec<AuthService>(),
-  MockSpec<AuthRepository>(),
-])
+class _Credential extends Fake implements UserCredential {}
+
+@GenerateNiceMocks([MockSpec<AuthService>(), MockSpec<AuthRepository>()])
 void main() {
   late ProviderContainer container;
   late MockAuthService mockAuthService;
@@ -22,71 +22,110 @@ void main() {
   setUp(() {
     mockAuthService = MockAuthService();
     mockAuthRepository = MockAuthRepository();
-    container = ProviderContainer(overrides: [
-      authServiceProvider.overrideWithValue(mockAuthService),
-      authRepositoryProvider.overrideWithValue(mockAuthRepository),
-    ]);
-    
-    when(mockAuthRepository.authStateChanges).thenAnswer((_) => const Stream.empty());
-    when(mockAuthRepository.currentUser).thenReturn(null);
+    container = ProviderContainer(
+      overrides: [
+        authServiceProvider.overrideWithValue(mockAuthService),
+        authRepositoryProvider.overrideWithValue(mockAuthRepository),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    when(
+      mockAuthRepository.authStateChanges,
+    ).thenAnswer((_) => const Stream.empty());
   });
 
-  tearDown(() {
-    container.dispose();
-  });
+  AuthState state() => container.read(authProvider);
+  AuthNotifier notifier() => container.read(authProvider.notifier);
 
-  group('AuthNotifier.signInWithEmailAndPassword', () {
-    test('calls AuthService.signInWithEmailAndPassword', () async {
-      when(mockAuthService.signInWithEmailAndPassword(
+  group('signInWithEmailAndPassword', () {
+    void serviceAnswers(Future<UserCredential> Function() answer) => when(
+      mockAuthService.signInWithEmailAndPassword(
         email: anyNamed('email'),
         password: anyNamed('password'),
-      )).thenAnswer((_) async => MockUserCredential());
+      ),
+    ).thenAnswer((_) => answer());
 
-      await container
-          .read(authProvider.notifier)
-          .signInWithEmailAndPassword('test@example.com', 'ValidPass1');
+    test('signs in with the given email and password', () async {
+      serviceAnswers(() async => _Credential());
 
-      verify(mockAuthService.signInWithEmailAndPassword(
-        email: 'test@example.com',
-        password: 'ValidPass1',
-      )).called(1);
+      await notifier().signInWithEmailAndPassword(
+        'test@example.com',
+        'ValidPass1',
+      );
+
+      verify(
+        mockAuthService.signInWithEmailAndPassword(
+          email: 'test@example.com',
+          password: 'ValidPass1',
+        ),
+      ).called(1);
+      expect(state().hasError, isFalse);
+    });
+
+    test('a refusal shows its message and stops the spinner', () async {
+      serviceAnswers(() async => throw const AuthExceptionWrongPassword());
+
+      await notifier().signInWithEmailAndPassword('test@example.com', 'wrong');
+
+      expect(state().status, AuthStatus.error);
+      expect(state().errorMessage, 'Incorrect password');
+    });
+
+    test('an unexpected error stops the spinner', () async {
+      serviceAnswers(() async => throw StateError('boom'));
+
+      await notifier().signInWithEmailAndPassword('test@example.com', 'x');
+
+      expect(state().status, AuthStatus.error);
+      expect(state().errorMessage, startsWith('Sign in failed'));
     });
   });
 
-  group('AuthNotifier.sendPasswordResetEmail', () {
-    test('calls AuthService.sendPasswordResetEmail', () async {
-      when(mockAuthService.sendPasswordResetEmail(any))
-          .thenAnswer((_) async {});
+  group('signInWithGoogle', () {
+    test('a closed Google window stops the spinner', () async {
+      when(
+        mockAuthRepository.signInWithGoogle(),
+      ).thenAnswer((_) async => throw const AuthException('Sign in cancelled'));
 
-      await container
-          .read(authProvider.notifier)
-          .sendPasswordResetEmail('test@example.com');
+      await notifier().signInWithGoogle();
 
-      verify(mockAuthService.sendPasswordResetEmail(any))
-          .called(1);
+      expect(state().status, AuthStatus.error);
+      expect(state().errorMessage, 'Sign in cancelled');
+    });
+
+    test('an unexpected error stops the spinner', () async {
+      when(
+        mockAuthRepository.signInWithGoogle(),
+      ).thenAnswer((_) async => throw StateError('boom'));
+
+      await notifier().signInWithGoogle();
+
+      expect(state().status, AuthStatus.error);
+    });
+  });
+
+  group('sendPasswordResetEmail', () {
+    test('asks for a reset of the given email', () async {
+      await notifier().sendPasswordResetEmail('test@example.com');
+
+      verify(
+        mockAuthService.sendPasswordResetEmail('test@example.com'),
+      ).called(1);
     });
 
     test('throws on failure and leaves the auth state alone', () async {
-      when(mockAuthService.sendPasswordResetEmail(any))
-          .thenThrow(const AuthExceptionNetworkError());
-      final before = container.read(authProvider);
+      when(
+        mockAuthService.sendPasswordResetEmail(any),
+      ).thenThrow(const AuthExceptionNetworkError());
+      final before = state();
 
       await expectLater(
-        container
-            .read(authProvider.notifier)
-            .sendPasswordResetEmail('test@example.com'),
+        notifier().sendPasswordResetEmail('test@example.com'),
         throwsA(isA<AuthExceptionNetworkError>()),
       );
 
-      expect(container.read(authProvider), same(before));
+      expect(state(), same(before));
     });
   });
-}
-
-class MockUserCredential implements UserCredential {
-  @override
-  User? get user => null;
-  
-  @override
-  dynamic noSuchMethod(Invocation invocation) => null;
 }
