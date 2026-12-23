@@ -372,6 +372,31 @@ mixin KeyboardDismissMixin<T extends ScoutingFormWidget> on ConsumerState<T> {
   }
 }
 
+/// Runs one step of the wizard at a time: a page change, a question or a save.
+///
+/// The page number changes halfway through the page animation. Without this,
+/// the second tap of a slow double tap on "next" skips a page. On the last
+/// page before the review, it submits the report.
+mixin WizardStepMixin<T extends ScoutingFormWidget> on ConsumerState<T> {
+  bool _stepRunning = false;
+
+  /// True while a step runs. Next, back and submit then do nothing.
+  bool get stepRunning => _stepRunning;
+
+  /// Runs [step], unless another one still runs. The future of a page
+  /// animation also ends when the animation stops early, so the wizard cannot
+  /// stay locked.
+  Future<void> runStep(Future<void> Function() step) async {
+    if (_stepRunning) return;
+    setState(() => _stepRunning = true);
+    try {
+      await step();
+    } finally {
+      if (mounted) setState(() => _stepRunning = false);
+    }
+  }
+}
+
 /// Asks the scout before a new report replaces one the team already has.
 ///
 /// A report's document id is its event, match and team. A second report for

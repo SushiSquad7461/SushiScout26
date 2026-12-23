@@ -34,7 +34,7 @@ class FtcBioBuzzForm extends ScoutingFormWidget {
 }
 
 class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
-    with KeyboardDismissMixin, DuplicateReportMixin {
+    with KeyboardDismissMixin, DuplicateReportMixin, WizardStepMixin {
   final PageController _pageController = PageController();
   final MatchTimerController _timerController = MatchTimerController();
   final PhaseFlashController _phaseFlashController = PhaseFlashController();
@@ -127,8 +127,7 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
 
   int get _pageCount => _isEditing ? 4 : 5;
 
-  Future<void> _nextPage() async {
-    if (_submitting) return;
+  Future<void> _nextPage() => runStep(() async {
     if (!_formKey.currentState!.validate()) {
       return;
     }
@@ -139,28 +138,28 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
     }
 
     if (_currentPage < _pageCount - 1) {
-      _pageController.nextPage(
+      await _pageController.nextPage(
         duration: const Duration(milliseconds: 300),
         curve: Curves.easeInOut,
       );
     } else {
-      _submit();
+      await _submit();
     }
-  }
+  });
 
   Future<bool> _confirmNumbers() => confirmReplacingDuplicate(
     matchNumber: _matchNumber,
     teamNumber: _teamNumber,
   );
 
-  void _prevPage() {
+  Future<void> _prevPage() => runStep(() async {
     if (_currentPage > 0) {
-      _pageController.previousPage(
+      await _pageController.previousPage(
         duration: const Duration(milliseconds: 300),
         curve: Curves.easeInOut,
       );
     }
-  }
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -168,7 +167,7 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
     final colorScheme = theme.colorScheme;
 
     return PopScope(
-      canPop: _currentPage == 0,
+      canPop: _currentPage == 0 && !stepRunning,
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop) _prevPage();
       },
@@ -244,7 +243,7 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
           ScoutingWizardBottomSlot(
             child: _currentPage > 0
                 ? TextButton.icon(
-                    onPressed: _prevPage,
+                    onPressed: _submitting ? null : _prevPage,
                     icon: const Icon(Icons.arrow_back_rounded),
                     label: const Text("back"),
                   )
@@ -830,7 +829,7 @@ class _FtcBioBuzzFormState extends ConsumerState<FtcBioBuzzForm>
     final canSave = await _confirmNumbers();
     if (!mounted) return;
     if (!canSave) {
-      _pageController.animateToPage(
+      await _pageController.animateToPage(
         0,
         duration: const Duration(milliseconds: 300),
         curve: Curves.easeInOut,

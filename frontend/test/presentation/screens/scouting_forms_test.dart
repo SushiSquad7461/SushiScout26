@@ -15,6 +15,7 @@ import 'package:frontend/data/repositories/providers.dart';
 import 'package:frontend/presentation/factories/scouting_form_factory.dart';
 import 'package:frontend/presentation/theme/app_theme.dart';
 import 'package:frontend/presentation/widgets/match_timer.dart';
+import 'package:frontend/presentation/widgets/scouting_form_widget.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _eventId = 'teamA_2026test';
@@ -596,6 +597,64 @@ void _formTests(_Form form) {
     });
   });
 
+  // The page number changes halfway through the 300 ms page animation, and
+  // "submit" then takes the place of "next".
+  group('a second tap during a page change', () {
+    for (final gap in [0, 100, 200, 290]) {
+      testWidgets('does nothing after $gap ms', (tester) async {
+        final driver = _FormDriver(tester, form);
+        await driver.openNew();
+        await driver.goTo('teleop');
+
+        await tester.tap(find.text('next'));
+        await tester.pump();
+        await tester.pump(Duration(milliseconds: gap));
+        await tester.tap(find.text('next'));
+        await tester.pumpAndSettle();
+        expect(find.text('endgame'), findsOneWidget);
+
+        await tester.tap(find.text('next'));
+        await tester.pump();
+        await tester.pump(Duration(milliseconds: gap));
+        await tester.tap(find.byType(ScoutingWizardNextButton));
+        await tester.pumpAndSettle();
+        expect(find.text('review & submit'), findsOneWidget);
+        expect(driver.repo.saves, 0);
+
+        await tester.tap(find.text('back'));
+        await tester.pump();
+        await tester.pump(Duration(milliseconds: gap));
+        await tester.tap(find.text('back'));
+        await tester.pumpAndSettle();
+        expect(find.text('endgame'), findsOneWidget);
+
+        await driver.pressBack(settle: false);
+        await tester.pump(Duration(milliseconds: gap));
+        await driver.pressBack();
+        expect(find.text('teleop'), findsOneWidget);
+
+        await driver.finish('submit');
+        expect(driver.repo.saves, 1);
+      });
+    }
+
+    testWidgets('does not lock the form when the animation stops early', (
+      tester,
+    ) async {
+      final driver = _FormDriver(tester, form);
+      await driver.openNew();
+      await tester.tap(find.text('next'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      tester.widget<PageView>(find.byType(PageView)).controller!.jumpToPage(3);
+      await tester.pumpAndSettle();
+      expect(find.text('endgame'), findsOneWidget);
+
+      await driver.finish('submit');
+      expect(driver.repo.saves, 1);
+    });
+  });
+
   group('setup page', () {
     testWidgets('next needs a name, a match number and a team number', (
       tester,
@@ -786,9 +845,10 @@ class _FormDriver {
   }
 
   /// The platform callback of a phone's back button, not a tap in the app.
-  Future<void> pressBack() async {
+  Future<void> pressBack({bool settle = true}) async {
     await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
+    await tester.pump();
+    if (settle) await tester.pumpAndSettle();
   }
 
   Finder onTimer(Pattern text) => find.descendant(
