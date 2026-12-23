@@ -1,16 +1,15 @@
-"""Tests for the membership callables: create_team / join_team / leave_team /
-list_team_members / remove_team_member / set_team_member_role /
-transfer_team_ownership."""
+"""Tests for the membership callables, and for the gate of every callable."""
 
 import copy
 import json
 import unittest
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 
 with patch('firebase_admin.initialize_app'):
     import main  # noqa: E402
 
 from firebase_functions import https_fn  # noqa: E402
+from google.api_core.exceptions import FailedPrecondition  # noqa: E402
 
 from tests.fakes import FakeBatch, FakeFirestore, FakeQuery  # noqa: E402
 
@@ -25,184 +24,46 @@ def _req(uid, data):
 
 class TestCreateTeam(unittest.TestCase):
     def setUp(self):
-        main._db = None
+        self.db = FakeFirestore()
+        for target, value in (('main.get_db', Mock(return_value=self.db)),
+                              ('main._set_team_claims', Mock())):
+            patcher = patch(target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
-    def test_unauthenticated_raises(self):
-        with self.assertRaises(https_fn.HttpsError):
-            main.create_team.__wrapped__.__wrapped__(_req(None, {'name': '254'}))
+    def create(self, **data):
+        return main.create_team.__wrapped__.__wrapped__(_req('uid1', data))
 
-    @patch('main._set_team_claims')
-    @patch('main._generate_invite_code', return_value='ABC123')
-    @patch('main.get_db')
-    def test_creates_team_and_sets_admin_claim(self, mock_db, mock_code, mock_claims):
-        db = mock_db.return_value = FakeFirestore()
-
-        result = main.create_team.__wrapped__.__wrapped__(_req('uid1', {'name': '254'}))
+    @patch('main._generate_invite_code', return_value='ABCD1234')
+    def test_creates_a_team_that_the_caller_owns(self, _code):
+        self.db.docs['users/uid1'] = {'displayName': 'Ann', 'currentTeamId': 'old',
+                                      'teamMemberships': {'old': 'member'}}
+        result = self.create(name=' 254 ', isMasterTeam=True)
 
         team_id = result['teamId']
-        # The caller's claim must include the new team as admin.
-        mock_claims.assert_called_once_with('uid1', {team_id: 'admin'})
-        self.assertEqual(result['inviteCode'], 'ABC123')
-        self.assertEqual(db.docs[f'teams/{team_id}/members/uid1']['role'], 'admin')
-        self.assertEqual(db.docs[f'teams/{team_id}']['ownerId'], 'uid1')
-        self.assertEqual(result['ownerId'], 'uid1')
+        main._set_team_claims.assert_called_once_with(
+            'uid1', {'old': 'member', team_id: 'admin'})
+        team = {'name': '254', 'inviteCode': 'ABCD1234', 'createdBy': 'uid1',
+                'ownerId': 'uid1', 'isMasterTeam': True, 'memberCount': 1}
+        self.assertEqual(result, {'teamId': team_id, **team})
+        stored = self.db.docs[f'teams/{team_id}']
+        self.assertIsNotNone(stored.pop('createdAt'))
+        self.assertEqual(stored, team)
+        member = self.db.docs[f'teams/{team_id}/members/uid1']
+        self.assertIsNotNone(member.pop('joinedAt'))
+        self.assertEqual(member, {'role': 'admin', 'userId': 'uid1'})
+        self.assertEqual(self.db.docs['users/uid1'], {
+            'displayName': 'Ann', 'currentTeamId': team_id,
+            'teamMemberships': {'old': 'member', team_id: 'admin'}})
 
-    def test_rejects_non_numeric_name(self):
-        with self.assertRaises(https_fn.HttpsError) as cm:
-            main.create_team.__wrapped__.__wrapped__(_req('uid1', {'name': 'Alpha'}))
-        self.assertEqual(cm.exception.code,
-                         https_fn.FunctionsErrorCode.INVALID_ARGUMENT)
-
-    def test_rejects_too_long_name(self):
-        with self.assertRaises(https_fn.HttpsError) as cm:
-            main.create_team.__wrapped__.__wrapped__(_req('uid1', {'name': '123456'}))
-        self.assertEqual(cm.exception.code,
-                         https_fn.FunctionsErrorCode.INVALID_ARGUMENT)
-
-    def test_rejects_leading_zero_name(self):
-        with self.assertRaises(https_fn.HttpsError) as cm:
-            main.create_team.__wrapped__.__wrapped__(_req('uid1', {'name': '00042'}))
-        self.assertEqual(cm.exception.code,
-                         https_fn.FunctionsErrorCode.INVALID_ARGUMENT)
-
-    def test_rejects_empty_name(self):
-        with self.assertRaises(https_fn.HttpsError) as cm:
-            main.create_team.__wrapped__.__wrapped__(_req('uid1', {'name': ''}))
-        self.assertEqual(cm.exception.code,
-                         https_fn.FunctionsErrorCode.INVALID_ARGUMENT)
-
-    def test_rejects_unicode_digit_name(self):
-        with self.assertRaises(https_fn.HttpsError) as cm:
-            main.create_team.__wrapped__.__wrapped__(_req('uid1', {'name': '2٥5'}))
-        self.assertEqual(cm.exception.code,
-                         https_fn.FunctionsErrorCode.INVALID_ARGUMENT)
-
-    def test_rejects_non_string_name(self):
-        with self.assertRaises(https_fn.HttpsError) as cm:
-            main.create_team.__wrapped__.__wrapped__(_req('uid1', {'name': ['254']}))
-        self.assertEqual(cm.exception.code,
-                         https_fn.FunctionsErrorCode.INVALID_ARGUMENT)
-
-
-class TestJoinTeam(unittest.TestCase):
-    def setUp(self):
-        main._db = None
-        self.db = FakeFirestore({
-            'teams/team_x': {'name': '254', 'inviteCode': 'ABC123', 'memberCount': 1,
-                             'createdBy': 'uid1'},
-            'teams/team_x/members/uid1': {'role': 'admin'},
-        })
-        patcher = patch('main.get_db', return_value=self.db)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        patcher = patch('main._set_team_claims')
-        self.claims = patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def join(self, uid, code):
-        return main.join_team.__wrapped__.__wrapped__(_req(uid, {'inviteCode': code}))
-
-    def test_joins_and_counts_the_new_member(self):
-        result = self.join('uid2', 'abc123')
-        self.assertEqual((result['teamId'], result['memberCount']), ('team_x', 2))
-        self.assertEqual(result['ownerId'], 'uid1')
-        self.assertEqual(self.db.docs['teams/team_x']['memberCount'], 2)
-        self.assertEqual(self.db.docs['teams/team_x/members/uid2']['role'], 'member')
-        self.claims.assert_called_once_with('uid2', {'team_x': 'member'})
-
-    def test_rejects_when_already_member(self):
-        with self.assertRaises(https_fn.HttpsError) as cm:
-            self.join('uid1', 'ABC123')
-        self.assertEqual(cm.exception.code, https_fn.FunctionsErrorCode.ALREADY_EXISTS)
-        self.assertEqual(self.db.docs['teams/team_x']['memberCount'], 1)
-        self.claims.assert_not_called()
-
-    def test_invalid_code_raises(self):
-        with self.assertRaises(https_fn.HttpsError) as cm:
-            self.join('uid2', 'NOPE00')
-        self.assertEqual(cm.exception.code, https_fn.FunctionsErrorCode.NOT_FOUND)
-
-    def test_old_code_fails_if_a_removal_changes_it_during_the_join(self):
-        """The removed person knows the old code. If the join trusts its first
-        look at the code, they get back in and the marker is deleted."""
-        self.db.docs['teams/team_x/members/bob'] = {'role': 'member'}
-        real_get = FakeQuery.get
-
-        def removal_commits_after_the_code_lookup(query, **kwargs):
-            found = real_get(query, **kwargs)
-            del self.db.docs['teams/team_x/members/bob']
-            self.db.docs['teams/team_x']['inviteCode'] = 'NEWCODE1'
-            self.db.docs['teams/team_x/removedMembers/bob'] = {'removedBy': 'uid1'}
-            return found
-
-        with patch.object(FakeQuery, 'get', removal_commits_after_the_code_lookup):
-            with self.assertRaises(https_fn.HttpsError) as cm:
-                self.join('bob', 'ABC123')
-        self.assertEqual(cm.exception.code, https_fn.FunctionsErrorCode.NOT_FOUND)
-        self.assertNotIn('teams/team_x/members/bob', self.db.docs)
-        self.assertIn('teams/team_x/removedMembers/bob', self.db.docs)
-        self.claims.assert_not_called()
-
-
-class TestLeaveTeam(unittest.TestCase):
-    def setUp(self):
-        main._db = None
-
-    def leave(self, db, uid):
-        with patch('main.get_db', return_value=db), \
-                patch('main._set_team_claims') as self.claims:
-            return main.leave_team.__wrapped__.__wrapped__(_req(uid, {'teamId': 'team_x'}))
-
-    def test_owner_cannot_leave(self):
-        """The team would have nobody who can manage its admins. A team from
-        before the owner role has no ownerId, and its creator owns it."""
-        for team in ({'ownerId': 'uid1', 'createdBy': 'uid2'}, {'createdBy': 'uid1'}):
-            with self.subTest(team=team):
-                db = FakeFirestore({
-                    'teams/team_x': {'memberCount': 2, **team},
-                    'teams/team_x/members/uid1': {'role': 'admin'},
-                    'teams/team_x/members/uid2': {'role': 'admin'},
-                })
-                with self.assertRaises(https_fn.HttpsError) as cm:
-                    self.leave(db, 'uid1')
-                self.assertEqual(cm.exception.code,
-                                 https_fn.FunctionsErrorCode.FAILED_PRECONDITION)
-                self.assertIn('teams/team_x/members/uid1', db.docs)
-                self.claims.assert_not_called()
-
-    def test_admin_who_is_not_the_owner_can_leave(self):
-        # uid1 created the team, then transferred it to uid2.
-        db = FakeFirestore({
-            'teams/team_x': {'memberCount': 2, 'ownerId': 'uid2', 'createdBy': 'uid1'},
-            'teams/team_x/members/uid1': {'role': 'admin'},
-            'teams/team_x/members/uid2': {'role': 'admin'},
-            'users/uid1': {'currentTeamId': 'team_x',
-                           'teamMemberships': {'team_x': 'admin'}},
-        })
-        self.assertTrue(self.leave(db, 'uid1')['success'])
-        self.assertEqual(db.docs['teams/team_x']['memberCount'], 1)
-        self.claims.assert_called_once_with('uid1', {})
-
-    @patch('main._set_team_claims')
-    @patch('main.get_db')
-    def test_left_team_does_not_come_back_on_the_next_create(self, mock_db, mock_claims):
-        """`merge=True` merges the nested map, so the team that was left
-        stayed in users/{uid}, and the next create_team or join_team minted
-        it back into the claim."""
-        db = mock_db.return_value = FakeFirestore({
-            'teams/left': {'memberCount': 2, 'inviteCode': 'LEFTCODE'},
-            'teams/left/members/uid1': {'role': 'member'},
-            'users/uid1': {'currentTeamId': 'left',
-                           'teamMemberships': {'kept': 'member', 'left': 'member'}},
-        })
-
-        main.leave_team.__wrapped__.__wrapped__(_req('uid1', {'teamId': 'left'}))
-        self.assertEqual(db.docs['users/uid1']['teamMemberships'], {'kept': 'member'})
-        self.assertEqual(db.docs['users/uid1']['currentTeamId'], 'kept')
-
-        created = main.create_team.__wrapped__.__wrapped__(_req('uid1', {'name': '254'}))
-        self.assertEqual(mock_claims.call_args.args,
-                         ('uid1', {'kept': 'member', created['teamId']: 'admin'}))
+    def test_the_name_must_be_a_team_number(self):
+        # The last three: too long, a leading zero, and a digit that is not ASCII.
+        for name in ('', None, 'Alpha', ['254'], '123456', '00042', '2٥5'):
+            with self.subTest(name=name), self.assertRaises(https_fn.HttpsError) as cm:
+                self.create(name=name)
+            self.assertEqual(cm.exception.code,
+                             https_fn.FunctionsErrorCode.INVALID_ARGUMENT)
+        self.assertEqual(self.db.docs, {})
 
 
 class _MemberManagementCase(unittest.TestCase):
@@ -210,7 +71,6 @@ class _MemberManagementCase(unittest.TestCase):
     and teamB."""
 
     def setUp(self):
-        main._db = None
         self.real_set_team_claims = main._set_team_claims
         self.db = FakeFirestore({
             'teams/teamA': {'name': '254', 'inviteCode': 'OLDCODE1', 'memberCount': 3,
@@ -259,6 +119,66 @@ class _MemberManagementCase(unittest.TestCase):
         self.assertEqual(cm.exception.code, code)
 
 
+CALLABLES = sorted(
+    name for name, value in vars(main).items()
+    if getattr(getattr(value, '__firebase_endpoint__', None), 'callableTrigger', None) is not None)
+
+# Any signed-in person may call these. Every other callable is admin-only, and a
+# new one is too, until you add it here.
+NOT_ADMIN_ONLY = {'create_team', 'join_team', 'leave_team', 'backfill_event_to_sheets',
+                  'fetch_event_schedule', 'fetch_ftc_schedule'}
+
+
+class TestEveryCallable(_MemberManagementCase):
+    """Callables are public HTTPS endpoints, and the Admin SDK skips the rules.
+    These tests find each callable by its trigger, so a new one cannot miss its
+    gate."""
+
+    # Valid arguments for all of them, so that only the caller can be the reason
+    # for a refusal.
+    DATA = {'teamId': 'teamA', 'userId': 'bob', 'role': 'admin', 'name': '1678',
+            'inviteCode': 'OLDCODE1', 'sheetId': '1AbC-dEf_123', 'eventId': 'teamA_evt',
+            'eventKey': '2026casj', 'eventCode': 'USNYEXCL'}
+
+    def setUp(self):
+        super().setUp()
+        self.db.docs['users/carol'] = {'teamMemberships': {}}
+        self.before = copy.deepcopy(self.db.docs)
+
+    def test_the_callables_are_found(self):
+        self.assertGreaterEqual(len(CALLABLES), 12)
+        self.assertLessEqual(NOT_ADMIN_ONLY, set(CALLABLES))
+
+    def test_an_anonymous_caller_is_refused_before_any_work(self):
+        no_work = Mock(side_effect=AssertionError('the callable did some work'))
+        with patch('main.get_db', no_work), patch('tba_sync._get_db', no_work), \
+                patch('ftc_api._get_db', no_work), patch('requests.get', no_work):
+            for name in CALLABLES:
+                with self.subTest(name=name):
+                    self.assertDenied(https_fn.FunctionsErrorCode.UNAUTHENTICATED,
+                                      name, None, self.DATA)
+
+    def test_admin_only_means_an_admin_now(self):
+        """A token keeps its claim for up to an hour, so the claim alone and the
+        member document alone are both not enough."""
+        for name in set(CALLABLES) - NOT_ADMIN_ONLY:
+            for who, uid, teams in (
+                    ('a member', 'bob', {'teamA': 'member'}),
+                    ('a demoted admin with an old token', 'bob', {'teamA': 'admin'}),
+                    ('a removed admin with an old token', 'carol', {'teamA': 'admin'}),
+                    ('an admin whose token is older than that', 'dana', {'teamA': 'member'}),
+                    ('an admin of another team', 'dana', {'teamB': 'admin'}),
+                    ('a claim of the wrong type', 'dana', ['teamA'])):
+                with self.subTest(name=name, who=who):
+                    self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                                      name, uid, self.DATA, teams=teams)
+            for team_id in (None, '', ['teamA'], {'a': 1}):
+                with self.subTest(name=name, team_id=team_id):
+                    self.assertDenied(https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+                                      name, 'alice', {**self.DATA, 'teamId': team_id})
+        self.assertEqual(self.db.docs, self.before)
+
+
 class TestRepeatAfterAFailedClaim(_MemberManagementCase):
     """join_team and leave_team commit first and set the claim after. If that
     second step fails, the person taps again, and that call must repair it."""
@@ -279,6 +199,190 @@ class TestRepeatAfterAFailedClaim(_MemberManagementCase):
         self.fail_then_repeat(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
                               'leave_team', 'bob', {'teamId': 'teamA'})
         self.assertEqual(self.claims['bob'], {'teamB': 'member'})
+
+
+class TestJoinTeam(_MemberManagementCase):
+
+    def join(self, uid, code='OLDCODE1'):
+        self.claims.setdefault(uid, {})
+        return self.call('join_team', uid, {'inviteCode': code})
+
+    def test_joins_and_counts_the_new_member(self):
+        self.db.docs['users/carol'] = {'displayName': 'Carol', 'currentTeamId': 'old',
+                                       'teamMemberships': {'old': 'member'}}
+        result = self.join('carol', 'oldcode1')
+
+        self.assertEqual(result, {
+            'teamId': 'teamA', 'name': '254', 'inviteCode': 'OLDCODE1', 'createdBy': 'alice',
+            'ownerId': 'alice', 'isMasterTeam': False, 'memberCount': 4})
+        self.assertEqual(self.db.docs['teams/teamA']['memberCount'], 4)
+        member = self.db.docs['teams/teamA/members/carol']
+        self.assertIsNotNone(member.pop('joinedAt'))
+        self.assertEqual(member, {'role': 'member', 'userId': 'carol'})
+        self.assertEqual(self.db.docs['users/carol'], {
+            'displayName': 'Carol', 'currentTeamId': 'teamA',
+            'teamMemberships': {'old': 'member', 'teamA': 'member'}})
+        self.assertEqual(self.claims['carol'], {'old': 'member', 'teamA': 'member'})
+
+    def test_a_member_who_joins_again_keeps_their_role(self):
+        before = copy.deepcopy(self.db.docs)
+        self.assertDenied(https_fn.FunctionsErrorCode.ALREADY_EXISTS,
+                          'join_team', 'dana', {'inviteCode': 'OLDCODE1'})
+        self.assertEqual(self.db.docs, before)
+        self.assertEqual(self.claims['dana'], {'teamA': 'admin'})
+
+    def test_a_double_tap_counts_once(self):
+        """The first call commits after the second one did its checks."""
+        self.claims['carol'] = {}
+        with self.during('_require_room_in_claim', lambda: self.join('carol')):
+            self.assertDenied(https_fn.FunctionsErrorCode.ALREADY_EXISTS,
+                              'join_team', 'carol', {'inviteCode': 'OLDCODE1'})
+        self.assertEqual(self.db.docs['teams/teamA']['memberCount'], 4)
+
+    def test_a_wrong_or_missing_code_is_refused(self):
+        self.db.docs['teams/broken'] = {'name': '1', 'inviteCode': ''}
+        self.claims['carol'] = {}
+        for code, error in (('NOPE0000', 'NOT_FOUND'), ('', 'INVALID_ARGUMENT'),
+                            (None, 'INVALID_ARGUMENT')):
+            with self.subTest(code=code):
+                self.assertDenied(https_fn.FunctionsErrorCode[error],
+                                  'join_team', 'carol', {'inviteCode': code})
+        self.assertEqual(self.claims['carol'], {})
+
+    def test_old_code_fails_if_a_removal_changes_it_during_the_join(self):
+        """The removed person knows the old code. If the join trusts its first
+        look at the code, they get back in and the marker is deleted."""
+        real_get = FakeQuery.get
+
+        def removal_commits_after_the_code_lookup(query, **kwargs):
+            found = real_get(query, **kwargs)
+            del self.db.docs['teams/teamA/members/bob']
+            self.db.docs['teams/teamA']['inviteCode'] = 'NEWCODE1'
+            self.db.docs['teams/teamA/removedMembers/bob'] = {'removedBy': 'alice'}
+            self.claims['bob'] = {'teamB': 'member'}
+            return found
+
+        with patch.object(FakeQuery, 'get', removal_commits_after_the_code_lookup):
+            self.assertDenied(https_fn.FunctionsErrorCode.NOT_FOUND,
+                              'join_team', 'bob', {'inviteCode': 'OLDCODE1'})
+        self.assertNotIn('teams/teamA/members/bob', self.db.docs)
+        self.assertIn('teams/teamA/removedMembers/bob', self.db.docs)
+        self.assertEqual(self.claims['bob'], {'teamB': 'member'})
+
+
+class TestLeaveTeam(_MemberManagementCase):
+
+    def test_owner_cannot_leave(self):
+        """The team would have nobody who can manage its admins. A team from
+        before the owner role has no ownerId, and its creator owns it."""
+        for team in ({'ownerId': 'alice', 'createdBy': 'dana'}, {'createdBy': 'alice'}):
+            with self.subTest(team=team):
+                self.db.docs['teams/teamA'] = {'memberCount': 3, **team}
+                self.assertDenied(https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+                                  'leave_team', 'alice', {'teamId': 'teamA'})
+                self.assertIn('teams/teamA/members/alice', self.db.docs)
+                self.assertEqual(self.claims['alice'], {'teamA': 'admin'})
+
+    def test_an_admin_who_is_not_the_owner_can_leave(self):
+        # dana created the team, then transferred it to alice.
+        self.db.docs['teams/teamA']['createdBy'] = 'dana'
+        self.assertEqual(self.call('leave_team', 'dana', {'teamId': 'teamA'}),
+                         {'success': True, 'currentTeamId': None})
+        self.assertNotIn('teams/teamA/members/dana', self.db.docs)
+        self.assertEqual(self.db.docs['teams/teamA']['memberCount'], 2)
+        self.assertEqual(self.claims['dana'], {})
+
+    def test_left_team_does_not_come_back_on_the_next_create(self):
+        """`merge=True` merges the nested map, so the team that was left
+        stayed in users/{uid}, and the next create_team or join_team minted
+        it back into the claim."""
+        result = self.call('leave_team', 'bob', {'teamId': 'teamA'})
+        self.assertEqual(result['currentTeamId'], 'teamB')
+        self.assertEqual(self.db.docs['users/bob'], {
+            'currentTeamId': 'teamB', 'displayName': 'Bob',
+            'teamMemberships': {'teamB': 'member'}})
+
+        created = self.call('create_team', 'bob', {'name': '1678'})
+        self.assertEqual(self.claims['bob'], {'teamB': 'member', created['teamId']: 'admin'})
+
+    def test_a_call_that_always_conflicts_does_not_report_success(self):
+        before = copy.deepcopy(self.db.docs)
+        with patch.object(FakeBatch, 'commit', side_effect=FailedPrecondition('changed')):
+            self.assertDenied(https_fn.FunctionsErrorCode.ABORTED,
+                              'leave_team', 'bob', {'teamId': 'teamA'})
+        self.assertEqual(self.db.docs, before)
+
+    def test_a_missing_team_is_refused(self):
+        for team_id, error in ((None, 'INVALID_ARGUMENT'), ('gone', 'NOT_FOUND')):
+            with self.subTest(team_id=team_id):
+                self.assertDenied(https_fn.FunctionsErrorCode[error],
+                                  'leave_team', 'bob', {'teamId': team_id})
+
+
+class TestCreateAndJoinLimits(_MemberManagementCase):
+    """create_team and join_team refuse an app that is too old to sync, and a
+    person whose claim is full."""
+
+    def test_an_old_app_cannot_create_or_join(self):
+        self.claims['carol'] = {}
+        before = dict(self.db.docs)
+        for version in (None, 0, '1'):
+            for name, data in (('create_team', {'name': '1678'}),
+                               ('join_team', {'inviteCode': 'OLDCODE1'})):
+                with self.subTest(callable=name, version=version):
+                    # Not FAILED_PRECONDITION: installed apps show that code as
+                    # "can't leave the team" and hide the message.
+                    self.assertDenied(https_fn.FunctionsErrorCode.UNIMPLEMENTED,
+                                      name, 'carol', {**data, 'syncVersion': version})
+        self.assertEqual(self.db.docs, before)
+
+    def test_config_raises_the_minimum_version(self):
+        self.claims['carol'] = {}
+        self.db.docs['config/app'] = {'minSyncVersion': 2}
+        join = {'inviteCode': 'OLDCODE1'}
+        self.assertDenied(https_fn.FunctionsErrorCode.UNIMPLEMENTED,
+                          'join_team', 'carol', {**join, 'syncVersion': 1})
+        self.call('join_team', 'carol', {**join, 'syncVersion': 2})
+        self.assertIn('teams/teamA/members/carol', self.db.docs)
+
+    def test_the_version_from_an_android_app_is_read(self):
+        # The Android SDK sends each int in this form, and the Python SDK does
+        # not decode it.
+        def android(value):
+            return {'@type': 'type.googleapis.com/google.protobuf.Int64Value',
+                    'value': value}
+        self.claims['carol'] = {}
+        for value in ('0', 'x', None):
+            with self.subTest(value=value):
+                self.assertDenied(https_fn.FunctionsErrorCode.UNIMPLEMENTED,
+                                  'create_team', 'carol',
+                                  {'name': '1678', 'syncVersion': android(value)})
+        self.call('create_team', 'carol', {'name': '1678', 'syncVersion': android('1')})
+        self.call('join_team', 'carol',
+                  {'inviteCode': 'OLDCODE1', 'syncVersion': android('1')})
+
+    def test_a_minimum_that_is_not_a_number_is_ignored(self):
+        for minimum in ('2', None, True):
+            with self.subTest(minimum=minimum):
+                self.claims['carol'] = {}
+                self.db.docs['config/app'] = {'minSyncVersion': minimum}
+                self.assertDenied(https_fn.FunctionsErrorCode.UNIMPLEMENTED,
+                                  'create_team', 'carol',
+                                  {'name': '1678', 'syncVersion': 0})
+                self.call('create_team', 'carol', {'name': '1678', 'syncVersion': 1})
+
+    def test_create_and_join_are_refused_when_the_claim_is_full(self):
+        full = {f'team{i:016d}': 'member' for i in range(29)}
+        self.assertLessEqual(len(json.dumps({'teams': full})), 1000)
+        self.db.docs['users/carol'] = {'teamMemberships': full}
+        self.claims['carol'] = dict(full)
+        before = copy.deepcopy(self.db.docs)
+        self.assertDenied(https_fn.FunctionsErrorCode.RESOURCE_EXHAUSTED,
+                          'create_team', 'carol', {'name': '1678'})
+        self.assertDenied(https_fn.FunctionsErrorCode.RESOURCE_EXHAUSTED,
+                          'join_team', 'carol', {'inviteCode': 'OLDCODE1'})
+        self.assertEqual(self.db.docs, before)
+        self.assertEqual(self.claims['carol'], full)
 
 
 class TestRemoveTeamMember(_MemberManagementCase):
@@ -331,6 +435,45 @@ class TestRemoveTeamMember(_MemberManagementCase):
         self.call('remove_team_member', 'alice', self.BOB)
         self.assertEqual(self.db.docs['users/bob']['currentTeamId'], 'teamB')
 
+    def test_nothing_changes_if_the_claim_cannot_be_reduced(self):
+        """The claim goes first. In the other order, the person would be gone
+        from the list but keep access, and nobody could try again."""
+        before = copy.deepcopy(self.db.docs)
+        with patch('main._set_team_claims', side_effect=RuntimeError('auth is down')):
+            with self.assertRaises(RuntimeError):
+                self.call('remove_team_member', 'alice', self.BOB)
+        self.assertEqual(self.db.docs, before)
+
+    def test_the_claim_is_reduced_before_the_person_leaves_the_list(self):
+        """If the claim were reduced only after the commit, a failure there would
+        leave access with somebody whom the admin cannot remove any more."""
+        real = main._set_team_claims
+
+        def fail_after_the_commit(uid, teams):
+            if 'teams/teamA/members/bob' not in self.db.docs:
+                raise RuntimeError('auth is down')
+            real(uid, teams)
+
+        with patch('main._set_team_claims', fail_after_the_commit):
+            with self.assertRaises(RuntimeError):
+                self.call('remove_team_member', 'alice', self.BOB)
+        self.assertNotIn('teams/teamA/members/bob', self.db.docs)
+        self.assertEqual(self.claims['bob'], {'teamB': 'member'})
+
+    def test_a_caller_who_is_demoted_during_the_call_removes_nobody(self):
+        def demote():
+            self.call('set_team_member_role', 'alice',
+                      {'teamId': 'teamA', 'userId': 'dana', 'role': 'member'})
+        # The first look at the member passes, and the second one must not.
+        for helper in ('_unique_invite_code', '_user_memberships'):
+            with self.subTest(helper=helper):
+                self.setUp()
+                with self.during(helper, demote):
+                    self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                                      'remove_team_member', 'dana', self.BOB)
+                self.assertIn('teams/teamA/members/bob', self.db.docs)
+                self.assertEqual(self.claims['bob'], {'teamA': 'member', 'teamB': 'member'})
+
     def test_a_failed_removal_leaves_claim_and_membership_in_agreement(self):
         with patch.object(FakeBatch, 'commit', side_effect=RuntimeError('aborted')):
             with self.assertRaises(RuntimeError):
@@ -356,66 +499,6 @@ class TestRemoveTeamMember(_MemberManagementCase):
         self.assertNotIn('teamA', stored['bob'])
         self.assertGreater(len(stored['bob']), 20)
 
-    def test_an_old_app_cannot_create_or_join(self):
-        self.claims['carol'] = {}
-        before = dict(self.db.docs)
-        for version in (None, 0, '1'):
-            for name, data in (('create_team', {'name': '1678'}),
-                               ('join_team', {'inviteCode': 'OLDCODE1'})):
-                with self.subTest(callable=name, version=version):
-                    # Not FAILED_PRECONDITION: installed apps show that code as
-                    # "can't leave the team" and hide the message.
-                    self.assertDenied(https_fn.FunctionsErrorCode.UNIMPLEMENTED,
-                                      name, 'carol', {**data, 'syncVersion': version})
-        self.assertEqual(self.db.docs, before)
-
-    def test_config_raises_the_minimum_version(self):
-        self.claims['carol'] = {}
-        self.db.docs['config/app'] = {'minSyncVersion': 2}
-        join = {'inviteCode': 'OLDCODE1'}
-        self.assertDenied(https_fn.FunctionsErrorCode.UNIMPLEMENTED,
-                          'join_team', 'carol', {**join, 'syncVersion': 1})
-        self.call('join_team', 'carol', {**join, 'syncVersion': 2})
-        self.assertIn('teams/teamA/members/carol', self.db.docs)
-
-    def test_the_version_from_an_android_app_is_read(self):
-        # The Android SDK sends each int in this form, and the Python SDK does
-        # not decode it.
-        def android(value):
-            return {'@type': 'type.googleapis.com/google.protobuf.Int64Value',
-                    'value': value}
-        self.claims['carol'] = {}
-        for value in ('0', 'x', None):
-            with self.subTest(value=value):
-                self.assertDenied(https_fn.FunctionsErrorCode.UNIMPLEMENTED,
-                                  'create_team', 'carol',
-                                  {'name': '1678', 'syncVersion': android(value)})
-        self.call('create_team', 'carol', {'name': '1678', 'syncVersion': android('1')})
-        self.call('join_team', 'carol',
-                  {'inviteCode': 'OLDCODE1', 'syncVersion': android('1')})
-
-    def test_a_minimum_that_is_not_a_number_is_ignored(self):
-        for minimum in ('2', None, True):
-            with self.subTest(minimum=minimum):
-                self.claims['carol'] = {}
-                self.db.docs['config/app'] = {'minSyncVersion': minimum}
-                self.assertDenied(https_fn.FunctionsErrorCode.UNIMPLEMENTED,
-                                  'create_team', 'carol',
-                                  {'name': '1678', 'syncVersion': 0})
-                self.call('create_team', 'carol', {'name': '1678', 'syncVersion': 1})
-
-    def test_create_and_join_are_refused_when_the_claim_is_full(self):
-        full = {f'team{i:016d}': 'member' for i in range(30)}
-        self.db.docs['users/carol'] = {'teamMemberships': full}
-        self.claims['carol'] = dict(full)
-        before = copy.deepcopy(self.db.docs)
-        self.assertDenied(https_fn.FunctionsErrorCode.RESOURCE_EXHAUSTED,
-                          'create_team', 'carol', {'name': '1678'})
-        self.assertDenied(https_fn.FunctionsErrorCode.RESOURCE_EXHAUSTED,
-                          'join_team', 'carol', {'inviteCode': 'OLDCODE1'})
-        self.assertEqual(self.db.docs, before)
-        self.assertEqual(self.claims['carol'], full)
-
     def test_a_removal_that_overlaps_another_change_counts_once(self):
         """The first removal commits after the second call did its checks."""
         for name, uid, data, code in (
@@ -428,27 +511,6 @@ class TestRemoveTeamMember(_MemberManagementCase):
                     self.assertDenied(https_fn.FunctionsErrorCode[code], name, uid, data)
                 self.assertEqual(self.db.docs['teams/teamA']['memberCount'], 2)
                 self.assertNotIn('teamA', self.claims['bob'])
-
-    def test_unauthenticated_is_denied(self):
-        self.assertDenied(https_fn.FunctionsErrorCode.UNAUTHENTICATED,
-                          'remove_team_member', None, self.BOB)
-
-    def test_plain_member_is_denied(self):
-        self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
-                          'remove_team_member', 'bob',
-                          {'teamId': 'teamA', 'userId': 'alice'})
-        self.assertIn('teams/teamA/members/alice', self.db.docs)
-
-    def test_admin_of_another_team_is_denied(self):
-        self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
-                          'remove_team_member', 'alice', self.BOB,
-                          teams={'teamB': 'admin'})
-
-    def test_former_admin_with_an_old_token_is_denied(self):
-        del self.db.docs['teams/teamA/members/alice']
-        self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
-                          'remove_team_member', 'alice', self.BOB)
-        self.assertIn('teams/teamA/members/bob', self.db.docs)
 
     def test_admin_cannot_remove_themselves(self):
         self.assertDenied(https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
@@ -464,7 +526,8 @@ class TestRemoveTeamMember(_MemberManagementCase):
                                   {'teamId': 'teamA', 'userId': target})
                 self.assertIn(f'teams/teamA/members/{target}', self.db.docs)
                 self.assertEqual(self.db.docs['teams/teamA']['inviteCode'], 'OLDCODE1')
-        self.assertEqual(self.claims['alice'], {'teamA': 'admin'})
+        # Not even for a moment: that would lock the owner out of the app.
+        main._set_team_claims.assert_not_called()
         self.assertTrue(self.call('remove_team_member', 'dana', self.BOB)['success'])
 
     def test_owner_can_remove_an_admin(self):
@@ -489,17 +552,17 @@ class TestRemoveTeamMember(_MemberManagementCase):
         self.assertEqual(self.db.docs['teams/teamA']['inviteCode'], 'OLDCODE1')
 
     def test_invalid_arguments_are_rejected(self):
-        for data in ({}, {'teamId': 'teamA'}, {'userId': 'bob'},
+        for data in ({'teamId': 'teamA'}, {'teamId': 'teamA', 'userId': ''},
                      {'teamId': 'teamA', 'userId': 'bob/x'},
-                     {'teamId': 'teamA', 'userId': ['bob']},
-                     {'teamId': {'a': 1}, 'userId': 'bob'}):
+                     {'teamId': 'teamA', 'userId': ['bob']}):
             with self.subTest(data=data):
                 self.assertDenied(https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
                                   'remove_team_member', 'alice', data)
 
 
 class _OwnerOnlyCase(_MemberManagementCase):
-    """The checks that both owner-only callables share."""
+    """The checks that both owner-only callables share. TestEveryCallable has
+    the ones that they share with the admin-only callables."""
     NAME = DATA = None
 
     def assertNothingChanged(self):
@@ -516,19 +579,13 @@ class _OwnerOnlyCase(_MemberManagementCase):
 
     def check_shared_rules(self):
         E = https_fn.FunctionsErrorCode
-        for uid, teams, code in (
-                (None, None, E.UNAUTHENTICATED),
-                ('bob', None, E.PERMISSION_DENIED),                # a member
-                ('bob', {'teamA': 'admin'}, E.PERMISSION_DENIED),  # an old token
-                ('dana', None, E.PERMISSION_DENIED),               # an admin
-                ('alice', {'teamB': 'admin'}, E.PERMISSION_DENIED)):
-            with self.subTest(uid=uid, teams=teams):
-                self.assertDenied(code, self.NAME, uid, self.DATA, teams=teams)
-                self.assertNothingChanged()
+        # dana is an admin, but not the owner.
+        self.assertDenied(E.PERMISSION_DENIED, self.NAME, 'dana', self.DATA)
+        self.assertNothingChanged()
         self.assertDenied(E.NOT_FOUND, self.NAME, 'alice', {**self.DATA, 'userId': 'carol'})
         self.assertDenied(E.FAILED_PRECONDITION, self.NAME, 'alice',
                           {**self.DATA, 'userId': 'alice'})
-        for bad in ({'teamId': None}, {'userId': None}, {'userId': 'bob/x'},
+        for bad in ({'userId': None}, {'userId': 'bob/x'},
                     {'userId': ['bob']}, {'userId': 'x' * 129}):
             with self.subTest(bad=bad):
                 self.assertDenied(E.INVALID_ARGUMENT, self.NAME, 'alice', {**self.DATA, **bad})
@@ -566,17 +623,6 @@ class TestSetTeamMemberRole(_OwnerOnlyCase):
         self.assertTrue(self.call(self.NAME, 'alice', self.DATA)['success'])
         self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
                           self.NAME, 'dana', self.DATA)
-
-    def test_demoted_admin_loses_every_admin_tool_at_once(self):
-        """Their token says admin for up to an hour after the demotion."""
-        self.call(self.NAME, 'alice', {'teamId': 'teamA', 'userId': 'dana', 'role': 'member'})
-        for name, data in (
-                ('list_team_members', {}), ('remove_team_member', {'userId': 'bob'}),
-                ('regenerate_invite_code', {}), ('set_team_sheet', {'sheetId': '1AbC-dEf_123'})):
-            with self.subTest(name=name):
-                self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
-                                  name, 'dana', {'teamId': 'teamA', **data},
-                                  teams={'teamA': 'admin'})
 
     def test_a_second_call_repairs_a_claim_that_failed(self):
         with patch('main._set_team_claims', side_effect=RuntimeError('auth is down')):
@@ -644,6 +690,40 @@ class TestTransferTeamOwnership(_OwnerOnlyCase):
         self.assertEqual(self.db.docs['teams/teamA']['ownerId'], 'bob')
         self.assertEqual(self.claims['bob']['teamA'], 'admin')
 
+    def test_the_new_owner_is_an_admin_before_they_own_the_team(self):
+        """If the last claim write fails, the team has a new owner already. An
+        owner whose claim says member can use no admin tool."""
+        real = main._set_team_claims
+
+        def fail_after_the_transfer(uid, teams):
+            if self.db.docs['teams/teamA']['ownerId'] == 'bob':
+                raise RuntimeError('auth is down')
+            real(uid, teams)
+
+        with patch('main._set_team_claims', fail_after_the_transfer):
+            with self.assertRaises(RuntimeError):
+                self.call(self.NAME, 'alice', self.DATA)
+        self.assertEqual(self.db.docs['teams/teamA']['ownerId'], 'bob')
+        self.assertEqual(self.claims['bob']['teamA'], 'admin')
+
+    def test_a_demotion_between_the_two_steps_is_undone(self):
+        """The first _sync_team_claims runs after the new owner became an admin,
+        and before the transfer."""
+        with self.during('_sync_team_claims', lambda: self.call(
+                'set_team_member_role', 'alice', {**self.DATA, 'role': 'member'})):
+            self.call(self.NAME, 'alice', self.DATA)
+        self.assertEqual(self.db.docs['teams/teamA']['ownerId'], 'bob')
+        self.assertEqual(self.db.docs['teams/teamA/members/bob']['role'], 'admin')
+        self.assertEqual(self.db.docs['users/bob']['teamMemberships']['teamA'], 'admin')
+        self.assertEqual(self.claims['bob']['teamA'], 'admin')
+
+    def test_a_person_who_leaves_between_the_two_steps_does_not_become_the_owner(self):
+        with self.during('_sync_team_claims',
+                         lambda: self.call('leave_team', 'bob', {'teamId': 'teamA'})):
+            self.assertDenied(https_fn.FunctionsErrorCode.NOT_FOUND,
+                              self.NAME, 'alice', self.DATA)
+        self.assertEqual(self.db.docs['teams/teamA']['ownerId'], 'alice')
+
     def test_deleted_account_cannot_become_the_owner(self):
         # Nobody could transfer the team again.
         self.get_user.side_effect = main.fb_auth.UserNotFoundError('gone')
@@ -688,21 +768,6 @@ class TestListTeamMembers(_MemberManagementCase):
         self.assertEqual(len(result['members']), 153)
         self.assertEqual([len(c.args[0]) for c in self.get_users.call_args_list], [100, 53])
 
-    def test_plain_member_is_denied(self):
-        # The list holds email addresses.
-        self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
-                          'list_team_members', 'bob', {'teamId': 'teamA'})
-        self.get_users.assert_not_called()
-
-    def test_unauthenticated_is_denied(self):
-        self.assertDenied(https_fn.FunctionsErrorCode.UNAUTHENTICATED,
-                          'list_team_members', None, {'teamId': 'teamA'})
-
-    def test_former_admin_with_an_old_token_is_denied(self):
-        del self.db.docs['teams/teamA/members/alice']
-        self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
-                          'list_team_members', 'alice', {'teamId': 'teamA'})
-
 
 class TestSyncTeamClaims(unittest.TestCase):
     @patch('main.get_db')
@@ -746,101 +811,36 @@ class TestGenerateInviteCode(unittest.TestCase):
             self.assertTrue(set(code).issubset(charset))
 
 
+class TestRegenerateInviteCode(_MemberManagementCase):
 
-class TestRegenerateInviteCode(unittest.TestCase):
-    """Invite rotation moved server-side: it used to be a client transaction
-    whose only check was `createdBy == uid`, on a field the same client could
-    rewrite (rules allowed any member to update the whole team doc)."""
+    def test_only_the_code_changes(self):
+        before = copy.deepcopy(self.db.docs)
+        code = self.call('regenerate_invite_code', 'dana', {'teamId': 'teamA'})['inviteCode']
 
-    def setUp(self):
-        main._db = None
-        # test_demoted_admin_loses_every_admin_tool_at_once covers this check.
-        patcher = patch('main._is_admin_record', return_value=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.assertRegex(code, r'\A[A-Z0-9]{8}\Z')
+        self.assertNotEqual(code, 'OLDCODE1')
+        self.assertIsNotNone(self.db.docs['teams/teamA'].pop('updatedAt'))
+        before['teams/teamA']['inviteCode'] = code
+        self.assertEqual(self.db.docs, before)
 
-    @staticmethod
-    def _req_with_claim(uid, teams, data):
-        r = Mock()
-        if uid:
-            r.auth = Mock(uid=uid)
-            r.auth.token = {'teams': teams}
-        else:
-            r.auth = None
-        r.data = data
-        return r
+    def test_a_code_that_another_team_uses_is_not_taken(self):
+        """join_team takes the first team with the code, so two teams with one
+        code would send scouts to the wrong team. All three callables that make
+        a code need this."""
+        self.db.docs['teams/teamB'] = {'name': '1678', 'inviteCode': 'TAKEN000'}
+        for i, (name, data) in enumerate((
+                ('regenerate_invite_code', {'teamId': 'teamA'}),
+                ('remove_team_member', {'teamId': 'teamA', 'userId': 'bob'}),
+                ('create_team', {'name': '33'}))):
+            with self.subTest(name=name), patch(
+                    'main._generate_invite_code', side_effect=['TAKEN000', f'FREE000{i}']):
+                self.assertEqual(self.call(name, 'alice', data)['inviteCode'], f'FREE000{i}')
 
-    def _call(self, req):
-        return main.regenerate_invite_code.__wrapped__.__wrapped__(req)
-
-    def test_unauthenticated_raises(self):
-        with self.assertRaises(https_fn.HttpsError) as cm:
-            self._call(self._req_with_claim(None, {}, {'teamId': 't1'}))
-        self.assertEqual(cm.exception.code,
-                         https_fn.FunctionsErrorCode.UNAUTHENTICATED)
-
-    def test_missing_team_id_raises(self):
-        with self.assertRaises(https_fn.HttpsError) as cm:
-            self._call(self._req_with_claim('u1', {'t1': 'admin'}, {}))
-        self.assertEqual(cm.exception.code,
-                         https_fn.FunctionsErrorCode.INVALID_ARGUMENT)
-
-    def test_plain_member_is_denied(self):
-        with self.assertRaises(https_fn.HttpsError) as cm:
-            self._call(self._req_with_claim('u1', {'t1': 'member'}, {'teamId': 't1'}))
-        self.assertEqual(cm.exception.code,
-                         https_fn.FunctionsErrorCode.PERMISSION_DENIED)
-
-    def test_admin_of_another_team_is_denied(self):
-        with self.assertRaises(https_fn.HttpsError) as cm:
-            self._call(self._req_with_claim('u1', {'other': 'admin'}, {'teamId': 't1'}))
-        self.assertEqual(cm.exception.code,
-                         https_fn.FunctionsErrorCode.PERMISSION_DENIED)
-
-    @patch('main.get_db')
-    def test_missing_team_raises_not_found(self, mock_db):
-        team_ref = MagicMock()
-        team_ref.get.return_value = Mock(exists=False)
-        mock_db.return_value.collection.return_value.document.return_value = team_ref
-        with self.assertRaises(https_fn.HttpsError) as cm:
-            self._call(self._req_with_claim('u1', {'t1': 'admin'}, {'teamId': 't1'}))
-        self.assertEqual(cm.exception.code,
-                         https_fn.FunctionsErrorCode.NOT_FOUND)
-
-    @patch('main.get_db')
-    def test_admin_rotates_code_with_server_generated_value(self, mock_db):
-        db = mock_db.return_value
-        team_ref = MagicMock()
-        team_ref.get.return_value = Mock(exists=True)
-        db.collection.return_value.document.return_value = team_ref
-        # No collision on the first generated code.
-        db.collection.return_value.where.return_value.limit.return_value.get.return_value = []
-
-        result = self._call(
-            self._req_with_claim('u1', {'t1': 'admin'}, {'teamId': 't1'}))
-
-        new_code = result['inviteCode']
-        # Server charset and length, not the client's 6-char dart:math code.
-        self.assertEqual(len(new_code), 8)
-        self.assertTrue(set(new_code).issubset(set('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789')))
-        team_ref.update.assert_called_once()
-        self.assertEqual(team_ref.update.call_args[0][0]['inviteCode'], new_code)
-
-    @patch('main.get_db')
-    def test_retries_until_code_is_unique(self, mock_db):
-        db = mock_db.return_value
-        team_ref = MagicMock()
-        team_ref.get.return_value = Mock(exists=True)
-        db.collection.return_value.document.return_value = team_ref
-        # First candidate collides with an existing team, second is free.
-        db.collection.return_value.where.return_value.limit.return_value.get.side_effect = [
-            [Mock()], []
-        ]
-
-        result = self._call(
-            self._req_with_claim('u1', {'t1': 'admin'}, {'teamId': 't1'}))
-        self.assertEqual(len(result['inviteCode']), 8)
-
+    def test_missing_team_is_not_found(self):
+        del self.db.docs['teams/teamA']
+        self.assertDenied(https_fn.FunctionsErrorCode.NOT_FOUND,
+                          'regenerate_invite_code', 'alice', {'teamId': 'teamA'})
+        self.assertNotIn('teams/teamA', self.db.docs)
 
 
 if __name__ == '__main__':
