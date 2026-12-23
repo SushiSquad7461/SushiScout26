@@ -50,8 +50,8 @@ creates them. A folder does not mean that the platform works.
                     │     │ Export │ │ Member │      │
                     │     └────────┘ └────────┘      │
                     └───────────────────────────────┘
-   The create_team, join_team, and leave_team callables are the only
-   code that can change team membership. Each callable sets a custom
+   The membership callables (create, join, leave, remove, promote) are the
+   only code that can change team membership. Each callable sets a custom
    auth claim, and Firestore rules enforce that claim.
 ```
 
@@ -110,6 +110,8 @@ scripts\flutter\build_windows.bat
 ```
 
 ### Firestore rules tests
+
+The emulator needs JDK 21 or later.
 
 ```bash
 cd test/firestore-rules && npm install && cd ../..
@@ -211,6 +213,8 @@ competition.
   only that claim. A client cannot grant itself membership.
 - A team admin can manage team settings, can regenerate the invite code,
   and can remove a member. A removal also changes the invite code.
+- A team admin can make a member an admin. **The app cannot undo this**, and
+  nobody can remove an admin.
 
 ### Offline Support
 

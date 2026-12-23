@@ -83,6 +83,8 @@ match list and the connection-status widgets share this subscription.
   `eventId` field (this collection was recently refactored out of a
   subcollection)
 - `tba_cache` — cached Blue Alliance API responses, with a 24-hour TTL
+- `sheet_leases` — server-only locks for the Sheets export. No rule names
+  this collection, so clients cannot read it or write it.
 
 ### Auth & Team Isolation
 
@@ -90,11 +92,12 @@ match list and the connection-status widgets share this subscription.
   web) and email/password (on desktop).
 - **The server, not the client, owns membership.** Firestore rules trust
   only the `{teams: {teamId: role}}` custom auth claim. Only the
-  `create_team`, `join_team`, and `leave_team` callables can mint this
-  claim, and they do so through the Admin SDK. A client **cannot** write
-  `users/{uid}.teamMemberships` or `teams/{tid}/members/**` — rules deny
-  both writes. Do not "simplify" this back to a client write, and do not
-  add a trigger that mirrors a client-writable field into the claim.
+  membership callables can mint this claim, and they do so through the
+  Admin SDK: `create_team`, `join_team`, `leave_team`,
+  `remove_team_member`, and `promote_team_member`. A client **cannot**
+  write `users/{uid}.teamMemberships` or `teams/{tid}/members/**` — rules
+  deny both writes. Do not "simplify" this back to a client write, and do
+  not add a trigger that mirrors a client-writable field into the claim.
   Either change would open a privilege-escalation hole: any user could
   then assert membership in any team.
 - `team_repository`'s `createTeam`, `joinTeamByCode`, and `leaveTeam`
@@ -102,6 +105,10 @@ match list and the connection-status widgets share this subscription.
 - After a create, join, or leave, the client must force a token refresh:
   call `getIdToken(true)`, exposed as `AuthService.forceRefreshClaims`.
   Without this call, the new claim is not yet in the token.
+- An admin can also change a person's role from another device. When the
+  app loads the profile, `AuthService.refreshStaleClaims` compares the
+  token with the stored roles, and refreshes the token if they differ. Do
+  not await this call: the app must open without a network.
 - The provider chain `activeTeamIdProvider` → `currentTeamIdProvider` →
   `FirestoreRepository(teamId:)` filters every query by team.
 - **A membership write changes one entry only.** `set(..., merge=True)`
@@ -110,6 +117,12 @@ match list and the connection-status widgets share this subscription.
   `create_team` or `join_team` put the old team in the claim again. To
   remove an entry, use `DELETE_FIELD` (`_user_without_team`). After the
   commit, call `_sync_team_claims`.
+- **A membership write carries a precondition.** Two calls can pass the
+  same check at the same moment. `join_team` uses `create`, so a double
+  tap counts one person once. When an admin leaves, `leave_team` fails if
+  the team document changed after the check, so two admins cannot both
+  leave. Do not read the team document in a `join_team` transaction. A
+  whole team joins at the same time, and the calls would block each other.
 - `switchTeam` needs no token refresh. The claim already lists every
   team the user belongs to. The active team is separate state.
 - Event ids are composite: `{teamId}_{eventCode}`
@@ -123,11 +136,11 @@ match list and the connection-status widgets share this subscription.
 
 ### Cloud Functions
 
-- `create_team`, `join_team`, and `leave_team` — these callables own all
-  membership changes. Each one validates the request server-side (the
-  invite code, an already-member check, a last-admin check), writes the
-  membership through the Admin SDK, then sets the `{teams: ...}` custom
-  claim. See "Auth & Team Isolation" above.
+- `create_team`, `join_team`, and `leave_team` — a person uses these
+  callables to change their own membership. Each one validates the request
+  server-side (the invite code, an already-member check, a last-admin
+  check), writes the membership through the Admin SDK, then sets the
+  `{teams: ...}` custom claim. See "Auth & Team Isolation" above.
 - `remove_team_member` — an admin-only callable that removes another
   person. It does not remove an admin. To delete the member document is
   not sufficient, so do not simplify these three steps:
@@ -143,6 +156,10 @@ match list and the connection-status widgets share this subscription.
   For up to one hour, an old token can still read `matches` and `events`.
   The rules do not check the marker there, because the match list is a
   query.
+- `promote_team_member` — an admin-only callable that makes a member an
+  admin. **Nothing reverses it.** No callable takes the role away, and
+  `remove_team_member` refuses an admin, so the app warns the admin first.
+  It refuses a deleted account, because nobody could remove that admin.
 - `list_team_members` — an admin-only callable that returns the names,
   email addresses, and roles of a team's members. Do not open it to plain
   members, because it returns email addresses.
@@ -180,18 +197,32 @@ match list and the connection-status widgets share this subscription.
   with no admin check and no write probe.
 - `on_match_written` — a Firestore trigger on `matches/{reportId}`. It
   exports each create, update, and delete, one way, to the owning team's
-  Google Sheet. There is no path back into Firestore.
+  Google Sheet. There is no path back into Firestore. The export reads the
+  match document again, and does not use the event payload, because events
+  can arrive late or out of order.
+- **Only the holder of a tab's lease writes to that tab**
+  (`functions/services/sheet_lease.py`). A sheet has no locks, and its rows
+  have only numbers. Without the lease, two exports at the same moment lose
+  a row, duplicate it, or overwrite another report. A report that waits
+  puts a mark in the lease document, and the holder exports all the marked
+  reports in one batch.
+- **Google limits the service account to 60 reads per minute, for all teams
+  together.** So the number of API calls must not depend on the number of
+  reports. `_retry_transient` waits long enough for the limit to reset.
 - `backfill_event_to_sheets` — a callable that bulk-exports an event's
   matches into that event's team sheet. This function is idempotent: it
   resolves row identity by looking up the report id inside the sheet
-  itself.
+  itself. It also deletes duplicate rows and the rows of trashed reports.
+  It does not change a row that a person added.
 - `fetch_event_schedule` (in `tba_sync.py`) — a callable that pulls FRC
   and FTC schedules from The Blue Alliance API. It caches each response
-  for 24 hours, in the `tba_cache` collection.
+  for 24 hours, in the `tba_cache` collection. This callable and
+  `fetch_ftc_schedule` were not deployed on 2026-12-22, and the app does
+  not call them.
 - `functions/services/sheets_service.py` — a wrapper around the Google
   Sheets API. It uses a different column schema for FRC and for FTC.
   This wrapper only exports data one way. It keeps no row-tracking
-  collection.
+  collection. Use `sync_rows` for every row change.
 
 ## Commit Convention
 
@@ -223,8 +254,8 @@ or fewer.
   most. `MatchReport.isSynced` equals `!doc.metadata.hasPendingWrites`.
   The connection widget also shows a distinct error state on a stream
   failure, instead of falsely reporting "all uploaded."
-- `core/result/result.dart` defines a sealed `Result<T, E>` type. The
-  data layer uses this type throughout.
+- `core/result/result.dart` defines a sealed `Result<T, E>` type. Only
+  `core/network/retry.dart` uses it. The repositories throw exceptions.
 - After you merge branches, check `pubspec.yaml` for duplicate
   dependencies and for leftover conflict markers (`>>>>>>>`).
 - Never hand-edit a generated file (`*.g.dart`, `*.mocks.dart`). Run
@@ -335,10 +366,18 @@ or fewer.
 ## Testing
 
 - Run `flutter test` from `frontend/` to run the full Dart suite
-  (currently 450 tests). The repository tests use `fake_cloud_firestore`.
+  (currently 647 tests). The repository tests use `fake_cloud_firestore`.
 - Run `./venv/bin/python -m pytest tests/` from `functions/` to run the
-  Python suite (currently 133 tests).
-- The Firestore rules have an automated isolation suite (37 tests). Run
+  Python suite (currently 233 tests). Nine of these tests need the Firestore
+  emulator, and pytest skips them without it. They make calls overlap, which
+  the in-memory fakes cannot do. CI does not run them. After you change a
+  membership callable or the Sheets lease, run them from the repo root:
+  `firebase emulators:exec --only firestore --project demo-sushiscout "cd
+  functions && ./venv/bin/python -m pytest tests/test_membership_emulator.py
+  tests/test_sheet_lease_emulator.py"`.
+- The Firestore emulator needs JDK 21 or later. If it does not start, check
+  `java -version` and set `JAVA_HOME`.
+- The Firestore rules have an automated isolation suite (49 tests). Run
   it with `firebase emulators:exec --only firestore "cd
   test/firestore-rules && ./node_modules/.bin/jest --runInBand"`, from
   the repo root. Do not run `npm test` inside `emulators:exec` — that
