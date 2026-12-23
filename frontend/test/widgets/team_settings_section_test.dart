@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -342,6 +344,32 @@ void main() {
           .called(1);
       expect(find.text('Sam'), findsNothing);
       expect(find.text('kim@x.org'), findsOneWidget);
+      expect(find.text('NEWCODE2'), findsOneWidget);
+    });
+
+    testWidgets('the invite code reloads if the list closes during a removal',
+        (tester) async {
+      final removal = Completer<void>();
+      when(mockTeamRepository.removeMember(
+              teamId: anyNamed('teamId'), userId: anyNamed('userId')))
+          .thenAnswer((_) => removal.future);
+      await openMembers(tester);
+      await tester.tap(find.byTooltip('Remove Sam'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'remove'));
+      // The spinner never settles, so pump fixed times.
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.tap(find.text('manage members'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(find.byType(TeamMembersList), findsNothing);
+
+      when(mockTeamRepository.getUserTeams('alice'))
+          .thenAnswer((_) async => [team('teamA', code: 'NEWCODE2')]);
+      removal.complete();
+      await tester.pumpAndSettle();
       expect(find.text('NEWCODE2'), findsOneWidget);
     });
 

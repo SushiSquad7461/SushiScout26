@@ -46,6 +46,9 @@ class _TeamMembersListState extends ConsumerState<TeamMembersList> {
     );
     if (confirmed != true || !mounted) return;
 
+    // The admin can collapse the list during the call, which disposes this
+    // widget and its `ref`. The invite code above it must still reload.
+    final container = ProviderScope.containerOf(context, listen: false);
     setState(() {
       _removingId = member.userId;
       _error = null;
@@ -59,13 +62,11 @@ class _TeamMembersListState extends ConsumerState<TeamMembersList> {
         setState(() => _error = e is AuthException ? e.message : e.toString());
       }
     } finally {
-      if (mounted) {
-        setState(() => _removingId = null);
-        // Reload after a failure too: another admin may have removed them.
-        ref.invalidate(teamMembersProvider(widget.teamId));
-        // The invite code and the member count changed.
-        ref.invalidate(userTeamsProvider);
-      }
+      if (mounted) setState(() => _removingId = null);
+      // Reload after a failure too: another admin may have removed them.
+      container.invalidate(teamMembersProvider(widget.teamId));
+      // The invite code and the member count changed.
+      container.invalidate(userTeamsProvider);
     }
   }
 
