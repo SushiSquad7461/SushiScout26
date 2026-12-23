@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/core/auth/auth_exceptions.dart';
@@ -65,6 +66,7 @@ void main() {
       authServiceProvider.overrideWithValue(mockAuthService),
       authRepositoryProvider.overrideWithValue(mockAuthRepository),
     ]);
+    addTearDown(c.dispose);
     c.read(authProvider.notifier).state = c.read(authProvider).copyWith(
           status: AuthStatus.authenticated,
           userId: 'alice',
@@ -105,17 +107,95 @@ void main() {
     expect(find.text('Owner · 3 members'), findsOneWidget);
   });
 
-  testWidgets('invite code is visible and Regenerate shows for an admin',
+  testWidgets('copy puts the code of the active team on the clipboard',
       (tester) async {
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
     await grow(tester);
-    when(mockTeamRepository.getUserTeams('alice'))
-        .thenAnswer((_) async => [team('teamA', code: 'ABC123')]);
-
-    await tester.pumpWidget(wrap(authedContainer()));
+    when(mockTeamRepository.getUserTeams('alice')).thenAnswer((_) async =>
+        [team('teamA', code: 'AAAA1111'), team('teamB', code: 'BBBB2222')]);
+    await tester.pumpWidget(wrap(authedContainer(current: 'teamB')));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('ABC123'), findsOneWidget);
-    expect(find.widgetWithText(TextButton, 'regenerate'), findsOneWidget);
+    await tester.tap(find.byTooltip('Copy invite code'));
+    await tester.pumpAndSettle();
+
+    expect(copied, 'BBBB2222');
+  });
+
+  group('regenerate', () {
+    // The old code stops working at once, so a stray tap must not do it.
+    testWidgets('asks first, and cancel keeps the code', (tester) async {
+      await grow(tester);
+      when(mockTeamRepository.getUserTeams('alice'))
+          .thenAnswer((_) async => [team('teamA', code: 'OLDCODE1')]);
+      await tester.pumpWidget(wrap(authedContainer()));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(TextButton, 'regenerate'));
+      await tester.pumpAndSettle();
+      expect(find.text('regenerate invite code?'), findsOneWidget);
+      await tester.tap(find.text('cancel'));
+      await tester.pumpAndSettle();
+
+      verifyNever(mockTeamRepository.regenerateInviteCode(
+          teamId: anyNamed('teamId'),
+          requestingUserId: anyNamed('requestingUserId')));
+      expect(find.text('OLDCODE1'), findsOneWidget);
+    });
+
+    testWidgets('changes the active team, then shows its new code',
+        (tester) async {
+      await grow(tester);
+      var code = 'OLDCODE1';
+      when(mockTeamRepository.getUserTeams('alice')).thenAnswer(
+          (_) async => [team('teamB'), team('teamA', code: code)]);
+      when(mockTeamRepository.regenerateInviteCode(
+              teamId: 'teamA', requestingUserId: 'alice'))
+          .thenAnswer((_) async => code = 'NEWCODE2');
+      await tester.pumpWidget(wrap(authedContainer()));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(TextButton, 'regenerate'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'regenerate'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('NEWCODE2'), findsOneWidget);
+      expect(find.text('OLDCODE1'), findsNothing);
+    });
+
+    testWidgets('a refusal shows why, and can be tried again', (tester) async {
+      await grow(tester);
+      const reason = 'Only a team admin can regenerate the invite code';
+      when(mockTeamRepository.getUserTeams('alice'))
+          .thenAnswer((_) async => [team('teamA', code: 'OLDCODE1')]);
+      when(mockTeamRepository.regenerateInviteCode(
+              teamId: anyNamed('teamId'),
+              requestingUserId: anyNamed('requestingUserId')))
+          .thenAnswer((_) async => throw const AuthException(reason));
+      await tester.pumpWidget(wrap(authedContainer()));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(TextButton, 'regenerate'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'regenerate'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining(reason), findsOneWidget);
+      expect(find.text('OLDCODE1'), findsOneWidget);
+      final button = tester.widget<TextButton>(
+          find.widgetWithText(TextButton, 'regenerate'));
+      expect(button.onPressed, isNotNull);
+    });
   });
 
   testWidgets('Regenerate is hidden for a non-admin member', (tester) async {
@@ -147,6 +227,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(c.read(authProvider).currentTeamId, 'teamB');
+    // Stored too, so that a restart opens the same team.
+    verify(mockAuthRepository.updateCurrentTeamId('teamB')).called(1);
   });
 
   testWidgets('join with invite code calls the in-app join path',
@@ -165,8 +247,9 @@ void main() {
     await tester.pumpWidget(wrap(c));
     await tester.pumpAndSettle();
 
+    // The server does not trim the code, so the app must.
     await tester.enterText(
-        find.widgetWithText(TextField, 'invite code'), 'JOINME');
+        find.widgetWithText(TextField, 'invite code'), ' JOINME ');
     await tester.tap(find.widgetWithText(FilledButton, 'join'));
     await tester.pumpAndSettle();
 
@@ -184,7 +267,7 @@ void main() {
     when(mockTeamRepository.joinTeamByCode(
       inviteCode: anyNamed('inviteCode'),
       userId: anyNamed('userId'),
-    )).thenThrow(Exception('invalid code'));
+    )).thenThrow(const AuthExceptionInvalidInviteCode());
 
     final c = authedContainer(current: 'teamA');
     await tester.pumpWidget(wrap(c));
@@ -195,7 +278,8 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'join'));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('invalid code'), findsOneWidget);
+    expect(find.textContaining('Invalid invite code'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'join'), findsOneWidget);
     expect(c.read(authProvider).status, AuthStatus.authenticated);
   });
 
@@ -267,6 +351,7 @@ void main() {
     verify(mockTeamRepository.createTeam(
       name: '254', createdBy: 'alice', isMasterTeam: false,
     )).called(1);
+    expect(c.read(authProvider).currentTeamId, 'teamB');
   });
 
   group('manage members', () {

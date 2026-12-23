@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:frontend/core/auth/auth_exceptions.dart';
 import 'package:frontend/core/auth/auth_service.dart';
 import 'package:frontend/core/auth/auth_state.dart';
 import 'package:frontend/data/models/team.dart';
@@ -46,6 +47,7 @@ void main() {
         authRepositoryProvider.overrideWithValue(mockAuthRepository),
       ],
     );
+    addTearDown(c.dispose);
     c.read(authProvider.notifier).state = c
         .read(authProvider)
         .copyWith(status: AuthStatus.needsTeamSelection, userId: 'alice');
@@ -193,6 +195,50 @@ void main() {
     }
   });
 
+  // A person who cannot see the reason, for example that the app is too old,
+  // cannot get into a team at all.
+  testWidgets('a refusal shows why on both tabs, and can be tried again', (
+    tester,
+  ) async {
+    const tooOld = AuthException('This version of SushiScout is too old.');
+    when(
+      mockTeamRepository.joinTeamByCode(
+        inviteCode: anyNamed('inviteCode'),
+        userId: anyNamed('userId'),
+      ),
+    ).thenThrow(const AuthExceptionInvalidInviteCode());
+    when(
+      mockTeamRepository.createTeam(
+        name: anyNamed('name'),
+        createdBy: anyNamed('createdBy'),
+        isMasterTeam: anyNamed('isMasterTeam'),
+      ),
+    ).thenThrow(tooOld);
+    await tester.pumpWidget(wrap(container()));
+    await tester.pumpAndSettle();
+
+    final join = find.widgetWithText(FilledButton, 'Join Team');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Invite Code'),
+      'ABCD2345',
+    );
+    await tester.tap(join);
+    await tester.pumpAndSettle();
+    expect(find.text('Invalid invite code'), findsOneWidget);
+    expect(tester.widget<FilledButton>(join).onPressed, isNotNull);
+
+    await openCreateTab(tester);
+    final create = find.widgetWithText(FilledButton, 'Create Team');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Team Number'),
+      '254',
+    );
+    await tester.tap(create);
+    await tester.pumpAndSettle();
+    expect(find.text(tooOld.message), findsOneWidget);
+    expect(tester.widget<FilledButton>(create).onPressed, isNotNull);
+  });
+
   group('invite code', () {
     const tooShort = 'That code is too short. Invite codes have 8 characters';
 
@@ -207,19 +253,12 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    void verifyJoined(String code, int times) => times == 0
-        ? verifyNever(
-            mockTeamRepository.joinTeamByCode(
-              inviteCode: anyNamed('inviteCode'),
-              userId: anyNamed('userId'),
-            ),
-          )
-        : verify(
-            mockTeamRepository.joinTeamByCode(
-              inviteCode: code,
-              userId: anyNamed('userId'),
-            ),
-          ).called(times);
+    void verifyNotSent() => verifyNever(
+      mockTeamRepository.joinTeamByCode(
+        inviteCode: anyNamed('inviteCode'),
+        userId: anyNamed('userId'),
+      ),
+    );
 
     testWidgets('the hint gives the real length', (tester) async {
       await tester.pumpWidget(wrap(container()));
@@ -232,7 +271,7 @@ void main() {
     ) async {
       await join(tester, 'ABC12');
       expect(find.text(tooShort), findsOneWidget);
-      verifyJoined('ABC12', 0);
+      verifyNotSent();
 
       await tester.enterText(
         find.widgetWithText(TextField, 'Invite Code'),
@@ -245,11 +284,15 @@ void main() {
     testWidgets('an empty code shows a message', (tester) async {
       await join(tester, ' ');
       expect(find.text('Enter an invite code'), findsOneWidget);
-      verifyJoined('', 0);
+      verifyNotSent();
     });
 
-    for (final code in ['OLD123', 'ABCD2345']) {
-      testWidgets('${code.length} characters are sent to the server', (
+    // The server does not trim the code, so the app must.
+    for (final (typed, sent) in [
+      ('OLD123 ', 'OLD123'),
+      ('ABCD2345', 'ABCD2345'),
+    ]) {
+      testWidgets('${sent.length} characters are sent to the server', (
         tester,
       ) async {
         when(
@@ -258,8 +301,10 @@ void main() {
             userId: anyNamed('userId'),
           ),
         ).thenAnswer((_) async => null);
-        await join(tester, code);
-        verifyJoined(code, 1);
+        await join(tester, typed);
+        verify(
+          mockTeamRepository.joinTeamByCode(inviteCode: sent, userId: 'alice'),
+        ).called(1);
       });
     }
   });
