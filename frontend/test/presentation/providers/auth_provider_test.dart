@@ -208,6 +208,36 @@ void main() {
     expect(container.read(isTeamAdminProvider), isFalse);
   });
 
+  test('a profile that arrives after the session ended is dropped', () async {
+    final users = StreamController<User?>();
+    addTearDown(users.close);
+    final profile = Completer<UserProfile?>();
+    when(authRepository.authStateChanges).thenAnswer((_) => users.stream);
+    when(
+      authRepository.getCurrentUserProfile(),
+    ).thenAnswer((_) => profile.future);
+    container.read(authProvider);
+    users.add(firebaseUser);
+    await pumpEventQueue();
+
+    when(authRepository.currentUser).thenReturn(null);
+    users.add(null);
+    await pumpEventQueue();
+    profile.complete(
+      UserProfile(
+        id: 'alice',
+        email: 'alice@x.org',
+        currentTeamId: 'teamA',
+        teamMemberships: const {'teamA': 'admin'},
+        createdAt: DateTime(2026, 1, 1),
+      ),
+    );
+    await pumpEventQueue();
+
+    expect(state().status, AuthStatus.unauthenticated);
+    expect(state().currentTeamId, isNull);
+  });
+
   group('signOut', () {
     test('clears the user and the team', () async {
       await openInTeamA();
@@ -429,6 +459,101 @@ void main() {
       });
     }
 
+    // The server already added the person. A loading or error status here
+    // would close the sheet, or even show the login screen.
+    for (final (name, role, call)
+        in <(String, String, Future<void> Function())>[
+          ('joinTeamInApp', 'member', () => notifier().joinTeamInApp('CODE')),
+          ('createTeamInApp', 'admin', () => notifier().createTeamInApp('254')),
+        ]) {
+      test('$name opens the team if the profile cannot be read', () async {
+        await openSettings();
+        serverAnswers(() async {
+          when(
+            authRepository.getCurrentUserProfile(),
+          ).thenAnswer((_) async => throw firestoreError('unavailable'));
+          return team('teamB');
+        });
+        tokenLists({'teamA': 'admin', 'teamB': role});
+
+        await call();
+
+        expect(seen.toSet(), {AuthStatus.authenticated});
+        expect(state().userId, 'alice');
+        expect(state().currentTeamId, 'teamB');
+        expect(state().teamMemberships, {'teamA': 'admin', 'teamB': role});
+      });
+    }
+
+    test('a tap on another team during a join wins', () async {
+      await openSettings();
+      final answer = Completer<Team>();
+      serverAnswers(() => answer.future);
+      when(
+        teamRepository.getTeam('teamC'),
+      ).thenAnswer((_) async => team('teamC'));
+
+      final joined = notifier().joinTeamInApp('CODE');
+      await notifier().switchTeam('teamC');
+      clearInteractions(authRepository);
+      serverProfile(
+        currentTeamId: 'teamB',
+        memberships: {'teamA': 'admin', 'teamB': 'member', 'teamC': 'member'},
+      );
+      tokenLists({'teamA': 'admin', 'teamB': 'member', 'teamC': 'member'});
+      answer.complete(team('teamB'));
+      await joined;
+
+      expect(state().currentTeamId, 'teamC');
+      expect(state().teamMemberships, contains('teamB'));
+      // The server made teamB the active team, so a restart would open it.
+      verify(authRepository.updateCurrentTeamId('teamC')).called(1);
+      verifyNever(authRepository.updateCurrentTeamId('teamB'));
+    });
+
+    // The profile still names the old team if its read began before the tap.
+    test('a slow profile does not undo a tap on another team', () async {
+      await openSettings();
+      serverAnswers(() async => team('teamB'));
+      tokenLists({'teamB': 'member'});
+      final profile = Completer<UserProfile?>();
+      when(
+        authRepository.getCurrentUserProfile(),
+      ).thenAnswer((_) => profile.future);
+
+      final joined = notifier().joinTeamInApp('CODE');
+      await pumpEventQueue();
+      await notifier().switchTeam('teamC');
+      profile.complete(
+        UserProfile(
+          id: 'alice',
+          email: 'alice@x.org',
+          currentTeamId: 'teamA',
+          teamMemberships: const {'teamA': 'admin', 'teamB': 'member'},
+          createdAt: DateTime(2026, 1, 1),
+        ),
+      );
+      await joined;
+
+      expect(state().currentTeamId, 'teamC');
+    });
+
+    test('a sign-out during a join wins', () async {
+      await openSettings();
+      final answer = Completer<Team>();
+      serverAnswers(() => answer.future);
+      tokenLists({'teamB': 'member'});
+
+      final joined = notifier().joinTeamInApp('CODE');
+      await notifier().signOut();
+      serverProfile(currentTeamId: 'teamB', memberships: {'teamB': 'member'});
+      answer.complete(team('teamB'));
+      await joined;
+
+      expect(state().status, AuthStatus.unauthenticated);
+      expect(state().currentTeamId, isNull);
+    });
+
     test('a slow stale-token check does not hold up a join', () async {
       when(
         authService.refreshStaleClaims(any),
@@ -543,6 +668,97 @@ void main() {
       await pumpEventQueue();
       expect(state().status, AuthStatus.authenticated);
       expect(state().currentTeamId, 'teamB');
+    });
+
+    group('with a second tap before the first answer', () {
+      late Map<String, Completer<Team?>> answers;
+
+      Future<void> openInThreeTeams() async {
+        serverProfile(
+          currentTeamId: 'teamA',
+          memberships: {'teamA': 'admin', 'teamB': 'member', 'teamC': 'member'},
+        );
+        await open();
+        answers = {'teamB': Completer(), 'teamC': Completer()};
+        for (final MapEntry(:key, :value) in answers.entries) {
+          when(teamRepository.getTeam(key)).thenAnswer((_) => value.future);
+        }
+      }
+
+      for (final order in [
+        ['teamB', 'teamC'],
+        ['teamC', 'teamB'],
+      ]) {
+        test('the last tap wins if ${order.first} answers first', () async {
+          await openInThreeTeams();
+          final first = notifier().switchTeam('teamB');
+          final second = notifier().switchTeam('teamC');
+          for (final id in order) {
+            answers[id]!.complete(team(id));
+            await pumpEventQueue();
+          }
+          await Future.wait([first, second]);
+
+          expect(state().currentTeamId, 'teamC');
+          // A restart must open the same team.
+          verify(authRepository.updateCurrentTeamId('teamC')).called(1);
+          verifyNever(authRepository.updateCurrentTeamId('teamB'));
+        });
+      }
+
+      test('a refusal of the first team is not reported', () async {
+        await openInThreeTeams();
+        final first = notifier().switchTeam('teamB');
+        final second = notifier().switchTeam('teamC');
+        answers['teamB']!.completeError(firestoreError('permission-denied'));
+        answers['teamC']!.complete(team('teamC'));
+
+        await Future.wait([first, second]);
+        expect(state().currentTeamId, 'teamC');
+      });
+    });
+
+    // Otherwise a scout who keeps tapping never gets there.
+    testWidgets('a second tap on the same team does not wait longer', (
+      tester,
+    ) async {
+      serverProfile(
+        currentTeamId: 'teamA',
+        memberships: {'teamA': 'admin', 'teamB': 'member'},
+      );
+      when(
+        authRepository.authStateChanges,
+      ).thenAnswer((_) => Stream.value(firebaseUser));
+      container.read(authProvider);
+      await tester.pump();
+      when(
+        teamRepository.getTeam('teamB'),
+      ).thenAnswer((_) => Completer<Team?>().future);
+
+      unawaited(notifier().switchTeam('teamB'));
+      await tester.pump(const Duration(seconds: 3));
+      unawaited(notifier().switchTeam('teamB'));
+      await tester.pump(const Duration(seconds: 2));
+      expect(state().currentTeamId, 'teamB');
+
+      await tester.pump(const Duration(seconds: 3));
+      expect(state().currentTeamId, 'teamB');
+      verify(authRepository.updateCurrentTeamId('teamB')).called(1);
+    });
+
+    test('a sign-out before the answer wins', () async {
+      await openInTwoTeams();
+      final answer = Completer<Team?>();
+      when(teamRepository.getTeam('teamB')).thenAnswer((_) => answer.future);
+
+      final switched = notifier().switchTeam('teamB');
+      await notifier().signOut();
+      answer.complete(team('teamB'));
+      await switched;
+
+      expect(state().status, AuthStatus.unauthenticated);
+      expect(state().currentTeamId, isNull);
+      verifyNever(authRepository.updateCurrentTeamId(any));
     });
 
     test('a restart that is still offline opens the new team', () async {

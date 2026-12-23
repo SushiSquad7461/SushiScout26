@@ -52,6 +52,12 @@ final teamRepositoryProvider = Provider<TeamRepository>((ref) {
 class AuthNotifier extends Notifier<AuthState> {
   StreamSubscription<User?>? _authSub;
 
+  /// The team of the switch that still waits for its answer.
+  String? _switchingTo;
+
+  /// Counts the taps that change the active team: a switch, a join, a create.
+  int _teamTaps = 0;
+
   @override
   AuthState build() {
     _initAuthListener();
@@ -76,11 +82,14 @@ class AuthNotifier extends Notifier<AuthState> {
   }
 
   Future<void> _loadUserProfile() async {
+    final authRepo = ref.read(authRepositoryProvider);
+    final firebaseUser = authRepo.currentUser;
+    // A late answer must not bring back a session that ended.
+    bool sessionEnded() => authRepo.currentUser?.uid != firebaseUser?.uid;
     try {
-      final authRepo = ref.read(authRepositoryProvider);
-      final firebaseUser = authRepo.currentUser;
       final profile = await authRepo.getCurrentUserProfile();
-      
+      if (sessionEnded()) return;
+
       if (profile == null) {
         state = AuthState(
           status: AuthStatus.needsTeamSelection,
@@ -105,7 +114,8 @@ class AuthNotifier extends Notifier<AuthState> {
       }
       
       final team = await _readTeam(profile.currentTeamId!);
-      
+      if (sessionEnded()) return;
+
       state = AuthState(
         status: AuthStatus.authenticated,
         userId: profile.id,
@@ -119,6 +129,7 @@ class AuthNotifier extends Notifier<AuthState> {
       // Not awaited: this uses the network, and the app must open without it.
       unawaited(_refreshStaleClaims(profile.teamMemberships));
     } catch (e) {
+      if (sessionEnded()) return;
       state = AuthState(
         status: AuthStatus.error,
         errorMessage: e.toString(),
@@ -348,11 +359,24 @@ class AuthNotifier extends Notifier<AuthState> {
   /// surface errors inline and must not tear the settings modal down via a
   /// global status flip. On failure the exception propagates and state is left
   /// unchanged (identity + previous active team preserved).
+  ///
+  /// The last tap wins: a later switch or a sign-out drops this one.
   Future<void> switchTeam(String teamId) async {
     final userId = state.userId;
     if (userId == null) return;
+    _teamTaps++;
+    _switchingTo = teamId;
+    bool dropped() => _switchingTo != teamId || state.userId != userId;
 
-    final team = await _readTeam(teamId);
+    final Team? team;
+    try {
+      team = await _readTeam(teamId);
+    } catch (_) {
+      if (dropped()) return;
+      rethrow;
+    }
+    if (dropped()) return;
+    _switchingTo = null;
 
     state = state.copyWith(
       currentTeamId: teamId,
@@ -376,7 +400,7 @@ class AuthNotifier extends Notifier<AuthState> {
   }
 
   /// Joins a team from inside the authenticated app. Same work as [joinTeam]
-  /// (callable -> wait for claim -> reload profile) but deliberately never
+  /// (callable -> wait for claim -> reload memberships) but deliberately never
   /// sets `status = loading`/`error`: the caller is the settings sheet, a
   /// modal over the dashboard, and AuthWrapper swaps the whole screen to a
   /// spinner whenever status is loading — which would tear the sheet down.
@@ -385,6 +409,7 @@ class AuthNotifier extends Notifier<AuthState> {
   Future<void> joinTeamInApp(String inviteCode) async {
     final userId = state.userId;
     if (userId == null) throw const AuthException('Not signed in');
+    final tap = ++_teamTaps;
 
     final teamRepo = ref.read(teamRepositoryProvider);
     final team = await teamRepo.joinTeamByCode(
@@ -393,12 +418,7 @@ class AuthNotifier extends Notifier<AuthState> {
     );
     if (team == null) throw const AuthException('Could not join team');
 
-    await waitForTeamClaim(
-      fetchClaims: ref.read(authServiceProvider).forceRefreshClaims,
-      expectedTeamId: team.id,
-    );
-    await _loadUserProfile();
-    await switchTeam(team.id);
+    await _openNewTeam(team.id, role: 'member', userId: userId, tap: tap);
   }
 
   /// Creates a team from inside the authenticated app. See [joinTeamInApp]
@@ -407,16 +427,50 @@ class AuthNotifier extends Notifier<AuthState> {
   Future<void> createTeamInApp(String name) async {
     final userId = state.userId;
     if (userId == null) throw const AuthException('Not signed in');
+    final tap = ++_teamTaps;
 
     final teamRepo = ref.read(teamRepositoryProvider);
     final team = await teamRepo.createTeam(name: name, createdBy: userId);
 
+    await _openNewTeam(team.id, role: 'admin', userId: userId, tap: tap);
+  }
+
+  /// Switches to a team that the server just added [userId] to as [role].
+  Future<void> _openNewTeam(
+    String teamId, {
+    required String role,
+    required String userId,
+    required int tap,
+  }) async {
     await waitForTeamClaim(
       fetchClaims: ref.read(authServiceProvider).forceRefreshClaims,
-      expectedTeamId: team.id,
+      expectedTeamId: teamId,
     );
-    await _loadUserProfile();
-    await switchTeam(team.id);
+
+    // Not _loadUserProfile: it also changes the active team, and it sets an
+    // error status if the read fails.
+    Map<String, String>? memberships;
+    try {
+      final profile = await ref
+          .read(authRepositoryProvider)
+          .getCurrentUserProfile();
+      memberships = profile?.teamMemberships;
+    } catch (e) {
+      Loggers.auth.w('Could not reload the team memberships', error: e);
+    }
+    if (state.userId != userId) return;
+    state = state.copyWith(
+      teamMemberships: {teamId: role, ...memberships ?? state.teamMemberships},
+    );
+
+    final current = state.currentTeamId;
+    if (tap != _teamTaps && current != null) {
+      // A later tap wins. The server made the new team the active one, so
+      // store the choice again.
+      _storeActiveTeam(current);
+      return;
+    }
+    await switchTeam(teamId);
   }
 
   void clearError() {
