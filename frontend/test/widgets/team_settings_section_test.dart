@@ -291,10 +291,10 @@ void main() {
     await tester.pumpWidget(wrap(c));
     await tester.pumpAndSettle();
 
-    // The server does not trim the code, so the app must.
+    // The server does not remove spaces from the code, so the app must.
     await tester.enterText(
       find.widgetWithText(TextField, 'invite code'),
-      ' JOINME ',
+      ' JOIN ME ',
     );
     await tester.tap(find.widgetWithText(FilledButton, 'join'));
     await tester.pumpAndSettle();

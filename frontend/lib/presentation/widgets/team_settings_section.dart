@@ -314,6 +314,9 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
               child: TextField(
                 controller: _joinCtrl,
                 textCapitalization: TextCapitalization.characters,
+                inputFormatters: [
+                  FilteringTextInputFormatter.deny(RegExp(r'\s')),
+                ],
                 decoration: const InputDecoration(
                   labelText: 'invite code',
                   isDense: true,

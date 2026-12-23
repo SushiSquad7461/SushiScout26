@@ -291,10 +291,12 @@ void main() {
     for (final (typed, sent) in [
       ('OLD123 ', 'OLD123'),
       ('ABCD2345', 'ABCD2345'),
+      // Pasted from a chat. The length limit counted the spaces, so the last
+      // characters were lost.
+      (' ABCD2345', 'ABCD2345'),
+      ('ABCD 2345 ', 'ABCD2345'),
     ]) {
-      testWidgets('${sent.length} characters are sent to the server', (
-        tester,
-      ) async {
+      testWidgets('"$typed" is sent to the server as $sent', (tester) async {
         when(
           mockTeamRepository.joinTeamByCode(
             inviteCode: anyNamed('inviteCode'),
