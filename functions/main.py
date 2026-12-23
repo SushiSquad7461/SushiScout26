@@ -1,6 +1,7 @@
 """Main entry point for Firebase Cloud Functions."""
 
 import http.client as _http_client
+import json
 import random
 import re
 import secrets
@@ -403,11 +404,26 @@ def _generate_invite_code() -> str:
     return ''.join(secrets.choice(chars) for _ in range(8))
 
 
+_MAX_CLAIMS_LENGTH = 1000
+
+
 def _set_team_claims(uid: str, memberships: dict) -> None:
     """Mirror a user's team memberships into their auth token. The claim is
     the ONLY membership signal Firestore rules trust, and it is written only
     here (server-side) — clients cannot forge it."""
-    fb_auth.set_custom_user_claims(uid, {'teams': memberships})
+    # Auth rejects a claim over 1000 characters, which is about 30 teams. Drop
+    # the teams that do not fit instead of failing: otherwise a member could
+    # create that many teams, and nobody could remove them from this one.
+    memberships = dict(memberships)
+    while len(json.dumps({'teams': memberships})) > _MAX_CLAIMS_LENGTH:
+        dropped, _ = memberships.popitem()
+        logger.warn(f"Claim for {uid} is full; left out team {dropped}")
+    try:
+        fb_auth.set_custom_user_claims(uid, {'teams': memberships})
+    except fb_auth.UserNotFoundError:
+        # The account was deleted, so it holds no claim. An admin must still
+        # be able to remove that member from the team.
+        logger.info(f"No account for {uid}; no claim to update")
 
 
 def _user_memberships(db, uid: str) -> dict:
@@ -415,6 +431,23 @@ def _user_memberships(db, uid: str) -> dict:
     if not snap.exists:
         return {}
     return dict((snap.to_dict() or {}).get('teamMemberships') or {})
+
+
+def _sync_team_claims(db, uid: str) -> None:
+    """Set a user's claim to the memberships stored in their user document.
+
+    Call this after the write commits. It reads the document again after it
+    sets the claim, and repeats if the memberships changed in between. Without
+    that check, a create or join that overlaps a removal could write its older
+    list last, and give the removed team back."""
+    memberships = _user_memberships(db, uid)
+    for _ in range(5):
+        _set_team_claims(uid, memberships)
+        latest = _user_memberships(db, uid)
+        if latest == memberships:
+            return
+        memberships = latest
+    logger.warn(f"Memberships of {uid} kept changing while the claim was set")
 
 
 @https_fn.on_call()
@@ -437,8 +470,6 @@ def create_team(req: https_fn.CallableRequest) -> dict:
     team_ref = db.collection('teams').document()
     team_id = team_ref.id
     now = firestore.SERVER_TIMESTAMP
-    memberships = _user_memberships(db, uid)
-    memberships[team_id] = 'admin'
 
     batch = db.batch()
     batch.set(team_ref, {
@@ -447,11 +478,13 @@ def create_team(req: https_fn.CallableRequest) -> dict:
     })
     batch.set(team_ref.collection('members').document(uid),
               {'role': 'admin', 'userId': uid, 'joinedAt': now})
+    # merge=True merges the nested map, so this adds one entry. Do not write
+    # the whole map: a stale copy would restore a team the user just left.
     batch.set(db.collection('users').document(uid),
-              {'currentTeamId': team_id, 'teamMemberships': memberships}, merge=True)
+              {'currentTeamId': team_id, 'teamMemberships': {team_id: 'admin'}}, merge=True)
     batch.commit()
 
-    _set_team_claims(uid, memberships)
+    _sync_team_claims(db, uid)
     return {'teamId': team_id, 'name': name, 'inviteCode': invite_code,
             'createdBy': uid, 'isMasterTeam': is_master, 'memberCount': 1}
 
@@ -480,21 +513,37 @@ def join_team(req: https_fn.CallableRequest) -> dict:
     if member_ref.get().exists:
         raise https_fn.HttpsError(https_fn.FunctionsErrorCode.ALREADY_EXISTS, "Already a member of this team")
 
-    memberships = _user_memberships(db, uid)
-    memberships[team_id] = 'member'
-
     batch = db.batch()
     batch.set(member_ref, {'role': 'member', 'userId': uid, 'joinedAt': firestore.SERVER_TIMESTAMP})
     batch.update(team_ref, {'memberCount': firestore.Increment(1)})
+    # A removed member who has the new code was invited back.
+    batch.delete(team_ref.collection('removedMembers').document(uid))
     batch.set(db.collection('users').document(uid),
-              {'currentTeamId': team_id, 'teamMemberships': memberships}, merge=True)
+              {'currentTeamId': team_id, 'teamMemberships': {team_id: 'member'}}, merge=True)
     batch.commit()
 
-    _set_team_claims(uid, memberships)
+    _sync_team_claims(db, uid)
     return {'teamId': team_id, 'name': team.get('name'), 'inviteCode': code,
             'createdBy': team.get('createdBy'),
             'isMasterTeam': team.get('isMasterTeam', False),
             'memberCount': team.get('memberCount', 0) + 1}
+
+
+def _user_without_team(user_snap, team_id: str) -> dict:
+    """The write that takes one team out of a user document. Use merge=True.
+
+    The team's entry needs an explicit DELETE_FIELD. A merge write combines
+    nested maps, so writing back a map without the team keeps the stored
+    entry, and the next create_team or join_team puts it in the claim again."""
+    user = (user_snap.to_dict() or {}) if user_snap.exists else {}
+    current = user.get('currentTeamId')
+    if current == team_id:
+        others = (t for t in user.get('teamMemberships') or {} if t != team_id)
+        current = next(others, None)
+    return {
+        'currentTeamId': current,
+        'teamMemberships': {team_id: firestore.DELETE_FIELD},
+    }
 
 
 @https_fn.on_call()
@@ -524,22 +573,17 @@ def leave_team(req: https_fn.CallableRequest) -> dict:
             raise https_fn.HttpsError(https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
                                       "The last admin cannot leave the team")
 
-    user_snap = db.collection('users').document(uid).get()
-    user_data = user_snap.to_dict() or {} if user_snap.exists else {}
-    memberships = dict(user_data.get('teamMemberships') or {})
-    memberships.pop(team_id, None)
-    current = user_data.get('currentTeamId')
-    new_current = current if current != team_id else next(iter(memberships), None)
+    user_ref = db.collection('users').document(uid)
+    user_update = _user_without_team(user_ref.get(), team_id)
 
     batch = db.batch()
     batch.delete(member_ref)
     batch.update(team_ref, {'memberCount': firestore.Increment(-1)})
-    batch.set(db.collection('users').document(uid),
-              {'currentTeamId': new_current, 'teamMemberships': memberships}, merge=True)
+    batch.set(user_ref, user_update, merge=True)
     batch.commit()
 
-    _set_team_claims(uid, memberships)
-    return {'success': True, 'currentTeamId': new_current}
+    _sync_team_claims(db, uid)
+    return {'success': True, 'currentTeamId': user_update['currentTeamId']}
 
 
 def _unique_invite_code(db) -> str:
@@ -622,6 +666,140 @@ def _is_team_admin(auth_token: dict | None, team_id: str) -> bool:
     if not isinstance(teams, dict):
         return False
     return teams.get(team_id) == 'admin'
+
+
+def _is_admin_record(member_snap) -> bool:
+    """True if a team member document names a current admin."""
+    return member_snap.exists and (member_snap.to_dict() or {}).get('role') == 'admin'
+
+
+def _require_admin_of_team(req: https_fn.CallableRequest) -> str:
+    """The request's teamId, once the caller is proven to be its admin.
+
+    A claim can be up to an hour older than the membership, so this checks
+    the member document too."""
+    if not req.auth:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.UNAUTHENTICATED, "Must be authenticated")
+
+    team_id = (req.data or {}).get('teamId')
+    if not isinstance(team_id, str) or not team_id:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Missing teamId")
+
+    if not _is_team_admin(req.auth.token, team_id) or not _is_admin_record(
+            get_db().collection('teams').document(team_id)
+            .collection('members').document(req.auth.uid).get()):
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+            "Only a team admin can manage members")
+    return team_id
+
+
+@https_fn.on_call()
+def list_team_members(req: https_fn.CallableRequest) -> dict:
+    """List a team's members with names. Admin-only.
+
+    Member documents hold only a user id and a role, and a client can read
+    only its own user document. The names and email addresses come from
+    Firebase Auth, so this must not be open to plain members."""
+    team_id = _require_admin_of_team(req)
+    docs = get_db().collection('teams').document(team_id).collection('members').get()
+    roles = {doc.id: (doc.to_dict() or {}).get('role') or 'member' for doc in docs}
+
+    accounts = {}
+    uids = list(roles)
+    for start in range(0, len(uids), 100):  # get_users accepts at most 100
+        found = fb_auth.get_users(
+            [fb_auth.UidIdentifier(uid) for uid in uids[start:start + 100]])
+        accounts.update({user.uid: user for user in found.users})
+
+    members = [{
+        'userId': uid,
+        'role': role,
+        'displayName': getattr(accounts.get(uid), 'display_name', None) or '',
+        'email': getattr(accounts.get(uid), 'email', None) or '',
+    } for uid, role in roles.items()]
+    members.sort(key=lambda m: (
+        m['role'] != 'admin', (m['displayName'] or m['email']).lower()))
+    return {'members': members}
+
+
+@https_fn.on_call()
+def remove_team_member(req: https_fn.CallableRequest) -> dict:
+    """Remove another person from a team. Admin-only.
+
+    Deleting the member document is not enough, because three things could
+    let the person back in:
+      - The invite code. They know it, so the same transaction changes it.
+      - Their claim. It is updated here, but a token they already hold stays
+        valid for up to an hour. The `removedMembers` marker makes the rules
+        refuse that token's writes, and its reads of the new invite code.
+      - The entry in their user document. See _user_without_team."""
+    team_id = _require_admin_of_team(req)
+    user_id = req.data.get('userId')
+    if not isinstance(user_id, str) or not user_id or '/' in user_id:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Missing or invalid userId")
+    if user_id == req.auth.uid:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+            "You can't remove yourself from the team")
+
+    db = get_db()
+    team_ref = db.collection('teams').document(team_id)
+    caller_ref = team_ref.collection('members').document(req.auth.uid)
+    member_ref = team_ref.collection('members').document(user_id)
+    user_ref = db.collection('users').document(user_id)
+    new_code = _unique_invite_code(db)
+
+    def check_removable(member_snap) -> None:
+        if not member_snap.exists:
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.NOT_FOUND,
+                "That person is not in this team")
+        if _is_admin_record(member_snap):
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+                "A team admin can't be removed")
+
+    @firestore.transactional
+    def remove(transaction) -> None:
+        caller_snap = caller_ref.get(transaction=transaction)
+        member_snap = member_ref.get(transaction=transaction)
+        user_snap = user_ref.get(transaction=transaction)
+        if not _is_admin_record(caller_snap):
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                "Only a team admin can manage members")
+        check_removable(member_snap)
+
+        now = firestore.SERVER_TIMESTAMP
+        transaction.delete(member_ref)
+        transaction.set(team_ref.collection('removedMembers').document(user_id),
+                        {'removedAt': now, 'removedBy': req.auth.uid})
+        transaction.update(team_ref, {
+            'memberCount': firestore.Increment(-1),
+            'inviteCode': new_code,
+            'updatedAt': now,
+        })
+        transaction.set(user_ref, _user_without_team(user_snap, team_id), merge=True)
+
+    check_removable(member_ref.get())
+
+    # Take the claim away first. If this call fails, nothing changed and the
+    # admin can try again. In the other order, a failure would leave a person
+    # who is no longer listed but still has access.
+    remaining = _user_memberships(db, user_id)
+    remaining.pop(team_id, None)
+    _set_team_claims(user_id, remaining)
+    try:
+        remove(db.transaction())
+    finally:
+        _sync_team_claims(db, user_id)
+
+    logger.info(f"User {user_id} removed from team {team_id} by {req.auth.uid}")
+    return {'success': True, 'inviteCode': new_code}
 
 
 def _claim_sheet_for_team(db, team_id: str, sheet_id: str) -> bool:

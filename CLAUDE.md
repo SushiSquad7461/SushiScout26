@@ -104,6 +104,12 @@ match list and the connection-status widgets share this subscription.
   Without this call, the new claim is not yet in the token.
 - The provider chain `activeTeamIdProvider` → `currentTeamIdProvider` →
   `FirestoreRepository(teamId:)` filters every query by team.
+- **A membership write changes one entry only.** `set(..., merge=True)`
+  merges nested maps, so a team that is absent from the new map stays in
+  `users/{uid}.teamMemberships`. `leave_team` had this bug: the next
+  `create_team` or `join_team` put the old team in the claim again. To
+  remove an entry, use `DELETE_FIELD` (`_user_without_team`). After the
+  commit, call `_sync_team_claims`.
 - `switchTeam` needs no token refresh. The claim already lists every
   team the user belongs to. The active team is separate state.
 - Event ids are composite: `{teamId}_{eventCode}`
@@ -122,6 +128,24 @@ match list and the connection-status widgets share this subscription.
   invite code, an already-member check, a last-admin check), writes the
   membership through the Admin SDK, then sets the `{teams: ...}` custom
   claim. See "Auth & Team Isolation" above.
+- `remove_team_member` — an admin-only callable that removes another
+  person. It does not remove an admin. To delete the member document is
+  not sufficient, so do not simplify these three steps:
+  - It changes the invite code in the same transaction, because the
+    removed person knows the current code.
+  - It writes `teams/{teamId}/removedMembers/{uid}`. A token stays valid
+    for up to one hour after the claim changes. `isActiveMember` in
+    `firestore.rules` checks this marker, and refuses the old token.
+    `join_team` deletes the marker when the person joins again.
+  - It reduces the claim before the commit. If that call fails, the person
+    stays in the list and the admin can try again.
+
+  For up to one hour, an old token can still read `matches` and `events`.
+  The rules do not check the marker there, because the match list is a
+  query.
+- `list_team_members` — an admin-only callable that returns the names,
+  email addresses, and roles of a team's members. Do not open it to plain
+  members, because it returns email addresses.
 - `regenerate_invite_code` — an admin-only callable that rotates a
   team's invite code. **The whole `teams/{teamId}` document is
   server-authoritative:** rules deny every client update to it. This

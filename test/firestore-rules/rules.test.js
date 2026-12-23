@@ -438,3 +438,73 @@ describe('match document ids are bound to the owning team', () => {
     );
   });
 });
+
+// ---------------------------------------------------------------------------
+// remove_team_member: a removed member's token stays valid for up to an hour
+// ---------------------------------------------------------------------------
+
+describe('a removed member is refused while their old token is still valid', () => {
+  // The claim still names teamA, exactly like a token minted before removal.
+  const removed = () =>
+    testEnv.authenticatedContext('mem', { teams: { teamA: 'member', teamB: 'member' } }).firestore();
+  const stillMember = () =>
+    testEnv.authenticatedContext('other', { teams: { teamA: 'member' } }).firestore();
+
+  const match = { eventId: 'teamA_2026casf', teamId: 'teamA', isDeleted: false };
+
+  beforeEach(async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'teams/teamA'), { name: '254', inviteCode: 'NEWCODE1' });
+      await setDoc(doc(db, 'teams/teamA/members/other'), { role: 'member' });
+      await setDoc(doc(db, 'teams/teamA/removedMembers/mem'), { removedBy: 'adm' });
+      await setDoc(doc(db, 'teamSettings/teamA'), { defaultEventCode: '2026casf' });
+      await setDoc(doc(db, 'events/teamA_2026casf'), { teamId: 'teamA' });
+      await setDoc(doc(db, 'matches/teamA_2026casf_qm1_254'), match);
+    });
+  });
+
+  // With the new code they could call join_team and undo the removal.
+  test('cannot read the new invite code or the member list', async () => {
+    await assertFails(getDoc(doc(removed(), 'teams/teamA')));
+    await assertFails(getDoc(doc(removed(), 'teams/teamA/members/other')));
+  });
+
+  test('cannot create, change, or delete match reports', async () => {
+    const ref = doc(removed(), 'matches/teamA_2026casf_qm1_254');
+    await assertFails(setDoc(doc(removed(), 'matches/teamA_2026casf_qm2_254'), match));
+    await assertFails(updateDoc(ref, { isDeleted: true }));
+    await assertFails(deleteDoc(ref));
+  });
+
+  test('cannot create, change, or delete events', async () => {
+    const ref = doc(removed(), 'events/teamA_2026casf');
+    await assertFails(setDoc(doc(removed(), 'events/teamA_2026wasno'), { teamId: 'teamA' }));
+    await assertFails(updateDoc(ref, { name: 'x' }));
+    await assertFails(deleteDoc(ref));
+  });
+
+  test('cannot read or change team settings', async () => {
+    await assertFails(getDoc(doc(removed(), 'teamSettings/teamA')));
+    await assertFails(updateDoc(doc(removed(), 'teamSettings/teamA'), { defaultEventCode: 'x' }));
+  });
+
+  test('cannot delete their own removal marker', async () => {
+    await assertFails(deleteDoc(doc(removed(), 'teams/teamA/removedMembers/mem')));
+  });
+
+  test('keeps access to their other team', async () => {
+    await assertSucceeds(
+      setDoc(doc(removed(), 'matches/teamB_2026casf_qm1_254'), {
+        eventId: 'teamB_2026casf', teamId: 'teamB', isDeleted: false,
+      })
+    );
+  });
+
+  test('does not affect the rest of the team', async () => {
+    await assertSucceeds(getDoc(doc(stillMember(), 'teams/teamA')));
+    await assertSucceeds(
+      updateDoc(doc(stillMember(), 'matches/teamA_2026casf_qm1_254'), { isDeleted: true })
+    );
+  });
+});

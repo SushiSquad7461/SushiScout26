@@ -209,8 +209,8 @@ competition.
 - Team membership is **server-authoritative**. A Cloud Function validates
   each join request and mints a signed auth claim. Firestore rules trust
   only that claim. A client cannot grant itself membership.
-- A team admin can manage team settings and can regenerate the invite
-  code.
+- A team admin can manage team settings, can regenerate the invite code,
+  and can remove a member. A removal also changes the invite code.
 
 ### Offline Support
 

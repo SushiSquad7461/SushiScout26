@@ -219,4 +219,32 @@ class MockTeamRepository extends _i1.Mock implements _i3.TeamRepository {
             ),
           )
           as _i4.Future<String>);
+
+  @override
+  _i4.Future<List<_i2.TeamMember>> listMembers(String? teamId) =>
+      (super.noSuchMethod(
+            Invocation.method(#listMembers, [teamId]),
+            returnValue: _i4.Future<List<_i2.TeamMember>>.value(
+              <_i2.TeamMember>[],
+            ),
+            returnValueForMissingStub: _i4.Future<List<_i2.TeamMember>>.value(
+              <_i2.TeamMember>[],
+            ),
+          )
+          as _i4.Future<List<_i2.TeamMember>>);
+
+  @override
+  _i4.Future<void> removeMember({
+    required String? teamId,
+    required String? userId,
+  }) =>
+      (super.noSuchMethod(
+            Invocation.method(#removeMember, [], {
+              #teamId: teamId,
+              #userId: userId,
+            }),
+            returnValue: _i4.Future<void>.value(),
+            returnValueForMissingStub: _i4.Future<void>.value(),
+          )
+          as _i4.Future<void>);
 }

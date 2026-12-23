@@ -5,6 +5,7 @@ import '../../data/models/team.dart';
 import '../../core/validation/form_validators.dart';
 import '../providers/auth_provider.dart';
 import '../theme/app_theme.dart';
+import 'team_members_list.dart';
 
 /// "Team" section of the settings sheet: shows the active team + invite code,
 /// lists all teams the user belongs to (tap to switch), and lets the user join
@@ -251,6 +252,15 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
               ],
             ),
           ),
+          // Collapsed by default: a full team is a long list, and the tile
+          // loads the names only when the admin opens it.
+          if (isAdmin)
+            ExpansionTile(
+              key: ValueKey('members-${current.id}'),
+              tilePadding: EdgeInsets.zero,
+              title: const Text('manage members'),
+              children: [TeamMembersList(teamId: current.id)],
+            ),
           const SizedBox(height: AppTheme.spacingMd),
         ],
 

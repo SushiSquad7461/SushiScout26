@@ -432,3 +432,10 @@ final userTeamsProvider = FutureProvider.autoDispose<List<Team>>((ref) async {
   ref.watch(currentTeamIdProvider); // refresh when the active team changes
   return ref.read(teamRepositoryProvider).getUserTeams(userId);
 });
+
+/// The people in one team, for the admin's member list. The server refuses
+/// this call for plain members, so only an admin's UI may watch it.
+final teamMembersProvider =
+    FutureProvider.autoDispose.family<List<TeamMember>, String>(
+  (ref, teamId) => ref.read(teamRepositoryProvider).listMembers(teamId),
+);

@@ -442,6 +442,34 @@ class MockTeamRepository extends _i1.Mock implements _i8.TeamRepository {
             ),
           )
           as _i6.Future<String>);
+
+  @override
+  _i6.Future<List<_i4.TeamMember>> listMembers(String? teamId) =>
+      (super.noSuchMethod(
+            Invocation.method(#listMembers, [teamId]),
+            returnValue: _i6.Future<List<_i4.TeamMember>>.value(
+              <_i4.TeamMember>[],
+            ),
+            returnValueForMissingStub: _i6.Future<List<_i4.TeamMember>>.value(
+              <_i4.TeamMember>[],
+            ),
+          )
+          as _i6.Future<List<_i4.TeamMember>>);
+
+  @override
+  _i6.Future<void> removeMember({
+    required String? teamId,
+    required String? userId,
+  }) =>
+      (super.noSuchMethod(
+            Invocation.method(#removeMember, [], {
+              #teamId: teamId,
+              #userId: userId,
+            }),
+            returnValue: _i6.Future<void>.value(),
+            returnValueForMissingStub: _i6.Future<void>.value(),
+          )
+          as _i6.Future<void>);
 }
 
 /// A class which mocks [User].

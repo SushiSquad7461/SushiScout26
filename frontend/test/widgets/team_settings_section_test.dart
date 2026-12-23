@@ -2,12 +2,14 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:frontend/core/auth/auth_exceptions.dart';
 import 'package:frontend/core/auth/auth_service.dart';
 import 'package:frontend/core/auth/auth_state.dart';
 import 'package:frontend/data/models/team.dart';
 import 'package:frontend/data/repositories/auth_repository.dart';
 import 'package:frontend/data/repositories/team_repository.dart';
 import 'package:frontend/presentation/providers/auth_provider.dart';
+import 'package:frontend/presentation/widgets/team_members_list.dart';
 import 'package:frontend/presentation/widgets/team_settings_section.dart';
 import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
@@ -263,5 +265,156 @@ void main() {
     verify(mockTeamRepository.createTeam(
       name: '254', createdBy: 'alice', isMasterTeam: false,
     )).called(1);
+  });
+
+  group('manage members', () {
+    const alice = TeamMember(
+        userId: 'alice', role: 'admin', displayName: 'Alice', email: 'a@x.org');
+    const sam = TeamMember(
+        userId: 'sam', role: 'member', displayName: 'Sam', email: 'sam@x.org');
+    const noName =
+        TeamMember(userId: 'kim', role: 'member', email: 'kim@x.org');
+
+    Future<void> openMembers(WidgetTester tester) async {
+      await grow(tester);
+      await tester.pumpWidget(wrap(authedContainer()));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('manage members'));
+      await tester.pumpAndSettle();
+    }
+
+    setUp(() {
+      when(mockTeamRepository.getUserTeams('alice'))
+          .thenAnswer((_) async => [team('teamA', code: 'OLDCODE1')]);
+      when(mockTeamRepository.listMembers('teamA'))
+          .thenAnswer((_) async => [alice, sam, noName]);
+    });
+
+    testWidgets('is hidden for a plain member, and asks the server nothing',
+        (tester) async {
+      await grow(tester);
+      when(mockTeamRepository.getUserTeams('alice'))
+          .thenAnswer((_) async => [team('teamB')]);
+      await tester.pumpWidget(wrap(authedContainer(current: 'teamB')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('manage members'), findsNothing);
+      verifyNever(mockTeamRepository.listMembers(any));
+    });
+
+    testWidgets('loads names only when opened', (tester) async {
+      await grow(tester);
+      await tester.pumpWidget(wrap(authedContainer()));
+      await tester.pumpAndSettle();
+      verifyNever(mockTeamRepository.listMembers(any));
+
+      await tester.tap(find.text('manage members'));
+      await tester.pumpAndSettle();
+      expect(find.text('Sam'), findsOneWidget);
+      expect(find.text('Member · sam@x.org'), findsOneWidget);
+      // No display name: the address is the title, and is not repeated.
+      expect(find.text('kim@x.org'), findsOneWidget);
+    });
+
+    testWidgets('an admin has no remove button', (tester) async {
+      await openMembers(tester);
+      expect(find.byTooltip('Remove Alice'), findsNothing);
+      expect(find.byTooltip('Remove Sam'), findsOneWidget);
+    });
+
+    testWidgets('remove asks first, then shows the new list and invite code',
+        (tester) async {
+      await openMembers(tester);
+      await tester.tap(find.byTooltip('Remove Sam'));
+      await tester.pumpAndSettle();
+      expect(find.text('remove Sam?'), findsOneWidget);
+      verifyNever(mockTeamRepository.removeMember(
+          teamId: anyNamed('teamId'), userId: anyNamed('userId')));
+
+      when(mockTeamRepository.listMembers('teamA'))
+          .thenAnswer((_) async => [alice, noName]);
+      when(mockTeamRepository.getUserTeams('alice'))
+          .thenAnswer((_) async => [team('teamA', code: 'NEWCODE2')]);
+      await tester.tap(find.widgetWithText(FilledButton, 'remove'));
+      await tester.pumpAndSettle();
+
+      verify(mockTeamRepository.removeMember(teamId: 'teamA', userId: 'sam'))
+          .called(1);
+      expect(find.text('Sam'), findsNothing);
+      expect(find.text('kim@x.org'), findsOneWidget);
+      expect(find.text('NEWCODE2'), findsOneWidget);
+    });
+
+    testWidgets('a long name fits a small phone with large text',
+        (tester) async {
+      const longName = 'Bartholomew Featherstonehaugh-Montgomery';
+      when(mockTeamRepository.listMembers('teamA')).thenAnswer((_) async => [
+            const TeamMember(
+                userId: 'bart',
+                role: 'member',
+                displayName: longName,
+                email: 'bartholomew.featherstonehaugh@students.example.org'),
+          ]);
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1.0;
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: authedContainer(),
+        child: const MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: TeamMembersList(teamId: 'teamA'),
+            ),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byTooltip('Remove $longName'));
+      await tester.tap(find.byTooltip('Remove $longName'));
+      await tester.pumpAndSettle();
+      // A layout overflow fails the test by itself.
+      expect(find.text('remove $longName?'), findsOneWidget);
+    });
+
+    testWidgets('cancel removes nobody', (tester) async {
+      await openMembers(tester);
+      await tester.tap(find.byTooltip('Remove Sam'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('cancel'));
+      await tester.pumpAndSettle();
+      verifyNever(mockTeamRepository.removeMember(
+          teamId: anyNamed('teamId'), userId: anyNamed('userId')));
+    });
+
+    testWidgets('a failed removal shows why and keeps the person listed',
+        (tester) async {
+      when(mockTeamRepository.removeMember(
+              teamId: anyNamed('teamId'), userId: anyNamed('userId')))
+          .thenThrow(const AuthException("A team admin can't be removed"));
+      await openMembers(tester);
+      await tester.tap(find.byTooltip('Remove Sam'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'remove'));
+      await tester.pumpAndSettle();
+
+      expect(find.text("A team admin can't be removed"), findsOneWidget);
+      expect(find.text('Sam'), findsOneWidget);
+    });
+
+    testWidgets('a failed load can be retried', (tester) async {
+      when(mockTeamRepository.listMembers('teamA'))
+          .thenAnswer((_) async => throw const AuthException('offline'));
+      await openMembers(tester);
+      expect(find.text("Couldn't load members"), findsOneWidget);
+
+      when(mockTeamRepository.listMembers('teamA'))
+          .thenAnswer((_) async => [alice, sam]);
+      await tester.tap(find.text('retry'));
+      await tester.pumpAndSettle();
+      expect(find.text('Sam'), findsOneWidget);
+    });
   });
 }
