@@ -170,6 +170,27 @@ def _cell(value: Any) -> Any:
     return str(value)[:_MAX_CELL_CHARS]
 
 
+def _missing_columns(current: List[Any], headers: List[str]) -> List[tuple]:
+    """The (index, header) of each column that a tab from before a new release
+    does not have. Empty if the tab is up to date.
+
+    Also empty if a person renamed or moved our columns. Such a column still
+    holds our data, so a new one beside it would move the data away from it."""
+    plain = [str(h).replace(' (/5)', '') for h in current]
+    wanted = [h.replace(' (/5)', '') for h in headers]
+    if plain[:4] != wanted[:4]:
+        return []  # not our table
+    missing, at = [], 0
+    for index, name in enumerate(wanted):
+        if at < len(plain) and plain[at] == name:
+            at += 1
+        elif name not in plain[at:] and (at == len(plain) or plain[at] in wanted):
+            missing.append((index, headers[index]))
+        else:
+            return []
+    return missing
+
+
 def _a1(sheet_name: str, cells: str) -> str:
     """An A1 range inside a tab. A quote in the tab name must be doubled."""
     escaped = sheet_name.replace("'", "''")
@@ -356,6 +377,26 @@ class SheetsService:
                 }
             }]},
         ).execute()
+
+    def _insert_columns(self, spreadsheet_id: str, sheet_id: int, columns: List[tuple]):
+        """Insert each (index, header), from left to right. The API moves the data
+        to the right of it, so every value stays under its own header."""
+        requests = []
+        for index, header in columns:
+            requests += [
+                {'insertDimension': {
+                    'range': {'sheetId': sheet_id, 'dimension': 'COLUMNS',
+                              'startIndex': index, 'endIndex': index + 1},
+                    'inheritFromBefore': True,
+                }},
+                {'updateCells': {
+                    'start': {'sheetId': sheet_id, 'rowIndex': 0, 'columnIndex': index},
+                    'rows': [{'values': [{'userEnteredValue': {'stringValue': header}}]}],
+                    'fields': 'userEnteredValue',
+                }},
+            ]
+        self.service.spreadsheets().batchUpdate(
+            spreadsheetId=spreadsheet_id, body={'requests': requests}).execute()
 
     def _write_headers(self, spreadsheet_id: str, sheet_name: str, program_type: str = 'FRC'):
         """Write header row to sheet."""
@@ -561,11 +602,13 @@ class SheetsService:
             sheet_id = sheet['properties']['sheetId']
 
         # Unformatted, so a number format on the team column cannot hide a row.
-        existing = self.service.spreadsheets().values().get(
-            spreadsheetId=spreadsheet_id,
-            range=_a1(sheet_name, 'A:D'),
-            valueRenderOption='UNFORMATTED_VALUE',
-        ).execute().get('values', [])
+        # The header row comes with it, because each read counts for the quota.
+        existing, header = (
+            part.get('values', []) for part in self.service.spreadsheets().values().batchGet(
+                spreadsheetId=spreadsheet_id,
+                ranges=[_a1(sheet_name, 'A:D'), _a1(sheet_name, '1:1')],
+                valueRenderOption='UNFORMATTED_VALUE',
+            ).execute()['valueRanges'])
 
         found: Dict[str, List[int]] = {}
         for number, row in enumerate(existing, start=1):
@@ -580,6 +623,11 @@ class SheetsService:
             appends += rows[len(numbers):]
         if appends and not existing:
             appends.insert(0, self.get_headers(program_type))
+
+        missing = _missing_columns(header[0] if header else [], self.get_headers(program_type))
+        if missing and (updates or appends):
+            before_write()
+            self._insert_columns(spreadsheet_id, sheet_id, missing)
 
         last_col = _col_letter(len(self.get_headers(program_type)))
         values = self.service.spreadsheets().values()

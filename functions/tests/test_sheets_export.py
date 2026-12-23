@@ -379,6 +379,58 @@ class TestQuotaCost(ExportTestCase):
                 self.assertEqual(self.book.tabs[TAB]['columns'], len(FRC_HEADERS))
                 self.assertEqual(self.book.tabs[TAB]['frozen'], 1)
 
+    NEW = ('Trench Traverse', 'Defense Cause', 'Died At')
+
+    def _old_tab(self, *own_headers):
+        """A styled tab from before the NEW columns, with one report. A person
+        added `own_headers` after our columns, and wrote in them."""
+        self.instance = threading.local()  # a deploy starts new instances
+        row = self.new_service().transform_match_report(self.report(1, 254, comments='fast'))
+        kept = [i for i, h in enumerate(FRC_HEADERS) if h not in self.NEW]
+        header = [FRC_HEADERS[i] for i in kept]
+        self.book.add_tab(TAB, [[*header, *own_headers], [*(row[i] for i in kept), *map(str.lower, own_headers)]],
+                          columns=len(kept) + len(own_headers))
+        return header
+
+    def test_a_tab_from_before_a_new_column_gets_that_column(self):
+        """New rows once used the new layout under the old headers: "Robot
+        Broke" stood under "Comments"."""
+        for own in ((), ('Our Pick', 'Rank')):
+            with self.subTest(own=own):
+                self._old_tab(*own)
+                self.book.calls.clear()
+                self.export(self.save(2, 118, comments='slow', gameData={
+                    'auto_fuel': 7, 'defense_cause': 'broke', 'died_at_seconds': 65}))
+                self.assertLessEqual(self.book.count(reads=True), 2)
+
+                header, old, new = self.book.rows(TAB)
+                self.assertEqual(header, [*FRC_HEADERS, *own])
+                old, new = dict(zip(header, old)), dict(zip(header, new))
+                self.assertEqual([old[h] for h in ('Team #', 'Auto Fuel', 'Comments', *self.NEW)],
+                                 [254, 1, 'fast', '', '', ''])
+                self.assertEqual([old[h] for h in own], [h.lower() for h in own])
+                self.assertEqual([new[h] for h in ('Team #', 'Auto Fuel', 'Comments', *self.NEW)],
+                                 [118, 7, 'slow', 'No', 'Robot Broke', '1:05'])
+
+    def test_headers_that_a_person_changed_stay(self):
+        """A renamed column still holds our data, so nothing is missing."""
+        renamed = [*FRC_HEADERS[:-1], 'Notes']
+        middle = ['Fuel' if h == 'Auto Fuel' else h for h in FRC_HEADERS]
+        moved = [*FRC_HEADERS[:4], FRC_HEADERS[5], FRC_HEADERS[4], *FRC_HEADERS[6:]]
+        for header in (renamed, middle, moved, [*FRC_HEADERS, 'Our Pick']):
+            with self.subTest(header=header):
+                self.instance = threading.local()
+                self.book.add_tab(TAB, [header], columns=len(header))
+                self.export(self.save(2, 118))
+                self.assertEqual(self.book.rows(TAB)[0], header)
+
+    def test_new_columns_need_the_lease(self):
+        header = self._old_tab()
+        with self.assertRaises(LeaseLostError):
+            self.new_service().sync_rows(BOOK, TAB, 'FRC', {'x_1': [['row']]},
+                                         Mock(side_effect=LeaseLostError('gone')))
+        self.assertEqual(self.book.rows(TAB)[0], header)
+
     def test_a_blank_tab_gets_headers(self):
         self.book.add_tab(TAB, [])
         self.export(self.save())

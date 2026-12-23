@@ -285,7 +285,7 @@ READS = {'get', 'values.get'}
 # rejects one that changes properties but does not list them in `fields`.
 _WITH_FIELDS = {'updateCells', 'updateSheetProperties', 'updateSpreadsheetProperties',
                 'updateDimensionProperties', 'repeatCell'}
-_WITHOUT_FIELDS = {'addSheet', 'deleteDimension', 'setBasicFilter', 'addBanding',
+_WITHOUT_FIELDS = {'addSheet', 'deleteDimension', 'insertDimension', 'setBasicFilter', 'addBanding',
                    'deleteBanding', 'addConditionalFormatRule'}
 
 
@@ -411,9 +411,20 @@ class FakeSpreadsheet:
             return {'addSheet': {'properties': {
                 'sheetId': self.tabs[props['title']]['id'], 'title': props['title']}}}
         if kind == 'updateCells':
-            tab = self._by_id(request['start']['sheetId'])
+            tab, left = self._by_id(request['start']['sheetId']), request['start'].get('columnIndex', 0)
             for i, row in enumerate(request['rows'], start=request['start'].get('rowIndex', 0)):
-                self._write(tab, i, [v['userEnteredValue']['stringValue'] for v in row['values']])
+                self._write(tab, i, [None] * left + [
+                    v['userEnteredValue']['stringValue'] for v in row['values']])
+        elif kind == 'insertDimension':
+            span = request['range']
+            assert span['dimension'] == 'COLUMNS'
+            tab, width = self._by_id(span['sheetId']), span['endIndex'] - span['startIndex']
+            if span['startIndex'] >= tab['columns']:
+                raise http_error(400, 'The insertion index is outside the grid')
+            tab['columns'] += width
+            for row in tab['rows']:
+                if len(row) > span['startIndex']:
+                    row[span['startIndex']:span['startIndex']] = [''] * width
         elif kind == 'deleteDimension':
             span = request['range']
             assert span['dimension'] == 'ROWS'
@@ -465,6 +476,12 @@ class _Values:
                 rows.pop()
             return {'values': rows} if rows else {}
         return _Request(self.book, 'values.get', fn)
+
+    def batchGet(self, spreadsheetId, ranges, valueRenderOption='FORMATTED_VALUE'):
+        """Counts as one read, as it does for the quota."""
+        reads = [self.get(spreadsheetId, r, valueRenderOption) for r in ranges]
+        return _Request(self.book, 'values.get',
+                        lambda: {'valueRanges': [read.fn() for read in reads]})
 
     def append(self, spreadsheetId, range, valueInputOption, insertDataOption, body):
         assert (valueInputOption, insertDataOption) == ('RAW', 'INSERT_ROWS')
