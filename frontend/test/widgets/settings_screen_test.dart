@@ -48,19 +48,10 @@ final _fakeActiveTeamProvider = NotifierProvider<_FakeActiveTeam, String>(
   _FakeActiveTeam.new,
 );
 
-/// Behavioural coverage for `SettingsScreen`, ported from the deleted
-/// `settings_sheet_test.dart` when the bottom sheet became a pushed route.
-/// The container changed; the behaviour under test did not — admin gating on
-/// the Sheets export section, the verbatim service-account error, the backfill
-/// paths, and the load-failure status are all security- or data-adjacent.
-///
-/// The final test is the layout guard: the brand picker once used
-/// CrossAxisAlignment.stretch inside a SingleChildScrollView, which threw
-/// "BoxConstraints forces an infinite height" and left every widget below it
-/// unlaid-out, painting them stacked at the top of the screen.
 @GenerateNiceMocks([MockSpec<TeamRepository>()])
 void main() {
   const brand = TeamBrands.fallback;
+  final sheetField = find.widgetWithText(TextField, 'google sheet link or id');
   late MockTeamRepository mockTeamRepository;
 
   setUp(() {
@@ -116,6 +107,32 @@ void main() {
     ];
   }
 
+  /// Opens the screen from a home page, so that a test can leave it.
+  Future<void> pushSettings(WidgetTester tester) async {
+    await growViewport(tester);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: await baseOverrides(),
+        child: MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const SettingsScreen(),
+                  ),
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+  }
+
   TeamSettings connectedSettings() => TeamSettings(
     teamId: 'team1',
     googleSheetId: 'abc123',
@@ -131,6 +148,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('sheets export'), findsOneWidget);
+    expect(sheetField, findsOneWidget);
   });
 
   testWidgets('hides the Sheets export section for a non-admin member', (
@@ -141,12 +159,19 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('sheets export'), findsNothing);
+    expect(sheetField, findsNothing);
+    expect(find.widgetWithText(FilledButton, 'save'), findsNothing);
+    expect(find.text('backfill this event'), findsNothing);
   });
 
-  testWidgets('surfaces the service-account address verbatim when save fails '
-      'with failed-precondition', (tester) async {
+  // The admin copies the address out of this message. InputDecoration.errorText
+  // cut it off, and a text finder alone does not see that, so this also checks
+  // the widget that shows it.
+  testWidgets('a refused sheet shows the whole server message, to copy', (
+    tester,
+  ) async {
     await growViewport(tester);
-    const serviceAccountMessage =
+    const message =
         "Can't open that sheet. Share it as Editor with "
         "sushiscout-sync@sushiscout26.iam.gserviceaccount.com, then try again.";
     when(
@@ -155,77 +180,22 @@ void main() {
         sheetId: anyNamed('sheetId'),
       ),
     ).thenThrow(
-      FirebaseFunctionsException(
-        code: 'failed-precondition',
-        message: serviceAccountMessage,
-      ),
+      FirebaseFunctionsException(code: 'failed-precondition', message: message),
     );
 
     await tester.pumpWidget(wrap(await baseOverrides()));
     await tester.pumpAndSettle();
-
-    await tester.enterText(
-      find.widgetWithText(TextField, 'google sheet link or id'),
-      'https://docs.google.com/spreadsheets/d/abc123',
-    );
+    await tester.enterText(sheetField, 'abc123');
     await tester.tap(find.widgetWithText(FilledButton, 'save'));
     await tester.pumpAndSettle();
 
-    expect(
-      find.textContaining(
-        'sushiscout-sync@sushiscout26.iam.gserviceaccount.com',
-      ),
-      findsOneWidget,
-    );
-    // The technical FirebaseFunctionsException prefix must not leak.
-    expect(find.textContaining('[firebase_functions/'), findsNothing);
-  });
-
-  testWidgets('service-account address is rendered without a line/overflow limit '
-      'that would truncate it', (tester) async {
-    // find.textContaining above passes even when the on-screen text is
-    // ellipsized, because it inspects widget data, not layout — it would NOT
-    // have caught the original bug. This pins the actual rendering
-    // constraint: the message must live in a widget that isn't configured to
-    // clip it, i.e. outside InputDecoration.errorText.
-    await growViewport(tester);
-    const serviceAccountMessage =
-        "Can't open that sheet. Share it as Editor with "
-        "sushiscout-sync@sushiscout26.iam.gserviceaccount.com, then try again.";
-    when(
-      mockTeamRepository.setTeamSheet(
-        teamId: anyNamed('teamId'),
-        sheetId: anyNamed('sheetId'),
-      ),
-    ).thenThrow(
-      FirebaseFunctionsException(
-        code: 'failed-precondition',
-        message: serviceAccountMessage,
-      ),
-    );
-
-    await tester.pumpWidget(wrap(await baseOverrides()));
-    await tester.pumpAndSettle();
-
-    await tester.enterText(
-      find.widgetWithText(TextField, 'google sheet link or id'),
-      'https://docs.google.com/spreadsheets/d/abc123',
-    );
-    await tester.tap(find.widgetWithText(FilledButton, 'save'));
-    await tester.pumpAndSettle();
-
-    final errorFinder = find.widgetWithText(
-      SelectableText,
-      serviceAccountMessage,
-    );
-    expect(errorFinder, findsOneWidget);
-    final selectable = tester.widget<SelectableText>(errorFinder);
-    expect(selectable.maxLines, isNull);
-
-    final textField = tester.widget<TextField>(
-      find.widgetWithText(TextField, 'google sheet link or id'),
-    );
-    expect(textField.decoration?.errorText, isNull);
+    // An exact match, so the "[firebase_functions/...]" prefix is not there.
+    final error = find.widgetWithText(SelectableText, message);
+    expect(error, findsOneWidget);
+    expect(tester.widget<SelectableText>(error).maxLines, isNull);
+    expect(find.text('Connected'), findsNothing);
+    // The admin can fix the sharing and try again.
+    expect(find.widgetWithText(FilledButton, 'save'), findsOneWidget);
   });
 
   testWidgets('Connected status links to the spreadsheet', (tester) async {
@@ -244,59 +214,66 @@ void main() {
     );
   });
 
-  testWidgets('shows connected state after a successful save', (tester) async {
+  testWidgets("saves the typed link for the active team, then shows the "
+      "server's id", (tester) async {
     await growViewport(tester);
+    const link = 'https://docs.google.com/spreadsheets/d/abc123/edit#gid=0';
     when(
-      mockTeamRepository.setTeamSheet(
-        teamId: anyNamed('teamId'),
-        sheetId: anyNamed('sheetId'),
-      ),
+      mockTeamRepository.setTeamSheet(teamId: 'team1', sheetId: link),
     ).thenAnswer((_) async => 'abc123');
 
     await tester.pumpWidget(wrap(await baseOverrides()));
     await tester.pumpAndSettle();
-
-    await tester.enterText(
-      find.widgetWithText(TextField, 'google sheet link or id'),
-      'abc123',
-    );
+    await tester.enterText(sheetField, link);
     await tester.tap(find.widgetWithText(FilledButton, 'save'));
     await tester.pumpAndSettle();
 
     expect(find.text('Connected'), findsOneWidget);
+    expect(
+      find.text('https://docs.google.com/spreadsheets/d/abc123'),
+      findsOneWidget,
+    );
+    final backfill = tester.widget<OutlinedButton>(
+      find.widgetWithText(OutlinedButton, 'backfill this event'),
+    );
+    expect(backfill.onPressed, isNotNull);
+  });
+
+  testWidgets('saves the name, program, theme and brand that a scout picks', (
+    tester,
+  ) async {
+    await growViewport(tester);
+    await tester.pumpWidget(
+      wrap([
+        ...await baseOverrides(),
+        currentEventProvider.overrideWith((ref) async => null),
+      ]),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.widgetWithText(TextField, 'your name'), 'Sam');
+    await tester.tap(find.text('FTC'));
+    await tester.tap(find.text('dark'));
+    await tester.tap(find.text(brand.name));
+    await tester.pumpAndSettle();
+
+    // Read the storage, because the choice must survive a restart.
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(PrefKeys.scouterName), 'Sam');
+    expect(prefs.getString(PrefKeys.programType), 'FTC');
+    expect(prefs.getString(PrefKeys.themeMode), 'dark');
+    expect(prefs.getString(PrefKeys.colorSeed), brand.id);
   });
 
   group('event code', () {
     final field = find.widgetWithText(TextFormField, 'event code');
 
-    // Opens the screen from a home page, so that a test can leave it.
     Future<ProviderContainer> openSettings(
       WidgetTester tester, {
       String stored = '2026wasno',
     }) async {
-      await growViewport(tester);
       SharedPreferences.setMockInitialValues({PrefKeys.eventCode: stored});
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: await baseOverrides(),
-          child: MaterialApp(
-            home: Builder(
-              builder: (context) => Scaffold(
-                body: TextButton(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const SettingsScreen(),
-                    ),
-                  ),
-                  child: const Text('open'),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.tap(find.text('open'));
-      await tester.pumpAndSettle();
+      await pushSettings(tester);
       return ProviderScope.containerOf(
         tester.element(find.byType(SettingsScreen)),
       );
@@ -585,7 +562,6 @@ void main() {
 
     // A backfill can run for minutes, so the admin often leaves this screen.
     testWidgets('still reports after the screen is closed', (tester) async {
-      await growViewport(tester);
       final server = Completer<Map<String, dynamic>>();
       when(
         mockTeamRepository.getTeamSettings(any),
@@ -593,27 +569,7 @@ void main() {
       when(
         mockTeamRepository.backfillEventToSheets(eventId: anyNamed('eventId')),
       ).thenAnswer((_) => server.future);
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: await baseOverrides(),
-          child: MaterialApp(
-            home: Builder(
-              builder: (context) => Scaffold(
-                body: TextButton(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const SettingsScreen(),
-                    ),
-                  ),
-                  child: const Text('open'),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.tap(find.text('open'));
-      await tester.pumpAndSettle();
+      await pushSettings(tester);
       await tester.tap(
         find.widgetWithText(OutlinedButton, 'backfill this event'),
       );
@@ -691,8 +647,6 @@ void main() {
 
   testWidgets('shows the Team section', (tester) async {
     await growViewport(tester);
-    when(mockTeamRepository.getUserTeams(any)).thenAnswer((_) async => []);
-
     await tester.pumpWidget(wrap(await baseOverrides()));
     await tester.pumpAndSettle();
 
@@ -750,8 +704,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Only the Appearance selector is left — the program-type one is gone.
-      expect(find.byType(SegmentedButton<String>), findsOneWidget);
+      expect(find.text('FRC'), findsOneWidget);
+      expect(find.text('FTC'), findsNothing);
       expect(find.textContaining('set by event'), findsOneWidget);
       expect(find.textContaining('An event is one program'), findsOneWidget);
     });
@@ -773,8 +727,10 @@ void main() {
         find.textContaining('the first one you save creates it'),
         findsOneWidget,
       );
-      expect(find.text('FRC'), findsWidgets);
-      expect(find.text('FTC'), findsWidgets);
+      expect(
+        find.widgetWithText(SegmentedButton<String>, 'FTC'),
+        findsOneWidget,
+      );
     });
 
     testWidgets('a failed event load leaves the control editable', (
@@ -794,6 +750,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('set by event'), findsNothing);
+      expect(
+        find.widgetWithText(SegmentedButton<String>, 'FTC'),
+        findsOneWidget,
+      );
     });
   });
 
@@ -807,6 +767,7 @@ void main() {
     Future<ProviderContainer> pumpSwitchable(
       WidgetTester tester, {
       Set<String> adminOf = const {'team1', 'team2', 'team3'},
+      List<Override> extra = const [],
     }) async {
       await growViewport(tester);
       final prefs = await SharedPreferences.getInstance();
@@ -825,6 +786,7 @@ void main() {
           ),
           teamRepositoryProvider.overrideWith((ref) => mockTeamRepository),
           userTeamsProvider.overrideWith((ref) async => const <Team>[]),
+          ...extra,
         ]),
       );
       return ProviderScope.containerOf(
@@ -832,12 +794,8 @@ void main() {
       );
     }
 
-    String sheetFieldText(WidgetTester tester) => tester
-        .widget<TextField>(
-          find.widgetWithText(TextField, 'google sheet link or id'),
-        )
-        .controller!
-        .text;
+    String sheetFieldText(WidgetTester tester) =>
+        tester.widget<TextField>(sheetField).controller!.text;
 
     void expectNotConfigured(WidgetTester tester) {
       expect(
@@ -973,10 +931,7 @@ void main() {
 
       final container = await pumpSwitchable(tester);
       await tester.pumpAndSettle();
-      await tester.enterText(
-        find.widgetWithText(TextField, 'google sheet link or id'),
-        'abc123',
-      );
+      await tester.enterText(sheetField, 'abc123');
       await tester.tap(find.widgetWithText(FilledButton, 'save'));
       await tester.pump();
 
@@ -1041,6 +996,79 @@ void main() {
         ).called(1);
       },
     );
+
+    testWidgets("ignores the old team's failures after the switch", (
+      tester,
+    ) async {
+      final team1Load = Completer<TeamSettings?>();
+      final team1Save = Completer<String>();
+      when(
+        mockTeamRepository.getTeamSettings('team1'),
+      ).thenAnswer((_) => team1Load.future);
+      when(
+        mockTeamRepository.getTeamSettings('team2'),
+      ).thenAnswer((_) async => null);
+      when(
+        mockTeamRepository.setTeamSheet(teamId: 'team1', sheetId: 'abc123'),
+      ).thenAnswer((_) => team1Save.future);
+
+      final container = await pumpSwitchable(tester);
+      await tester.pumpAndSettle();
+      await tester.enterText(sheetField, 'abc123');
+      await tester.tap(find.widgetWithText(FilledButton, 'save'));
+      await tester.pump();
+
+      container.read(_fakeActiveTeamProvider.notifier).select('team2');
+      await tester.pumpAndSettle();
+      team1Load.completeError(Exception('permission-denied'));
+      team1Save.completeError(
+        FirebaseFunctionsException(code: 'internal', message: 'team1 error'),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('team1 error'), findsNothing);
+      expectNotConfigured(tester);
+    });
+
+    // The admin tapped backfill for team 1. The event id is read after the
+    // wait, so without a check team 2's event would be exported instead.
+    testWidgets('a backfill that still waits for the event code is dropped', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({PrefKeys.eventCode: '2026wasno'});
+      final events = Completer<List<Event>>();
+      when(
+        mockTeamRepository.getTeamSettings(any),
+      ).thenAnswer((_) async => connectedSettings());
+
+      final container = await pumpSwitchable(
+        tester,
+        extra: [
+          firestoreRepositoryProvider.overrideWith(
+            (ref) => _SlowEventListRepository(events.future),
+          ),
+        ],
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'event code'),
+        '2026casj',
+      );
+      await tester.pump();
+      await tester.tap(
+        find.widgetWithText(OutlinedButton, 'backfill this event'),
+      );
+      await tester.pump();
+
+      container.read(_fakeActiveTeamProvider.notifier).select('team2');
+      await tester.pumpAndSettle();
+      events.complete([]);
+      await tester.pumpAndSettle();
+
+      verifyNever(
+        mockTeamRepository.backfillEventToSheets(eventId: anyNamed('eventId')),
+      );
+    });
 
     testWidgets('reloads the sheet when switching through a non-admin team', (
       tester,
