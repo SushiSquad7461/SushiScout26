@@ -179,6 +179,24 @@ class TestMembershipOnEmulator(unittest.TestCase):
                 self.assertEqual(self.claims[self.uid('bob')], {})
                 self.assertCountIsRight(1)
 
+    def test_a_delete_leaves_nobody_in_the_team(self):
+        """A double tap, while scouts join and another one leaves."""
+        self.seed(alice='admin', bob='member', dana='admin')
+        self.db.collection('matches').document(f'{self.team_id}_e_qm1_1').set({'teamId': self.team_id})
+        delete = ('delete_team', 'alice', {'teamId': self.team_id, 'name': '254'})
+        results = self.at_once(
+            delete, delete, ('leave_team', 'bob', {'teamId': self.team_id}),
+            *[('join_team', f'scout{i}', {'inviteCode': self.code}) for i in range(6)])
+
+        self.assertIn('ok', results[:2], results)
+        self.assertTrue(all(r == 'ok' or isinstance(r, Code) for r in results), results)
+        self.assertFalse(self.team.get().exists)
+        self.assertEqual(self.team.collection('members').get(), [])
+        self.assertEqual(self.db.collection('matches').where('teamId', '==', self.team_id).get(), [])
+        for uid, teams in self.claims.items():
+            self.assertEqual(teams, {}, uid)
+            self.assertFalse(self.db.collection('users').document(uid).get().get('teamMemberships'), uid)
+
     def test_promote_and_remove_at_once_agree(self):
         self.seed(alice='admin', bob='member')
         promoted, removed = self.at_once(

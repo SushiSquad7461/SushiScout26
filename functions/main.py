@@ -586,6 +586,8 @@ def join_team(req: https_fn.CallableRequest) -> dict:
         member_ref = team_ref.collection('members').document(uid)
         if member_ref.get().exists:
             raise already_member(team_id)
+        marker_ref = team_ref.collection('removedMembers').document(uid)
+        marker = marker_ref.get()
         # Check the code again, and keep this read after the member read.
         # remove_team_member deletes the member document and changes the code in
         # one commit. If that commit is what cleared the member document, this read
@@ -602,14 +604,24 @@ def join_team(req: https_fn.CallableRequest) -> dict:
         batch.create(member_ref, {'role': 'member', 'userId': uid,
                                   'joinedAt': firestore.SERVER_TIMESTAMP})
         batch.update(team_ref, {'memberCount': firestore.Increment(1)})
-        # A removed member who has the new code was invited back.
-        batch.delete(team_ref.collection('removedMembers').document(uid))
+        # A removed member who has the new code was invited back, so delete the
+        # marker. It must be the one from above: if an admin removes this person
+        # after the check of the code, this commit fails, and the next attempt
+        # finds the new code.
+        if marker.exists:
+            batch.delete(marker_ref, option=db.write_option(
+                last_update_time=marker.update_time))
+        else:
+            batch.create(marker_ref, {'removedBy': ''})
+            batch.delete(marker_ref)
         batch.set(db.collection('users').document(uid),
                   {'currentTeamId': team_id, 'teamMemberships': {team_id: 'member'}}, merge=True)
         try:
             batch.commit()
         except AlreadyExists:
-            raise already_member(team_id)
+            if member_ref.get().exists:
+                raise already_member(team_id)
+            raise FailedPrecondition('This person was just removed')
         return team_id, team
 
     team_id, team = _retry_on_conflict(join)
@@ -1062,6 +1074,98 @@ def transfer_team_ownership(req: https_fn.CallableRequest) -> dict:
     _sync_team_claims(db, user_id)
 
     logger.info(f"Team {team_id} transferred from {req.auth.uid} to {user_id}")
+    return {'success': True}
+
+
+def _delete_team_data(db, team_id: str) -> None:
+    """Delete every report and event of a team."""
+    for name in ('matches', 'events'):
+        query = db.collection(name).where('teamId', '==', team_id).limit(400)
+        while docs := list(query.get()):
+            batch = db.batch()
+            for doc in docs:
+                batch.delete(doc.reference)
+            batch.commit()
+
+
+# Two members take about a second. The rest is for a big team.
+@https_fn.on_call(timeout_sec=540)
+@monitoring.monitored
+def delete_team(req: https_fn.CallableRequest) -> dict:
+    """Delete a team with its members, reports, events and settings, for good.
+    Owner-only, and the owner must type the team number.
+
+    The team document and the owner's membership go last, in one commit. If a
+    step before that fails, the owner still has the team and can call again.
+
+    The rows in the team's Google Sheet stay."""
+    team_id = _require_admin_of_team(req)
+    uid = req.auth.uid
+    db = get_db()
+    team_ref = db.collection('teams').document(team_id)
+    members = team_ref.collection('members')
+    settings_ref = db.collection('teamSettings').document(team_id)
+
+    def close() -> None:
+        """Stop every join, and the export. Each deleted report runs
+        on_match_written, which would delete its row from a connected sheet."""
+        team_snap = team_ref.get()
+        team = team_snap.to_dict() or {}
+        if _team_owner(team) != uid:
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                "Only the team owner can do that")
+        if req.data.get('name') != team.get('name'):
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+                "That is not the number of this team")
+        batch = db.batch()
+        batch.update(team_ref, {'inviteCode': '', 'updatedAt': firestore.SERVER_TIMESTAMP},
+                     option=db.write_option(last_update_time=team_snap.update_time))
+        batch.delete(settings_ref)
+        batch.commit()
+
+    def remove(batch, user_id: str) -> None:
+        """Add the writes that take one person out. The rules refuse their old
+        token because of the marker, so it must outlive the team."""
+        user_ref = db.collection('users').document(user_id)
+        batch.delete(members.document(user_id))
+        batch.set(team_ref.collection('removedMembers').document(user_id),
+                  {'removedAt': firestore.SERVER_TIMESTAMP, 'removedBy': uid})
+        batch.set(user_ref, _user_without_team(user_ref.get(), team_id), merge=True)
+
+    def remove_other(user_id: str) -> None:
+        batch = db.batch()
+        remove(batch, user_id)
+        batch.commit()
+
+    def finish() -> None:
+        batch = db.batch()
+        remove(batch, uid)
+        batch.delete(settings_ref)
+        batch.delete(team_ref)
+        batch.commit()
+
+    _retry_on_conflict(close)
+
+    # Again until the list is empty: a join can commit just after `close`.
+    while others := [doc.id for doc in members.get() if doc.id != uid]:
+        for user_id in others:
+            # The claim first, as in remove_team_member. If this fails, the
+            # person is still in the list, and the next call finds them.
+            remaining = _user_memberships(db, user_id)
+            remaining.pop(team_id, None)
+            _set_team_claims(user_id, remaining)
+            _retry_on_conflict(lambda: remove_other(user_id))
+            _sync_team_claims(db, user_id)
+
+    _delete_team_data(db, team_id)
+    _retry_on_conflict(finish)
+    _sync_team_claims(db, uid)
+    # A phone of the owner could still upload until `finish`.
+    _delete_team_data(db, team_id)
+
+    logger.info(f"Team {team_id} deleted by {uid}")
     return {'success': True}
 
 

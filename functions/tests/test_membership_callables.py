@@ -9,7 +9,8 @@ with patch('firebase_admin.initialize_app'):
     import main  # noqa: E402
 
 from firebase_functions import https_fn  # noqa: E402
-from google.api_core.exceptions import Aborted, FailedPrecondition  # noqa: E402
+from google.api_core.exceptions import (  # noqa: E402
+    Aborted, FailedPrecondition, ServiceUnavailable)
 
 from tests.fakes import FakeBatch, FakeFirestore, FakeQuery  # noqa: E402
 
@@ -238,6 +239,28 @@ class TestJoinTeam(_MemberManagementCase):
             self.assertDenied(https_fn.FunctionsErrorCode.ALREADY_EXISTS,
                               'join_team', 'carol', {'inviteCode': 'OLDCODE1'})
         self.assertEqual(self.db.docs['teams/teamA']['memberCount'], 4)
+
+    def test_a_join_that_stalls_does_not_undo_a_removal(self):
+        """carol taps twice. The second tap joins, and an admin removes her,
+        while the first tap waits just before its commit."""
+        for removed_before in (False, True):
+            with self.subTest(removed_before=removed_before):
+                self.setUp()
+                self.claims['carol'] = {}
+                if removed_before:
+                    self.db.docs['teams/teamA/removedMembers/carol'] = {'removedBy': 'alice'}
+
+                def join_and_remove():
+                    self.join('carol')
+                    self.call('remove_team_member', 'alice', {'teamId': 'teamA', 'userId': 'carol'})
+                with self.during('_require_room_in_claim', join_and_remove), \
+                        self.assertRaises(https_fn.HttpsError) as cm:
+                    self.join('carol')
+                self.assertEqual(cm.exception.code, https_fn.FunctionsErrorCode.NOT_FOUND)
+                self.assertNotIn('teams/teamA/members/carol', self.db.docs)
+                self.assertIn('teams/teamA/removedMembers/carol', self.db.docs)
+                self.assertEqual(self.claims['carol'], {})
+                self.assertEqual(self.db.docs['teams/teamA']['memberCount'], 3)
 
     def test_a_wrong_or_missing_code_is_refused(self):
         self.db.docs['teams/broken'] = {'name': '1', 'inviteCode': ''}
@@ -656,6 +679,135 @@ class TestSetTeamMemberRole(_OwnerOnlyCase):
                 self.call(self.NAME, 'alice', self.DATA)
         self.call(self.NAME, 'alice', self.DATA)
         self.assertEqual(self.claims['bob']['teamA'], 'admin')
+
+
+class TestDeleteTeam(_MemberManagementCase):
+    """alice owns teamA. dana is an admin, and bob is also in teamB."""
+    DATA = {'teamId': 'teamA', 'name': '254'}
+
+    def setUp(self):
+        super().setUp()
+        self.db.docs.update({
+            'teamSettings/teamA': {'googleSheetId': 'sheet-1'},
+            'teamSettings/teamB': {'googleSheetId': 'sheet-2'},
+            'teams/teamA/removedMembers/gone': {'removedBy': 'alice'},
+            'teams/teamB': {'name': '1678', 'inviteCode': 'TEAMB111', 'ownerId': 'erin'},
+            'teams/teamB/members/bob': {'role': 'member'},
+            'events/teamA_e': {'teamId': 'teamA'}, 'events/teamB_e': {'teamId': 'teamB'},
+            'matches/teamA_e_qm1_1': {'teamId': 'teamA', 'isDeleted': False},
+            'matches/teamA_e_qm2_1': {'teamId': 'teamA', 'isDeleted': True},
+            'matches/teamB_e_qm1_1': {'teamId': 'teamB', 'isDeleted': False},
+        })
+
+    def of_team_a(self):
+        """Everything of teamA, without the markers that refuse old tokens."""
+        return {path for path, data in self.db.docs.items()
+                if (data.get('teamId') == 'teamA' or path.partition('/')[2].startswith('teamA'))
+                and '/removedMembers/' not in path}
+
+    def test_removes_everything_of_the_team_and_nothing_else(self):
+        others = {path: data for path, data in copy.deepcopy(self.db.docs).items()
+                  if path.partition('/')[2].startswith('teamB')}
+        self.assertEqual(self.call('delete_team', 'alice', self.DATA), {'success': True})
+
+        self.assertEqual(self.of_team_a(), set())
+        for path, data in others.items():
+            self.assertEqual(self.db.docs[path], data)
+        self.assertEqual(self.claims, {'alice': {}, 'dana': {}, 'bob': {'teamB': 'member'}})
+        self.assertEqual(self.db.docs['users/bob'], {
+            'currentTeamId': 'teamB', 'displayName': 'Bob', 'teamMemberships': {'teamB': 'member'}})
+        for uid in ('alice', 'dana'):
+            user = self.db.docs[f'users/{uid}']
+            self.assertEqual((user['currentTeamId'], user['teamMemberships']), (None, {}))
+
+    def test_old_tokens_are_refused_afterwards(self):
+        """A token names the team for up to an hour. Without the marker, a phone
+        that was offline could then upload reports that nobody can see."""
+        self.call('delete_team', 'alice', self.DATA)
+        self.assertEqual(set(self.db.ids('teams/teamA/removedMembers')),
+                         {'alice', 'bob', 'dana', 'gone'})
+
+    def test_only_the_owner(self):
+        before = copy.deepcopy(self.db.docs)
+        self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                          'delete_team', 'dana', self.DATA)
+        self.assertEqual(self.db.docs, before)
+
+    def test_the_typed_number_must_be_the_number_of_the_team(self):
+        before = copy.deepcopy(self.db.docs)
+        for name in ('1678', '', None, '2540', ['254']):
+            with self.subTest(name=name):
+                self.assertDenied(https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+                                  'delete_team', 'alice', {**self.DATA, 'name': name})
+        self.assertEqual(self.db.docs, before)
+
+    def test_the_rows_in_the_google_sheet_stay(self):
+        """Each deleted report runs on_match_written. With the sheet still
+        connected, it would delete the row, and the team keeps no copy."""
+        real_commit, connected = FakeBatch.commit, []
+
+        def commit(batch):
+            reports = len(self.db.ids('matches'))
+            real_commit(batch)
+            if len(self.db.ids('matches')) < reports:
+                connected.append('teamSettings/teamA' in self.db.docs)
+        with patch.object(FakeBatch, 'commit', commit):
+            self.call('delete_team', 'alice', self.DATA)
+        self.assertEqual(connected, [False])
+
+    def test_a_failure_can_be_repeated(self):
+        """Whatever step fails, the owner must still be able to finish."""
+        for step in range(30):
+            with self.subTest(step=step):
+                self.setUp()
+                calls, real_commit = [], FakeBatch.commit
+
+                def commit(batch):
+                    calls.append(1)
+                    if len(calls) == step + 1:
+                        raise ServiceUnavailable('blip')
+                    real_commit(batch)
+                with patch.object(FakeBatch, 'commit', commit):
+                    try:
+                        self.call('delete_team', 'alice', self.DATA)
+                    except ServiceUnavailable:
+                        self.call('delete_team', 'alice', self.DATA)
+                self.assertEqual(self.of_team_a(), set())
+                self.assertEqual(self.claims, {'alice': {}, 'dana': {}, 'bob': {'teamB': 'member'}})
+            if len(calls) <= step:
+                break  # no commit was left that could fail
+        self.assertGreaterEqual(step, 5)
+
+    def test_a_member_whose_claim_cannot_be_reduced_stays_in_the_list(self):
+        with patch('main._set_team_claims', side_effect=RuntimeError('auth is down')), \
+                self.assertRaises(RuntimeError):
+            self.call('delete_team', 'alice', self.DATA)
+        self.assertEqual(set(self.db.ids('teams/teamA/members')), {'alice', 'bob', 'dana'})
+        self.call('delete_team', 'alice', self.DATA)
+        self.assertEqual(self.of_team_a(), set())
+
+    def test_nobody_joins_while_it_runs(self):
+        self.claims['carol'] = {}
+        with self.during('_user_without_team', lambda: self.assertDenied(
+                https_fn.FunctionsErrorCode.NOT_FOUND, 'join_team', 'carol',
+                {'inviteCode': 'OLDCODE1'})):
+            self.call('delete_team', 'alice', self.DATA)
+        self.assertEqual(self.claims['carol'], {})
+
+    def test_a_transfer_at_the_same_moment_wins(self):
+        with self.during('_require_admin_of_team', lambda: self.call(
+                'transfer_team_ownership', 'alice', {'teamId': 'teamA', 'userId': 'bob'})), \
+                patch('main.fb_auth.get_user'):
+            self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                              'delete_team', 'alice', self.DATA)
+        self.assertEqual(self.db.docs['teams/teamA']['ownerId'], 'bob')
+        self.assertIn('matches/teamA_e_qm1_1', self.db.docs)
+
+    def test_more_reports_than_one_batch_can_hold(self):
+        for i in range(950):
+            self.db.docs[f'matches/teamA_e_qm3_{i}'] = {'teamId': 'teamA'}
+        self.call('delete_team', 'alice', self.DATA)
+        self.assertEqual(self.db.ids('matches'), ['teamB_e_qm1_1'])
 
 
 class TestTransferTeamOwnership(_OwnerOnlyCase):
