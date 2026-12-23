@@ -1,0 +1,221 @@
+name: release
+
+# Builds the Android and Windows apps, signs the APK, and drafts a GitHub
+# release. Start it by hand: Actions > release > Run workflow.
+#
+# This repository is public. Keep these rules when you change this file:
+# - The signing key and the Sentry token are secrets of the `release`
+#   environment. It accepts only `master`, and waits for a person to approve.
+# - Only the `sign` job uses that environment. It does not check out the
+#   repository and runs no build code, so no package or Gradle plugin can read
+#   the key.
+# - Never print a secret, and never upload the keystore as an artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag. It must match the version in pubspec.yaml, for example v1.0.1
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency: release
+
+env:
+  FLUTTER_VERSION: 3.41.4 # Keep in step with test.yml.
+  SENTRY_ENVIRONMENT: production
+
+jobs:
+  android:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          version="$(sed -n 's/^version: *\([^+]*\).*/\1/p' pubspec.yaml | tr -d '\r')"
+          if [[ ! "$TAG" =~ ^v[0-9A-Za-z.-]+$ || ( "$TAG" != "v$version" && "$TAG" != "v$version-"* ) ]]; then
+            echo "::error::The tag must be v$version, or start with v$version-"
+            exit 1
+          fi
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Flutter
+        working-directory: ${{ runner.temp }}
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - run: flutter pub get
+      - run: flutter test
+      - name: Build an unsigned APK
+        env:
+          SENTRY_DSN: ${{ vars.SENTRY_DSN }}
+          SUSHISCOUT_UNSIGNED_RELEASE: 'true'
+        run: >
+          flutter build apk --release
+          --dart-define=SENTRY_DSN="$SENTRY_DSN"
+          --dart-define=SENTRY_ENVIRONMENT="$SENTRY_ENVIRONMENT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-unsigned
+          path: frontend/build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: symbols-android
+          path: frontend/build/app/intermediates/merged_native_libs/**/*.so
+          retention-days: 1
+
+  windows:
+    if: github.ref == 'refs/heads/master'
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Flutter
+        working-directory: ${{ runner.temp }}
+        run: |
+          git clone --depth 1 --branch $env:FLUTTER_VERSION https://github.com/flutter/flutter.git
+          "$env:RUNNER_TEMP\flutter\bin" >> $env:GITHUB_PATH
+      - run: flutter pub get
+      - name: Build
+        env:
+          SENTRY_DSN: ${{ vars.SENTRY_DSN }}
+        run: >
+          flutter build windows --release
+          "--dart-define=SENTRY_DSN=$env:SENTRY_DSN"
+          "--dart-define=SENTRY_ENVIRONMENT=$env:SENTRY_ENVIRONMENT"
+      - name: Zip the app
+        run: 7z a "$env:RUNNER_TEMP\sushiscout-windows-x64.zip" .\build\windows\x64\runner\Release\*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: ${{ runner.temp }}\sushiscout-windows-x64.zip
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: symbols-windows
+          path: |
+            frontend/build/windows/**/*.pdb
+            frontend/build/windows/x64/runner/Release/**/*.exe
+            frontend/build/windows/x64/runner/Release/**/*.dll
+          retention-days: 1
+
+  # The only job that can read a secret. Do not add a checkout or a build step.
+  sign:
+    needs: [android, windows]
+    runs-on: ubuntu-24.04
+    environment: release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-unsigned
+          path: unsigned
+      - name: Sign the APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          # The certificate of the apps that people have now. It is public.
+          # Android refuses an update that another key signed.
+          CERTIFICATE_SHA256: 1dec8c1f96534fa8009b3cfdb5f2b964114c9dbaa4be81a48749e28bc90dfcad
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::The release environment has no key. Run scripts/release/set_signing_secrets.sh."
+            exit 1
+          fi
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          keystore="$RUNNER_TEMP/release.keystore"
+          trap 'rm -f "$keystore"' EXIT
+          (umask 077 && printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore")
+          "$tools/zipalign" -P 16 -f 4 unsigned/app-release.apk aligned.apk
+          "$tools/apksigner" sign --ks "$keystore" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD \
+            --out app-release.apk aligned.apk
+          certificate="$("$tools/apksigner" verify --print-certs app-release.apk)"
+          if ! grep -qF "certificate SHA-256 digest: $CERTIFICATE_SHA256" <<< "$certificate"; then
+            echo "::error::This is not the release key of the apps that people have."
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-signed
+          path: app-release.apk
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: symbols-*
+          path: symbols
+      - name: Send the debug symbols to Sentry
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_CLI_VERSION: 3.8.4
+          SENTRY_CLI_SHA256: a5adb21837465fad4ac0b12648d2f8b82456cd55f2a80c293f6a342ee8b51374
+        run: |
+          set -euo pipefail
+          if [ -z "$SENTRY_AUTH_TOKEN" ]; then
+            echo "::warning::No SENTRY_AUTH_TOKEN. Crash reports from these apps are hard to read."
+            exit 0
+          fi
+          curl -fsSL -o sentry-cli "https://github.com/getsentry/sentry-cli/releases/download/$SENTRY_CLI_VERSION/sentry-cli-Linux-x86_64"
+          echo "$SENTRY_CLI_SHA256  sentry-cli" | sha256sum --check
+          chmod +x sentry-cli
+          ./sentry-cli debug-files upload --org sushi-squad-7461 --project sushiscout symbols ||
+            echo "::warning::The upload to Sentry failed."
+
+  # Writes the release. It reads no secret of the `release` environment.
+  publish:
+    needs: sign
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-signed
+          path: apps
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows
+          path: apps
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if draft="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [ "$draft" != true ]; then
+              echo "::error::$TAG is published already. Use a new tag."
+              exit 1
+            fi
+            gh release edit "$TAG" --target "$GITHUB_SHA"
+          else
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" \
+              --title "SushiScout $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" apps/* --clobber
