@@ -152,6 +152,16 @@ void main() {
       }
     });
 
+    // The pdf package stops at 20 pages in debug mode. A large event has about
+    // 750 robots to scout.
+    test('has no page limit that an event can reach', () async {
+      final bytes = await ExportService.buildPdfBytes([
+        for (var i = 1; i <= 800; i++) _frcMatch(matchNumber: i),
+      ]);
+
+      expect(_pageCount(bytes), greaterThan(21));
+    });
+
     test('throws ArgumentError for an empty match list', () async {
       await expectLater(
         ExportService.buildPdfBytes(const []),

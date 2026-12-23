@@ -336,6 +336,9 @@ class ExportService {
         // About 20 columns fit on the page only with this margin and font.
         // With less room, a team number breaks over two or three lines.
         margin: const pw.EdgeInsets.all(24),
+        // The default is 20, and an event can have more. A page holds at least
+        // one report, so only a table that never ends can pass this limit.
+        maxPages: matches.length + 2,
         build: (pw.Context context) {
           return [
             pw.Header(level: 0, child: pw.Text('SushiScout Match Reports')),
