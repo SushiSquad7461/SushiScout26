@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/animations.dart';
+import '../../core/errors/error_mapper.dart';
 import '../../data/local/preferences.dart';
 import '../../data/repositories/firestore_repository.dart';
 import '../../data/repositories/providers.dart';
@@ -173,9 +174,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       await ExportService.exportToCsv(matches);
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text("Export failed: $e")));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text("CSV export failed: ${ErrorMapper.toUserMessage(e)}"),
+          ),
+        );
       }
     }
   }
@@ -187,7 +190,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text("Excel export failed: $e"),
+            content: Text(
+              "Excel export failed: ${ErrorMapper.toUserMessage(e)}",
+            ),
             behavior: SnackBarBehavior.floating,
           ),
         );
@@ -202,7 +207,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text("PDF export failed: $e"),
+            content: Text("PDF export failed: ${ErrorMapper.toUserMessage(e)}"),
             behavior: SnackBarBehavior.floating,
           ),
         );
@@ -463,7 +468,12 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             debugPrint('Scout Match error: $e\n$stackTrace');
             if (context.mounted) {
               ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text("Failed to open scouting form: $e")),
+                SnackBar(
+                  content: Text(
+                    "Failed to open scouting form. "
+                    "${ErrorMapper.toUserMessage(e)}",
+                  ),
+                ),
               );
             }
           }
@@ -486,7 +496,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             Text("Error loading matches", style: theme.textTheme.titleMedium),
             const SizedBox(height: AppTheme.spacingSm),
             Text(
-              "$error",
+              ErrorMapper.toUserMessage(error),
               style: theme.textTheme.bodySmall?.copyWith(
                 color: colorScheme.onSurfaceVariant,
               ),
@@ -808,7 +818,9 @@ class _MatchCard extends ConsumerWidget {
       if (messenger.mounted) {
         messenger.showSnackBar(
           SnackBar(
-            content: Text("Failed to trash match: $e"),
+            content: Text(
+              "Failed to trash match. ${ErrorMapper.toUserMessage(e)}",
+            ),
             backgroundColor: errorColor,
           ),
         );

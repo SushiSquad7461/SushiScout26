@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../core/errors/error_mapper.dart';
 import '../../data/models/match_report.dart';
 import '../theme/app_theme.dart';
 
@@ -137,7 +138,7 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
                   ),
                   const SizedBox(height: AppTheme.spacingSm),
                   Text(
-                    "${snapshot.error}",
+                    ErrorMapper.toUserMessage(snapshot.error),
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: colorScheme.onSurfaceVariant,
                     ),

@@ -128,6 +128,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Error loading trash'), findsOneWidget);
+      expect(find.textContaining("don't have permission"), findsOneWidget);
+      expect(find.textContaining('cloud_firestore'), findsNothing);
       expect(find.text('Trash is empty'), findsNothing);
     });
   });

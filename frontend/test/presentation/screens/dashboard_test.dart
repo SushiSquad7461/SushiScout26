@@ -521,6 +521,8 @@ void main() {
       // Riverpod retries for about 40 s. The scout must not wait that long.
       for (var i = 0; i < 12; i++) {
         expect(find.text('Error loading matches'), findsOneWidget);
+        expect(find.textContaining("don't have permission"), findsOneWidget);
+        expect(find.textContaining('cloud_firestore'), findsNothing);
         expect(find.byType(CircularProgressIndicator), findsNothing);
         expect(find.text('no matches yet'), findsNothing);
         await tester.pump(const Duration(seconds: 5));
@@ -781,12 +783,9 @@ void main() {
     });
 
     for (final (item, message) in [
-      ('export as csv', 'Export failed: Exception: Failed to export CSV'),
-      (
-        'export as excel',
-        'Excel export failed: Exception: Failed to export Excel',
-      ),
-      ('export as pdf', 'PDF export failed: Exception: Failed to export PDF'),
+      ('export as csv', 'CSV export failed'),
+      ('export as excel', 'Excel export failed'),
+      ('export as pdf', 'PDF export failed'),
     ]) {
       testWidgets('$item tells the scout when it fails', (tester) async {
         final messenger = tester.binding.defaultBinaryMessenger;
@@ -805,8 +804,12 @@ void main() {
         await tester.tap(find.text(item));
         await tester.pumpAndSettle();
 
-        expect(find.textContaining(message), findsOneWidget);
-        expect(find.textContaining('disk full'), findsOneWidget);
+        expect(
+          find.text(
+            '$message: Storage error. Please free up space and try again.',
+          ),
+          findsOneWidget,
+        );
       });
     }
   });
