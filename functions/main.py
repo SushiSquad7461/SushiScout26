@@ -1134,6 +1134,10 @@ def set_team_sheet(req: https_fn.CallableRequest) -> dict:
     except Exception as e:
         # Not a sharing problem, so do not say "share it as Editor".
         logger.error(f"Could not check sheet {sheet_id} for team {team_id}: {e}")
+        # Google's refusal of a file is normal. Anything else can be our fault,
+        # and the HttpsError below would hide it from Sentry.
+        if not (isinstance(e, HttpError) or _is_transient(e)):
+            monitoring.report(e)
         if _is_transient(e):
             raise https_fn.HttpsError(
                 code=https_fn.FunctionsErrorCode.UNAVAILABLE,
