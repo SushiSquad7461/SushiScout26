@@ -30,11 +30,12 @@ class MatchTiming {
     required this.endgameSeconds,
   });
 
-  /// FRC: 15s auto, 3s transition, 2:15 teleop, last 30s is endgame.
+  /// FRC 2026 REBUILT (game manual 6.4): 20s auto, 3s delay, 2:20 teleop, last
+  /// 30s is endgame. Check these numbers for each new game.
   static const MatchTiming frc = MatchTiming(
-    autoSeconds: 15,
+    autoSeconds: 20,
     transitionSeconds: 3,
-    teleopSeconds: 135,
+    teleopSeconds: 140,
     endgameSeconds: 30,
   );
 
@@ -81,7 +82,7 @@ class MatchTiming {
 /// `brand.ink` = black) came out as an empty black box.
 ///
 /// All timer behaviour below — durations, phase thresholds, haptics, the
-/// controller, `onMatchFinished` — is unchanged.
+/// controller — is unchanged.
 class MatchTimerController extends ChangeNotifier {
   /// The timer's live countdown, updated every tick. Lets an owning form
   /// read "how much time is left" on demand — for example to timestamp the
@@ -90,7 +91,7 @@ class MatchTimerController extends ChangeNotifier {
   /// This is the match CLOCK reading (see [MatchTimer.clockSeconds]), so a
   /// "died at" time recorded from it matches what the scout was looking at.
   final ValueNotifier<int> secondsRemaining = ValueNotifier<int>(
-    MatchTimer.clockStartSeconds,
+    MatchTiming.frc.clockStartSeconds,
   );
 
   void start() {
@@ -105,7 +106,6 @@ class MatchTimerController extends ChangeNotifier {
 }
 
 class MatchTimer extends StatefulWidget implements PreferredSizeWidget {
-  final VoidCallback? onMatchFinished;
   final MatchTimerController? controller;
 
   /// Fires once per phase change, after the match has started, with the
@@ -124,33 +124,10 @@ class MatchTimer extends StatefulWidget implements PreferredSizeWidget {
 
   const MatchTimer({
     super.key,
-    this.onMatchFinished,
     this.controller,
     this.onPhaseChanged,
     this.timing = MatchTiming.frc,
   });
-
-  /// FRC total match length: 15s auto + 3s field-disabled transition + 2:15
-  /// teleop (including the 30s endgame window). This is the internal tick
-  /// count that drives phases and progress, NOT the clock the scout sees —
-  /// see [clockSeconds]. The FRC values stay here as constants; a timer
-  /// with another [timing] reads its own lengths from that object.
-  static const int totalDurationSeconds = 153;
-
-  static const int autoSeconds = 15;
-  static const int transitionSeconds = 3;
-
-  /// What the match clock reads before the match starts: 2:30, as on a real
-  /// field timer. FRC (15s + 2:15) and FTC (30s + 2:00) both start at 2:30.
-  static const int clockStartSeconds = 150;
-
-  /// The FRC match clock reading for [remaining] internal ticks. Auto counts
-  /// 2:30 down to 2:15. The clock then holds at 2:15 through the 3s
-  /// field-disabled transition, as on a real field, and teleop counts 2:15
-  /// down to 0:00. Teleop and endgame readings equal the internal count, so
-  /// the 30s endgame window still lines up with 0:30 on the clock.
-  static int clockSeconds(int remaining) =>
-      MatchTiming.frc.clockSeconds(remaining);
 
   @override
   State<MatchTimer> createState() => _MatchTimerState();
@@ -301,7 +278,6 @@ class _MatchTimerState extends State<MatchTimer> {
   }
 
   void _startTimer() {
-    _elapsed = Duration(seconds: _totalDuration - _secondsRemaining);
     _readAt = clock.now();
     setState(() => _isRunning = true);
     _scheduleTick();
@@ -318,7 +294,6 @@ class _MatchTimerState extends State<MatchTimer> {
       } else {
         _stopTimer();
         AppHaptics.heavy();
-        widget.onMatchFinished?.call();
       }
     });
   }
@@ -353,6 +328,7 @@ class _MatchTimerState extends State<MatchTimer> {
 
   void _resetTimer() {
     _stopTimer();
+    _elapsed = Duration.zero;
     AppHaptics.error();
     if (mounted) {
       setState(() => _secondsRemaining = _totalDuration);
@@ -440,7 +416,10 @@ class _MatchTimerState extends State<MatchTimer> {
                   // Reset button — visible when timer has been used
                   if (_hasStarted)
                     Semantics(
-                      label: 'Reset match timer to 2 minutes 30 seconds',
+                      label:
+                          'Reset match timer to '
+                          '${_timing.clockStartSeconds ~/ 60} minutes '
+                          '${_timing.clockStartSeconds % 60} seconds',
                       button: true,
                       child: IconButton(
                         onPressed: _resetTimer,

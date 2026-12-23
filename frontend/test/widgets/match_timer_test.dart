@@ -49,21 +49,21 @@ void main() {
   }
 
   group('MatchTimer', () {
-    testWidgets('waits at 2:30 until the match starts', (tester) async {
+    testWidgets('waits at 2:40 until the match starts', (tester) async {
       await pumpTimer(tester);
-      expectTimer('2:30', 'pre-match');
+      expectTimer('2:40', 'pre-match');
 
       await tester.pump(const Duration(seconds: 5));
-      expectTimer('2:30', 'pre-match');
+      expectTimer('2:40', 'pre-match');
     });
 
     testWidgets('play starts auto and counts down', (tester) async {
       await pumpTimer(tester);
       await tapPlay(tester);
-      expectTimer('2:30', 'auto');
+      expectTimer('2:40', 'auto');
 
       await tester.pump(const Duration(seconds: 2));
-      expectTimer('2:28', 'auto');
+      expectTimer('2:38', 'auto');
     });
 
     testWidgets('pause holds the clock, and play continues from there', (
@@ -75,12 +75,33 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
       await tapPause(tester);
       await tester.pump(const Duration(seconds: 10));
-      expectTimer('2:25', 'auto');
-      expect(controller.secondsRemaining.value, 145);
+      expectTimer('2:35', 'auto');
+      expect(controller.secondsRemaining.value, 155);
 
       await tapPlay(tester);
       await tester.pump(const Duration(seconds: 1));
-      expectTimer('2:24', 'auto');
+      expectTimer('2:34', 'auto');
+    });
+
+    // Each pause once lost the part of a second that had already passed.
+    testWidgets('five pauses do not make the clock slow', (tester) async {
+      await pumpTimer(tester);
+      for (var i = 0; i < 5; i++) {
+        await tapPlay(tester);
+        await tester.pump(const Duration(milliseconds: 1800));
+        await tapPause(tester);
+      }
+      expectTimer('2:31', 'auto'); // 9 s
+    });
+
+    testWidgets('a reset also drops the part of a second', (tester) async {
+      await pumpTimer(tester);
+      await tapPlay(tester);
+      await tester.pump(const Duration(milliseconds: 1800));
+      await tapReset(tester);
+      await tapPlay(tester);
+      await tester.pump(const Duration(milliseconds: 900));
+      expectTimer('2:40', 'auto');
     });
 
     testWidgets('stops at 0:00, and play then starts a new match', (
@@ -89,13 +110,13 @@ void main() {
       final controller = MatchTimerController();
       await pumpTimer(tester, controller: controller);
       await tapPlay(tester);
-      await tester.pump(const Duration(seconds: 160));
+      await tester.pump(const Duration(seconds: 170));
       expectTimer('0:00', 'finished');
       expect(controller.secondsRemaining.value, 0);
 
       await tapPlay(tester);
       await tester.pump(const Duration(seconds: 1));
-      expectTimer('2:29', 'auto');
+      expectTimer('2:39', 'auto');
     });
 
     testWidgets('reset stops the clock and flashes blue', (tester) async {
@@ -107,7 +128,7 @@ void main() {
       expect(flashed, const Color(0xFF448AFF));
 
       await tester.pump(const Duration(seconds: 5));
-      expectTimer('2:30', 'pre-match');
+      expectTimer('2:40', 'pre-match');
     });
 
     // The form calls start() each time the scout leaves the setup page.
@@ -118,29 +139,29 @@ void main() {
       await pumpTimer(tester, controller: controller);
       controller.start();
       await tester.pump(const Duration(seconds: 3));
-      expectTimer('2:27', 'auto');
+      expectTimer('2:37', 'auto');
 
       controller.start();
       await tester.pump(const Duration(seconds: 3));
-      expectTimer('2:24', 'auto');
+      expectTimer('2:34', 'auto');
 
       await tapPause(tester);
       controller.start();
       await tester.pump(const Duration(seconds: 3));
-      expectTimer('2:24', 'auto');
+      expectTimer('2:34', 'auto');
     });
 
-    testWidgets('holds 2:15 on the clock for the 3s transition', (
+    testWidgets('holds 2:20 on the clock for the 3s transition', (
       tester,
     ) async {
       final controller = MatchTimerController();
       await pumpTimer(tester, controller: controller);
       await tapPlay(tester);
-      await tester.pump(const Duration(seconds: 15));
-      expectTimer('2:15', 'transition');
+      await tester.pump(const Duration(seconds: 20));
+      expectTimer('2:20', 'transition');
       await tester.pump(const Duration(seconds: 2));
-      expectTimer('2:15', 'transition');
-      expect(controller.secondsRemaining.value, 135);
+      expectTimer('2:20', 'transition');
+      expect(controller.secondsRemaining.value, 140);
     });
 
     testWidgets('FTC timing: auto runs 30s, then holds 2:00 for 8s', (
@@ -221,7 +242,7 @@ void main() {
           );
           await tapPlay(tester);
           await tester.pump(const Duration(seconds: 5));
-          expectTimer('2:25', 'auto');
+          expectTimer('2:35', 'auto');
           await body();
         });
       }
@@ -242,10 +263,10 @@ void main() {
       ]);
 
       for (final (seconds, time, phase, flash) in [
-        (6, '2:18', 'auto', null),
-        (11, '2:15', 'transition', Color(0xFFFFC107)),
-        (60, '1:27', 'teleop', Color(0xFF00C853)),
-        (130, '0:17', 'endgame', Color(0xFFFF6D00)),
+        (6, '2:28', 'auto', null),
+        (16, '2:20', 'transition', Color(0xFFFFC107)),
+        (60, '1:37', 'teleop', Color(0xFF00C853)),
+        (130, '0:27', 'endgame', Color(0xFFFF6D00)),
         (600, '0:00', 'finished', Color(0xFFD50000)),
       ]) {
         testWidgets('the next tick catches up $seconds s, with one flash at '
@@ -268,15 +289,15 @@ void main() {
           skip(const Duration(milliseconds: 60400));
           resume(tester);
           // "mark now" reads this value, also before the next redraw.
-          expect(controller.secondsRemaining.value, 88);
+          expect(controller.secondsRemaining.value, 98);
           await tester.pump();
-          expectTimer('1:28', 'teleop');
+          expectTimer('1:38', 'teleop');
           expect(flashes, [const Color(0xFF00C853)]);
 
           await tester.pump(const Duration(milliseconds: 600));
-          expectTimer('1:27', 'teleop');
+          expectTimer('1:37', 'teleop');
           await tester.pump(const Duration(seconds: 1));
-          expectTimer('1:26', 'teleop');
+          expectTimer('1:36', 'teleop');
         });
       });
 
@@ -293,7 +314,7 @@ void main() {
 
           await tapPlay(tester);
           await tester.pump(const Duration(seconds: 1));
-          expectTimer('2:29', 'auto');
+          expectTimer('2:39', 'auto');
         });
       });
 
@@ -304,11 +325,11 @@ void main() {
           skip(const Duration(seconds: 60));
           resume(tester);
           await tester.pump(const Duration(seconds: 1));
-          expectTimer('2:25', 'auto');
+          expectTimer('2:35', 'auto');
 
           await tapPlay(tester);
           await tester.pump(const Duration(seconds: 1));
-          expectTimer('2:24', 'auto');
+          expectTimer('2:34', 'auto');
         });
       });
 
@@ -316,7 +337,7 @@ void main() {
         await fiveSecondsIn(tester, () async {
           skip(const Duration(seconds: 60));
           await tapPause(tester);
-          expectTimer('1:28', 'teleop');
+          expectTimer('1:38', 'teleop');
         });
       });
 
@@ -327,15 +348,15 @@ void main() {
         await fiveSecondsIn(tester, () async {
           skip(const Duration(hours: -1));
           await tester.pump(const Duration(seconds: 1));
-          expectTimer('2:24', 'auto');
+          expectTimer('2:34', 'auto');
           await tester.pump(const Duration(seconds: 4));
-          expectTimer('2:20', 'auto');
+          expectTimer('2:30', 'auto');
 
           suspend(tester);
           skip(const Duration(hours: -1));
           resume(tester);
           await tester.pump();
-          expectTimer('2:20', 'auto');
+          expectTimer('2:30', 'auto');
         });
       });
     });
@@ -357,11 +378,11 @@ void main() {
       await pumpTimer(tester, onPhaseChanged: flashes.add);
       await tapPlay(tester);
 
-      // 15 s auto, 3 s transition, teleop, then the last 30 s.
+      // 20 s auto, 3 s transition, teleop, then the last 30 s.
       for (final (seconds, phase) in [
-        (15, 'transition'),
+        (20, 'transition'),
         (3, 'teleop'),
-        (105, 'endgame'),
+        (110, 'endgame'),
         (30, 'finished'),
       ]) {
         await tester.pump(Duration(seconds: seconds));
@@ -415,9 +436,9 @@ void main() {
         await tapPlay(tester);
         for (final (seconds, phase) in [
           (0, 'auto'),
-          (15, 'transition'),
+          (20, 'transition'),
           (3, 'teleop'),
-          (105, 'endgame'),
+          (110, 'endgame'),
           (30, 'finished'),
         ]) {
           await tester.pump(Duration(seconds: seconds));
@@ -429,15 +450,16 @@ void main() {
   });
 
   group('MatchTiming', () {
-    test('frc: 2:30 to 2:15 in auto, 2:15 in the transition, then teleop', () {
+    // Game manual 6.4: 20 s auto, a 3 s delay, then 2:20 of teleop.
+    test('frc: 2:40 to 2:20 in auto, 2:20 in the transition, then teleop', () {
       const frc = MatchTiming.frc;
-      expect(frc.totalSeconds, 153);
-      expect(frc.clockSeconds(153), 150); // 2:30 at the start
-      expect(frc.clockSeconds(139), 136); // last auto second
-      expect(frc.clockSeconds(138), 135); // transition: 2:15
-      expect(frc.clockSeconds(136), 135);
-      expect(frc.clockSeconds(135), 135); // teleop starts at 2:15
-      expect(frc.clockSeconds(134), 134);
+      expect(frc.totalSeconds, 163);
+      expect(frc.clockSeconds(163), 160); // 2:40 at the start
+      expect(frc.clockSeconds(144), 141); // last auto second
+      expect(frc.clockSeconds(143), 140); // transition: 2:20
+      expect(frc.clockSeconds(141), 140);
+      expect(frc.clockSeconds(140), 140); // teleop starts at 2:20
+      expect(frc.clockSeconds(139), 139);
       expect(frc.clockSeconds(30), 30); // endgame is 0:30 on the clock
       expect(frc.clockSeconds(0), 0);
     });
@@ -452,13 +474,6 @@ void main() {
       expect(ftc.clockSeconds(120), 120); // teleop starts at 2:00
       expect(ftc.clockSeconds(119), 119);
       expect(ftc.clockSeconds(0), 0);
-    });
-
-    // The died-time dialog limits its input to this one constant.
-    test('both clocks start at the time the died-time dialog allows', () {
-      for (final timing in [MatchTiming.frc, MatchTiming.ftc]) {
-        expect(timing.clockStartSeconds, MatchTimer.clockStartSeconds);
-      }
     });
   });
 }

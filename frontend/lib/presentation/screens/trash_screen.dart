@@ -4,6 +4,7 @@ import '../../core/errors/error_mapper.dart';
 import '../../data/models/match_report.dart';
 import '../theme/app_theme.dart';
 
+import '../../data/repositories/firestore_repository.dart';
 import '../../data/repositories/providers.dart';
 import '../providers/event_providers.dart';
 
@@ -19,11 +20,17 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
   late Stream<List<MatchReport>> _trashStream;
   bool _loading = false;
 
+  // The reports on this screen belong to this team. A slow team switch can end
+  // while it is open, and a write for the new team would be refused.
+  late final String _eventId;
+  late final FirestoreRepository _repository;
+
   @override
   void initState() {
     super.initState();
-    final eventId = ref.read(currentEventIdProvider);
-    _trashStream = ref.read(firestoreRepositoryProvider).watchTrash(eventId);
+    _eventId = ref.read(currentEventIdProvider);
+    _repository = ref.read(firestoreRepositoryProvider);
+    _trashStream = _repository.watchTrash(_eventId);
   }
 
   Future<void> _restore(MatchReport match) async {
@@ -53,9 +60,7 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
 
     setState(() => _loading = true);
     try {
-      final eventId = ref.read(currentEventIdProvider);
-      final repo = ref.read(firestoreRepositoryProvider);
-      await repo.restoreMatch(eventId, match.id);
+      await _repository.restoreMatch(_eventId, match.id);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -63,7 +68,7 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
             action: SnackBarAction(
               label: "Undo",
               onPressed: () async {
-                await repo.trashMatch(eventId, match.id);
+                await _repository.trashMatch(_eventId, match.id);
               },
             ),
           ),
@@ -75,7 +80,6 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
   }
 
   Future<void> _deleteForever(MatchReport match) async {
-    final eventId = ref.read(currentEventIdProvider);
     final colorScheme = Theme.of(context).colorScheme;
 
     final confirm = await showDialog<bool>(
@@ -104,7 +108,7 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
 
     setState(() => _loading = true);
     try {
-      await ref.read(firestoreRepositoryProvider).deleteMatch(eventId, match.id);
+      await _repository.deleteMatch(_eventId, match.id);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text("Permanently deleted match.")),

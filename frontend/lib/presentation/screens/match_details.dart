@@ -65,6 +65,20 @@ class MatchDetailsScreen extends ConsumerWidget {
     }
 
     if (!context.mounted) return;
+    // A slow team switch can end while this screen is open. The server refuses
+    // an edit that another team sends.
+    final teamId = ref.read(firestoreRepositoryProvider).teamId;
+    if (teamId != null && match.teamId.isNotEmpty && teamId != match.teamId) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'This report belongs to another team. Switch to that team to edit '
+            'it.',
+          ),
+        ),
+      );
+      return;
+    }
     final updated = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (context) =>

@@ -172,7 +172,7 @@ void main() {
         // cross the AUTO -> TRANSITION boundary (durationless pump() never
         // advances the fake clock, so Timer.periodic would never fire).
         await tester.tap(find.byIcon(Icons.play_arrow_rounded));
-        await tester.pump(const Duration(seconds: 15));
+        await tester.pump(const Duration(seconds: 20));
 
         expect(find.text('transition'), findsOneWidget);
         expect(flashed, isNotNull);
@@ -194,6 +194,7 @@ void main() {
             body: RobotDiedTimeAndReason(
               diedAtSeconds: null,
               liveSecondsRemaining: liveSeconds,
+              timing: MatchTiming.ftc,
               onDiedAtSecondsChanged: (s) => captured = s,
               reasonController: TextEditingController(),
             ),
@@ -217,6 +218,7 @@ void main() {
             body: RobotDiedTimeAndReason(
               diedAtSeconds: 65,
               liveSecondsRemaining: liveSeconds,
+              timing: MatchTiming.ftc,
               onDiedAtSecondsChanged: (_) {},
               reasonController: TextEditingController(),
             ),
@@ -229,6 +231,62 @@ void main() {
   });
 
   group('the died-time dialog', () {
+    // Each program has its own match clock: FRC starts at 2:40.
+    testWidgets('allows the whole FRC clock', (tester) async {
+      int? saved;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: RobotDiedTimeAndReason(
+              diedAtSeconds: null,
+              liveSecondsRemaining: null,
+              timing: MatchTiming.frc,
+              onDiedAtSecondsChanged: (value) => saved = value,
+              reasonController: TextEditingController(),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('set time'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.widgetWithText(TextField, 'min'), '9');
+      await tester.tap(find.text('set'));
+      await tester.pumpAndSettle();
+      expect(saved, 160);
+    });
+
+    testWidgets('text that is not a number stays open and stores nothing', (
+      tester,
+    ) async {
+      int? saved;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: RobotDiedTimeAndReason(
+              diedAtSeconds: null,
+              liveSecondsRemaining: null,
+              timing: MatchTiming.frc,
+              onDiedAtSecondsChanged: (value) => saved = value,
+              reasonController: TextEditingController(),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('set time'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.widgetWithText(TextField, 'min'), '1:30');
+      await tester.tap(find.text('set'));
+      await tester.pumpAndSettle();
+      expect(find.text('numbers only'), findsOneWidget);
+      expect(saved, isNull);
+
+      await tester.enterText(find.widgetWithText(TextField, 'min'), '1');
+      await tester.enterText(find.widgetWithText(TextField, 'sec'), '30');
+      await tester.tap(find.text('set'));
+      await tester.pumpAndSettle();
+      expect(saved, 90);
+    });
+
     for (final (name, minutes, seconds, button, expected) in [
       ('stores the time', '0', '45', 'set', 45),
       ('accepts more than 59 seconds', '1', '75', 'set', 135),
@@ -243,6 +301,7 @@ void main() {
               body: RobotDiedTimeAndReason(
                 diedAtSeconds: 65,
                 liveSecondsRemaining: ValueNotifier<int>(120),
+                timing: MatchTiming.ftc,
                 onDiedAtSecondsChanged: (value) => saved = value,
                 reasonController: TextEditingController(),
               ),
@@ -275,6 +334,7 @@ void main() {
               body: RobotDiedTimeAndReason(
                 diedAtSeconds: null,
                 liveSecondsRemaining: null,
+                timing: MatchTiming.ftc,
                 onDiedAtSecondsChanged: (value) => saved = value,
                 reasonController: TextEditingController(),
               ),

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/models/event.dart';
 import '../../data/models/match_report.dart';
+import '../../data/repositories/firestore_repository.dart';
 import '../../data/repositories/providers.dart';
 import '../theme/app_theme.dart';
 import '../theme/team_brand.dart';
@@ -137,6 +138,9 @@ class RobotDiedTimeAndReason extends StatelessWidget {
   /// The running match clock. Null in an edit, where no match runs: the scout
   /// then types the time.
   final ValueListenable<int>? liveSecondsRemaining;
+
+  /// Limits the time that the scout can type.
+  final MatchTiming timing;
   final ValueChanged<int> onDiedAtSecondsChanged;
   final TextEditingController reasonController;
 
@@ -144,6 +148,7 @@ class RobotDiedTimeAndReason extends StatelessWidget {
     super.key,
     required this.diedAtSeconds,
     required this.liveSecondsRemaining,
+    required this.timing,
     required this.onDiedAtSecondsChanged,
     required this.reasonController,
   });
@@ -159,6 +164,7 @@ class RobotDiedTimeAndReason extends StatelessWidget {
       context: context,
       builder: (_) => _DiedTimeDialog(
         initialSeconds: diedAtSeconds ?? liveSecondsRemaining?.value,
+        maxSeconds: timing.clockStartSeconds,
       ),
     );
     if (result != null) onDiedAtSecondsChanged(result);
@@ -206,8 +212,12 @@ class RobotDiedTimeAndReason extends StatelessWidget {
 /// fades out.
 class _DiedTimeDialog extends StatefulWidget {
   final int? initialSeconds;
+  final int maxSeconds;
 
-  const _DiedTimeDialog({required this.initialSeconds});
+  const _DiedTimeDialog({
+    required this.initialSeconds,
+    required this.maxSeconds,
+  });
 
   @override
   State<_DiedTimeDialog> createState() => _DiedTimeDialogState();
@@ -223,6 +233,20 @@ class _DiedTimeDialogState extends State<_DiedTimeDialog> {
       text: initial == null ? '' : '${part(initial)}',
     );
   }
+
+  bool _showErrors = false;
+
+  /// The number in a field: 0 if it is empty, null if it holds other text.
+  static int? _number(TextEditingController field) {
+    final text = field.text.trim();
+    return text.isEmpty ? 0 : int.tryParse(text);
+  }
+
+  InputDecoration _decoration(String label, TextEditingController field) =>
+      InputDecoration(
+        labelText: label,
+        errorText: _showErrors && _number(field) == null ? 'numbers only' : null,
+      );
 
   @override
   void dispose() {
@@ -241,7 +265,7 @@ class _DiedTimeDialogState extends State<_DiedTimeDialog> {
             child: TextField(
               controller: _minutesCtrl,
               keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'min'),
+              decoration: _decoration('min', _minutesCtrl),
             ),
           ),
           const SizedBox(width: AppTheme.spacingMd),
@@ -249,7 +273,7 @@ class _DiedTimeDialogState extends State<_DiedTimeDialog> {
             child: TextField(
               controller: _secondsCtrl,
               keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'sec'),
+              decoration: _decoration('sec', _secondsCtrl),
             ),
           ),
         ],
@@ -265,12 +289,14 @@ class _DiedTimeDialogState extends State<_DiedTimeDialog> {
               Navigator.pop(context);
               return;
             }
-            final minutes = int.tryParse(_minutesCtrl.text) ?? 0;
-            final seconds = int.tryParse(_secondsCtrl.text) ?? 0;
-            final total = (minutes * 60 + seconds).clamp(
-              0,
-              MatchTimer.clockStartSeconds,
-            );
+            final minutes = _number(_minutesCtrl);
+            final seconds = _number(_secondsCtrl);
+            // "1:30" in one field once stored 0:00.
+            if (minutes == null || seconds == null) {
+              setState(() => _showErrors = true);
+              return;
+            }
+            final total = (minutes * 60 + seconds).clamp(0, widget.maxSeconds);
             Navigator.pop(context, total);
           },
           child: const Text('set'),
@@ -350,13 +376,6 @@ abstract class ScoutingFormWidget extends ConsumerStatefulWidget {
     required this.event,
     this.existingMatch,
   });
-
-  /// Returns the game-specific data Map to be stored in Firestore.
-  ///
-  /// Each subclass handles its own submission flow (including a review page),
-  /// so this is primarily useful for external callers that need to inspect
-  /// the current form state via a GlobalKey.
-  Map<String, dynamic> collectGameData();
 }
 
 /// Mixin that dismisses the keyboard when the user taps outside of a text field.
@@ -485,9 +504,15 @@ class _DiscardDialog extends StatelessWidget {
 mixin DuplicateReportMixin<T extends ScoutingFormWidget> on ConsumerState<T> {
   final _agreedToReplace = <String>{};
 
+  /// The repository of the team that the form was opened for. A slow team switch
+  /// can end while the form is open. A save for the new team, with an event of
+  /// the old one, is refused by the server, and the report is lost.
+  late final FirestoreRepository repository;
+
   @override
   void initState() {
     super.initState();
+    repository = ref.read(firestoreRepositoryProvider);
     if (widget.existingMatch == null) {
       // Riverpod pauses the dashboard's subscription while this form covers
       // it. Without this one, a report that arrives meanwhile stays unseen.
@@ -542,7 +567,6 @@ mixin DuplicateReportMixin<T extends ScoutingFormWidget> on ConsumerState<T> {
 
   /// Saves a new report over the ones the scout agreed to replace.
   Future<void> createReplacingDuplicates(MatchReport report) async {
-    final repo = ref.read(firestoreRepositoryProvider);
     // An older build put the typed text ("07") into the id. This report does
     // not overwrite that document, so move it to the trash.
     final oldIds = [
@@ -551,9 +575,9 @@ mixin DuplicateReportMixin<T extends ScoutingFormWidget> on ConsumerState<T> {
             _agreedToReplace.contains(_versionOf(match)))
           match.id,
     ];
-    await repo.createMatch(widget.eventId, report);
+    await repository.createMatch(widget.eventId, report);
     for (final id in oldIds) {
-      await repo.trashMatch(widget.eventId, id);
+      await repository.trashMatch(widget.eventId, id);
     }
   }
 }

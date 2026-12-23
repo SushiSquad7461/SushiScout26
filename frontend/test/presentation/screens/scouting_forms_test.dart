@@ -39,9 +39,9 @@ class _Form {
   /// (label, key) of each 0-5 slider on the endgame page.
   final List<(String, String)> sliders;
 
-  /// What the timer shows about 20 s into the match. FRC auto is 15 s and
+  /// What the timer shows about 26 s into the match. FRC auto is 20 s and
   /// FTC auto is 30 s, so this tells the two field clocks apart.
-  final String phaseAfter20s;
+  final String phaseAfter26s;
 
   const _Form({
     required this.program,
@@ -49,7 +49,7 @@ class _Form {
     required this.toggles,
     required this.counters,
     required this.sliders,
-    required this.phaseAfter20s,
+    required this.phaseAfter26s,
   });
 }
 
@@ -95,7 +95,7 @@ const _frc = _Form(
     ('Intake Speed', 'intake_speed'),
     ('Shooter Speed', 'shooter_speed'),
   ],
-  phaseAfter20s: 'teleop',
+  phaseAfter26s: 'teleop',
 );
 
 const _ftc = _Form(
@@ -139,7 +139,7 @@ const _ftc = _Form(
     ('Intake Speed', 'intake_speed'),
     ('Shooter Speed', 'shooter_speed'),
   ],
-  phaseAfter20s: 'auto',
+  phaseAfter26s: 'auto',
 );
 
 /// A repository whose saves can fail or hang, and that counts them.
@@ -366,8 +366,8 @@ void _formTests(_Form form) {
       await driver.goTo('teleop');
       await driver.tap(find.text('Robot Died / Disabled'));
       await driver.scrollTo(find.text('mark now'));
-      await tester.pump(const Duration(seconds: 20));
-      expect(driver.onTimer(form.phaseAfter20s), findsOneWidget);
+      await tester.pump(const Duration(seconds: 25));
+      expect(driver.onTimer(form.phaseAfter26s), findsOneWidget);
 
       await tester.tap(find.text('mark now'));
       await tester.pump();
@@ -542,6 +542,23 @@ void _formTests(_Form form) {
   });
 
   group('saving', () {
+    // A slow switch or join can end while the form is open. With the new team
+    // and the old event, the server refuses the report, and it is lost.
+    testWidgets('a team switch while the form is open keeps the old team', (
+      tester,
+    ) async {
+      final driver = _FormDriver(tester, form);
+      await driver.openNew();
+      final otherTeam = _TestRepository(driver.fake);
+      driver.replaceRepository(otherTeam);
+      await tester.pumpAndSettle();
+      await driver.finish('submit');
+
+      expect(otherTeam.saves, 0);
+      expect(driver.repo.saves, 1);
+      expect((await driver.savedReport()).teamId, 'teamA');
+    });
+
     for (final (mode, button) in [('new report', 'submit'), ('edit', 'save')]) {
       testWidgets('a failed save keeps the form open to try again ($mode)', (
         tester,
@@ -944,10 +961,11 @@ class _FormDriver {
   final _Form form;
   final fake = FakeFirebaseFirestore();
   late final repo = _TestRepository(fake);
+  late SharedPreferences _prefs;
 
   Future<void> open([MatchReport? existing, String? savedName]) async {
     SharedPreferences.setMockInitialValues({PrefKeys.scouterName: ?savedName});
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = _prefs = await SharedPreferences.getInstance();
     final event = Event(
       id: _eventId,
       name: '2026 Test Event',
@@ -998,6 +1016,14 @@ class _FormDriver {
   }
 
   Future<void> openEdit(MatchReport report) => open(report);
+
+  void replaceRepository(FirestoreRepository repository) =>
+      ProviderScope.containerOf(
+        tester.element(find.byType(PageView)),
+      ).updateOverrides([
+        sharedPreferencesProvider.overrideWithValue(_prefs),
+        firestoreRepositoryProvider.overrideWithValue(repository),
+      ]);
 
   Future<void> goTo(String page) async {
     // The form has 5 pages. The limit makes a stuck form fail, not hang.

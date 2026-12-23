@@ -6,7 +6,6 @@ import '../../core/errors/app_error.dart';
 import '../../core/errors/error_mapper.dart';
 import '../../core/validation/form_validators.dart';
 import '../../data/models/match_report.dart';
-import '../../data/repositories/providers.dart';
 import '../widgets/scouting_form_widget.dart';
 import '../widgets/match_timer.dart';
 import '../widgets/counter_card.dart';
@@ -26,8 +25,6 @@ class FrcRebuiltForm extends ScoutingFormWidget {
   @override
   ConsumerState<FrcRebuiltForm> createState() => _FrcRebuiltFormState();
 
-  @override
-  Map<String, dynamic> collectGameData() => {};
 }
 
 class _FrcRebuiltFormState extends ConsumerState<FrcRebuiltForm>
@@ -555,6 +552,7 @@ class _FrcRebuiltFormState extends ConsumerState<FrcRebuiltForm>
                     liveSecondsRemaining: _isEditing
                         ? null
                         : _timerController.secondsRemaining,
+                    timing: MatchTiming.frc,
                     onDiedAtSecondsChanged: (s) =>
                         setState(() => _diedAtSeconds = s),
                     reasonController: _diedReasonCtrl,
@@ -917,9 +915,7 @@ class _FrcRebuiltFormState extends ConsumerState<FrcRebuiltForm>
 
     try {
       if (existing != null) {
-        await ref
-            .read(firestoreRepositoryProvider)
-            .updateMatch(widget.eventId, report);
+        await repository.updateMatch(widget.eventId, report);
       } else {
         await createReplacingDuplicates(report);
       }
