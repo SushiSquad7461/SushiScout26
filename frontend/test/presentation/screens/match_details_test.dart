@@ -229,6 +229,25 @@ void main() {
     });
   }
 
+  // The app writes the right types, but an edit in the Firebase console can
+  // store text.
+  testWidgets('a value with a wrong type does not break the screen', (
+    tester,
+  ) async {
+    await _show(tester, 'FRC', const {
+      'auto_fuel': '12',
+      'auto_tower_l1': 'true',
+      'trench_traverse': 'yes',
+      'shooting_range_mid': 1,
+    });
+
+    expect(_rows(tester, {'L1 Hang', 'Trench Traverse', 'Mid Range'}), [
+      ('L1 Hang', 'Yes'),
+      ('Trench Traverse', 'No'),
+      ('Mid Range', 'No'),
+    ]);
+  });
+
   testWidgets('says if the report is still only on this device', (
     tester,
   ) async {

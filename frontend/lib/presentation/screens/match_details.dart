@@ -314,17 +314,15 @@ class MatchDetailsScreen extends ConsumerWidget {
   }
 
   List<Widget> _buildFrcSections(BuildContext context, Color allianceColor) {
-    final data = match.gameData;
-
     return [
       _SectionCard(
         title: "autonomous",
         accentColor: allianceColor,
         children: [
-          _DataRow(label: "Fuel Scored", value: "${data['auto_fuel'] ?? 0}"),
+          _DataRow(label: "Fuel Scored", value: "${match.autoFuel}"),
           _DataRow(
             label: "L1 Hang",
-            value: (data['auto_tower_l1'] ?? false) ? "Yes" : "No",
+            value: match.autoTowerL1 ? "Yes" : "No",
           ),
         ],
       ),
@@ -333,10 +331,10 @@ class MatchDetailsScreen extends ConsumerWidget {
         title: "teleop",
         accentColor: allianceColor,
         children: [
-          _DataRow(label: "Fuel Scored", value: "${data['teleop_fuel'] ?? 0}"),
+          _DataRow(label: "Fuel Scored", value: "${match.teleopFuel}"),
           _DataRow(
             label: "Climb Level",
-            value: "Level ${data['teleop_tower_level'] ?? 0}",
+            value: "Level ${match.teleopTowerLevel}",
           ),
         ],
       ),
@@ -347,11 +345,11 @@ class MatchDetailsScreen extends ConsumerWidget {
         children: [
           _DataRow(
             label: "Trench Traverse",
-            value: (data['trench_traverse'] ?? false) ? "Yes" : "No",
+            value: match.trenchTraverse ? "Yes" : "No",
           ),
           _DataRow(
             label: "Bump Traverse",
-            value: (data['bump_traverse'] ?? false) ? "Yes" : "No",
+            value: match.bumpTraverse ? "Yes" : "No",
           ),
         ],
       ),
@@ -362,15 +360,15 @@ class MatchDetailsScreen extends ConsumerWidget {
         children: [
           _DataRow(
             label: "Close Range",
-            value: (data['shooting_range_close'] ?? false) ? "Yes" : "No",
+            value: match.shootingRangeClose ? "Yes" : "No",
           ),
           _DataRow(
             label: "Mid Range",
-            value: (data['shooting_range_mid'] ?? false) ? "Yes" : "No",
+            value: match.shootingRangeMid ? "Yes" : "No",
           ),
           _DataRow(
             label: "Far Range",
-            value: (data['shooting_range_far'] ?? false) ? "Yes" : "No",
+            value: match.shootingRangeFar ? "Yes" : "No",
           ),
         ],
       ),
