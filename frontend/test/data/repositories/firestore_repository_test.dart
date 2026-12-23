@@ -273,6 +273,23 @@ void main() {
     expect(matches.map((m) => m.id), ['day3', 'day2', 'day1']);
   });
 
+  test('a report with a wrong type does not hide the others', () async {
+    for (final id in ['m1', 'm2']) {
+      await repo.createMatch('teamA_evt', buildMatch(id: id));
+    }
+    await fake.collection('matches').doc('m1').update({
+      'matchNumber': '12',
+      'gameData': 'x',
+    });
+
+    final matches = await repo.watchMatches('teamA_evt').first;
+
+    expect(
+      {for (final match in matches) match.id: match.matchNumber},
+      {'m1': 12, 'm2': 1},
+    );
+  });
+
   // The connection bar has no other source. If this stream says "synced" too
   // early, a scout closes the app before the report uploads.
   test('watchMatchesView follows the connection and each upload', () async {

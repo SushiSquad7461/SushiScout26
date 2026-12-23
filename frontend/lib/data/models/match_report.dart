@@ -1,5 +1,22 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+// These read a stored value and never throw. One report that throws stops the
+// match list for the whole team. The app writes the right types, but an edit in
+// the Firebase console can store "12" for 12.
+
+num? _asNum(Object? value) {
+  final number = value is String ? num.tryParse(value) : value;
+  return number is num && number.isFinite ? number : null;
+}
+
+int? _asInt(Object? value) => _asNum(value)?.toInt();
+
+bool _asBool(Object? value) =>
+    value == true || (value is String && value.toLowerCase() == 'true');
+
+String? _asString(Object? value) =>
+    value is String || value is num || value is bool ? '$value' : null;
+
 class MatchReport {
   final String id;
   final String matchId; // e.g. "qm1_4198"
@@ -18,7 +35,7 @@ class MatchReport {
   final String programType; // 'FRC' or 'FTC'
 
   // Common
-  bool get robotDied => gameData['robot_died'] ?? false;
+  bool get robotDied => _asBool(gameData['robot_died']);
 
   /// True for an FTC report. The key checks catch a report whose
   /// programType was never set: `hive_tips_auto` marks a BIOBUZZ report,
@@ -27,37 +44,37 @@ class MatchReport {
       programType == 'FTC' ||
       gameData.containsKey('hive_tips_auto') ||
       gameData.containsKey('artifacts_auto');
-  int? get diedAtSeconds => (gameData['died_at_seconds'] as num?)?.toInt();
-  String get diedReason => gameData['died_reason'] ?? '';
+  int? get diedAtSeconds => _asInt(gameData['died_at_seconds']);
+  String get diedReason => _asString(gameData['died_reason']) ?? '';
 
   // FRC getters
-  int get autoFuel => gameData['auto_fuel'] ?? 0;
-  bool get autoTowerL1 => gameData['auto_tower_l1'] ?? false;
-  int get teleopFuel => gameData['teleop_fuel'] ?? 0;
-  int get teleopTowerLevel => gameData['teleop_tower_level'] ?? 0;
-  int get defenseRating => gameData['defense_rating'] ?? 0;
-  int get driverSkill => gameData['driver_skill'] ?? 0;
-  int get drivetrainSpeed => gameData['drivetrain_speed'] ?? 0;
-  int get intakeSpeed => gameData['intake_speed'] ?? 0;
-  int get shooterSpeed => gameData['shooter_speed'] ?? 0;
-  String? get defenseCause => gameData['defense_cause'] as String?;
-  bool get trenchTraverse => gameData['trench_traverse'] ?? false;
-  bool get bumpTraverse => gameData['bump_traverse'] ?? false;
-  bool get shootingRangeClose => gameData['shooting_range_close'] ?? false;
-  bool get shootingRangeMid => gameData['shooting_range_mid'] ?? false;
-  bool get shootingRangeFar => gameData['shooting_range_far'] ?? false;
+  int get autoFuel => _asInt(gameData['auto_fuel']) ?? 0;
+  bool get autoTowerL1 => _asBool(gameData['auto_tower_l1']);
+  int get teleopFuel => _asInt(gameData['teleop_fuel']) ?? 0;
+  int get teleopTowerLevel => _asInt(gameData['teleop_tower_level']) ?? 0;
+  int get defenseRating => _asInt(gameData['defense_rating']) ?? 0;
+  int get driverSkill => _asInt(gameData['driver_skill']) ?? 0;
+  int get drivetrainSpeed => _asInt(gameData['drivetrain_speed']) ?? 0;
+  int get intakeSpeed => _asInt(gameData['intake_speed']) ?? 0;
+  int get shooterSpeed => _asInt(gameData['shooter_speed']) ?? 0;
+  String? get defenseCause => _asString(gameData['defense_cause']);
+  bool get trenchTraverse => _asBool(gameData['trench_traverse']);
+  bool get bumpTraverse => _asBool(gameData['bump_traverse']);
+  bool get shootingRangeClose => _asBool(gameData['shooting_range_close']);
+  bool get shootingRangeMid => _asBool(gameData['shooting_range_mid']);
+  bool get shootingRangeFar => _asBool(gameData['shooting_range_far']);
 
   // FTC getters (2026-27 BIOBUZZ)
-  bool get leave => gameData['leave'] ?? false;
-  int get hiveTipsAuto => (gameData['hive_tips_auto'] as num?)?.toInt() ?? 0;
-  int get hiveTipsTeleop =>
-      (gameData['hive_tips_teleop'] as num?)?.toInt() ?? 0;
-  bool get flowerScore => gameData['flower_score'] ?? false;
-  bool get flowerDescore => gameData['flower_descore'] ?? false;
-  bool get pollenShooter => gameData['pollen_shooter'] ?? false;
-  bool get nectarShooter => gameData['nectar_shooter'] ?? false;
-  bool get park => gameData['park'] ?? false;
-  double get driverQuality => (gameData['driver_quality'] ?? 0).toDouble();
+  bool get leave => _asBool(gameData['leave']);
+  int get hiveTipsAuto => _asInt(gameData['hive_tips_auto']) ?? 0;
+  int get hiveTipsTeleop => _asInt(gameData['hive_tips_teleop']) ?? 0;
+  bool get flowerScore => _asBool(gameData['flower_score']);
+  bool get flowerDescore => _asBool(gameData['flower_descore']);
+  bool get pollenShooter => _asBool(gameData['pollen_shooter']);
+  bool get nectarShooter => _asBool(gameData['nectar_shooter']);
+  bool get park => _asBool(gameData['park']);
+  double get driverQuality =>
+      _asNum(gameData['driver_quality'])?.toDouble() ?? 0;
 
   MatchReport({
     required this.id,
@@ -78,22 +95,25 @@ class MatchReport {
 
   factory MatchReport.fromFirestore(DocumentSnapshot doc) {
     final data = doc.data() as Map<String, dynamic>;
-    final gameData = data['gameData'] as Map<String, dynamic>? ?? {};
+    final gameData = data['gameData'];
+    final createdAt = data['createdAt'];
     return MatchReport(
       id: doc.id,
-      matchId: data['matchId'] ?? '',
-      matchNumber: data['matchNumber'] ?? 0,
-      teamNumber: data['teamNumber'] ?? 0,
-      alliance: data['alliance'] ?? 'Red',
-      scouterName: data['scouterName'] ?? '',
-      gameData: gameData,
-      comments: data['comments'] ?? '',
-      createdAt: (data['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
+      matchId: _asString(data['matchId']) ?? '',
+      matchNumber: _asInt(data['matchNumber']) ?? 0,
+      teamNumber: _asInt(data['teamNumber']) ?? 0,
+      alliance: _asString(data['alliance']) ?? 'Red',
+      scouterName: _asString(data['scouterName']) ?? '',
+      gameData: gameData is Map<String, dynamic> ? gameData : {},
+      comments: _asString(data['comments']) ?? '',
+      createdAt: createdAt is Timestamp
+          ? createdAt.toDate()
+          : DateTime.tryParse('$createdAt') ?? DateTime.now(),
       isSynced: !doc.metadata.hasPendingWrites,
-      isDeleted: data['isDeleted'] ?? false,
-      eventId: data['eventId'] ?? '',
-      teamId: data['teamId'] ?? '',
-      programType: data['programType'] ?? 'FRC',
+      isDeleted: _asBool(data['isDeleted']),
+      eventId: _asString(data['eventId']) ?? '',
+      teamId: _asString(data['teamId']) ?? '',
+      programType: _asString(data['programType']) ?? 'FRC',
     );
   }
 
