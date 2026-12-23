@@ -67,7 +67,10 @@ void main() {
   });
 
   // Real authProvider + mocked repos; seed an authenticated two-team user.
-  ProviderContainer authedContainer({String current = 'teamA'}) {
+  ProviderContainer authedContainer({
+    String current = 'teamA',
+    String roleInB = 'member',
+  }) {
     final c = ProviderContainer(
       overrides: [
         teamRepositoryProvider.overrideWithValue(mockTeamRepository),
@@ -82,7 +85,7 @@ void main() {
           status: AuthStatus.authenticated,
           userId: 'alice',
           currentTeamId: current,
-          teamMemberships: {'teamA': 'admin', 'teamB': 'member'},
+          teamMemberships: {'teamA': 'admin', 'teamB': roleInB},
         );
     return c;
   }
@@ -230,6 +233,129 @@ void main() {
         find.widgetWithText(TextButton, 'regenerate'),
       );
       expect(button.onPressed, isNotNull);
+    });
+  });
+
+  group('a team switch during regenerate', () {
+    const reason = 'The team is busy. Try again in a moment.';
+    final regenerate = find.widgetWithText(TextButton, 'regenerate');
+    final confirm = find.widgetWithText(FilledButton, 'regenerate');
+    late Completer<String> newCode;
+    late Completer<Team?> teamB;
+    late ProviderContainer container;
+
+    // Spinners never settle, so pump a fixed time.
+    Future<void> settle(WidgetTester tester) async {
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    /// An admin of both teams, with teamA active.
+    Future<void> open(WidgetTester tester) async {
+      await grow(tester);
+      newCode = Completer();
+      teamB = Completer();
+      when(
+        mockTeamRepository.getUserTeams('alice'),
+      ).thenAnswer((_) async => [team('teamA'), team('teamB')]);
+      when(mockTeamRepository.getTeam('teamB')).thenAnswer((_) => teamB.future);
+      when(
+        mockTeamRepository.regenerateInviteCode(
+          teamId: 'teamA',
+          requestingUserId: 'alice',
+        ),
+      ).thenAnswer((_) => newCode.future);
+      container = authedContainer(roleInB: 'admin');
+      await tester.pumpWidget(wrap(container));
+      await settle(tester);
+    }
+
+    Future<void> startRegenerate(WidgetTester tester) async {
+      await tester.tap(regenerate);
+      await settle(tester);
+      await tester.tap(confirm);
+      await settle(tester);
+      expect(find.text('regenerating…'), findsOneWidget);
+    }
+
+    Future<void> switchToTeamB(WidgetTester tester) async {
+      await tester.tap(find.text('Team teamB'));
+      teamB.complete(team('teamB'));
+      await settle(tester);
+      expect(container.read(currentTeamIdProvider), 'teamB');
+    }
+
+    testWidgets('leaves the button of the new team usable', (tester) async {
+      await open(tester);
+      await startRegenerate(tester);
+      await switchToTeamB(tester);
+
+      expect(tester.widget<TextButton>(regenerate).onPressed, isNotNull);
+    });
+
+    testWidgets('hides a later refusal for the old team', (tester) async {
+      await open(tester);
+      await startRegenerate(tester);
+      await switchToTeamB(tester);
+      newCode.completeError(const AuthException(reason));
+      await settle(tester);
+
+      expect(find.text(reason), findsNothing);
+    });
+
+    testWidgets('removes the error of the old team', (tester) async {
+      await open(tester);
+      await startRegenerate(tester);
+      await tester.tap(find.text('Team teamB'));
+      newCode.completeError(const AuthException(reason));
+      await settle(tester);
+      expect(find.text(reason), findsOneWidget);
+
+      teamB.complete(team('teamB'));
+      await settle(tester);
+      expect(container.read(currentTeamIdProvider), 'teamB');
+      expect(find.text(reason), findsNothing);
+    });
+
+    testWidgets('keeps the new team busy when the old one ends', (
+      tester,
+    ) async {
+      await open(tester);
+      when(
+        mockTeamRepository.regenerateInviteCode(
+          teamId: 'teamB',
+          requestingUserId: 'alice',
+        ),
+      ).thenAnswer((_) => Completer<String>().future);
+      await startRegenerate(tester);
+      await switchToTeamB(tester);
+      await startRegenerate(tester);
+      newCode.complete('NEWCODE2');
+      await settle(tester);
+
+      expect(find.text('regenerating…'), findsOneWidget);
+    });
+
+    // The old code stops working at once, and the admin now sees teamB.
+    testWidgets('drops a request that nobody confirmed yet', (tester) async {
+      await open(tester);
+      await tester.tap(find.text('Team teamB'));
+      await tester.pump();
+      await tester.tap(regenerate);
+      await settle(tester);
+      teamB.complete(team('teamB'));
+      await settle(tester);
+      expect(container.read(currentTeamIdProvider), 'teamB');
+      await tester.tap(confirm);
+      await settle(tester);
+
+      verifyNever(
+        mockTeamRepository.regenerateInviteCode(
+          teamId: anyNamed('teamId'),
+          requestingUserId: anyNamed('requestingUserId'),
+        ),
+      );
+      expect(tester.widget<TextButton>(regenerate).onPressed, isNotNull);
     });
   });
 

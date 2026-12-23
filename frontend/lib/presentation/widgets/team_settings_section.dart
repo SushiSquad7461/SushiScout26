@@ -107,7 +107,10 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
         ],
       ),
     );
-    if (confirmed != true) return;
+    // A slow switch can end while the dialog is open. The admin then sees
+    // another team, and the old code would stop working at once.
+    if (confirmed != true || !mounted) return;
+    if (ref.read(currentTeamIdProvider) != teamId) return;
 
     final userId = ref.read(authProvider).userId;
     if (userId == null) return;
@@ -122,9 +125,14 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
       if (!mounted) return;
       ref.invalidate(userTeamsProvider);
     } catch (e) {
-      if (mounted) setState(() => _error = userMessageFor(e));
+      if (mounted && ref.read(currentTeamIdProvider) == teamId) {
+        setState(() => _error = userMessageFor(e));
+      }
     } finally {
-      if (mounted) setState(() => _regenerating = false);
+      // After a team switch, _regenerating belongs to the new team.
+      if (mounted && ref.read(currentTeamIdProvider) == teamId) {
+        setState(() => _regenerating = false);
+      }
     }
   }
 
@@ -136,6 +144,15 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
     final currentTeamId = ref.watch(currentTeamIdProvider);
     final isAdmin = ref.watch(isTeamAdminProvider);
     final userId = ref.watch(currentUserIdProvider);
+
+    // The error and the busy button belong to the previous team.
+    ref.listen<String?>(currentTeamIdProvider, (previous, next) {
+      if (previous == next) return;
+      setState(() {
+        _error = null;
+        _regenerating = false;
+      });
+    });
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
