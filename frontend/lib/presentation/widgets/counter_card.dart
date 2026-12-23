@@ -22,7 +22,7 @@ import '../theme/team_brand.dart';
 ///
 /// [brand] is optional and resolves from [BrandScope], so existing call sites
 /// compile unchanged.
-class CounterCard extends StatelessWidget {
+class CounterCard extends StatefulWidget {
   final String label;
   final int value;
   final Function(int) onChanged;
@@ -51,11 +51,56 @@ class CounterCard extends StatelessWidget {
   });
 
   @override
+  State<CounterCard> createState() => _CounterCardState();
+}
+
+class _CounterCardState extends State<CounterCard> {
+  // The value and the step after the last tap. On a slow phone, the next tap
+  // can come before the redraw that brings them back from the parent. Each
+  // redraw sets them again, because the parent can refuse or limit a value.
+  late int _value;
+  late int _step;
+
+  void _changeValue(int change) {
+    final next = (_value + change).clamp(widget.minValue, widget.maxValue);
+    if (next == _value) return;
+    HapticFeedback.lightImpact();
+    // A parent that refuses the value does not rebuild this card.
+    setState(() => _value = next);
+    widget.onChanged(next);
+  }
+
+  Future<void> _changeStep(int change) async {
+    if (change > 0 ? _step >= 10 : _step <= 1) return;
+    HapticFeedback.lightImpact();
+    _step += change;
+    try {
+      // The form stores the step on disk first, which can take some frames.
+      await widget.onStepChanged!(_step);
+    } finally {
+      if (mounted) setState(() {});
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final b = brand ?? BrandScope.of(context);
+    final CounterCard(
+      :label,
+      :value,
+      :accentColor,
+      :helperText,
+      :minValue,
+      :maxValue,
+      :showStepControl,
+      :stepSize,
+      :onStepChanged,
+    ) = widget;
+    final b = widget.brand ?? BrandScope.of(context);
     final accent = accentColor ?? colorScheme.onSurface;
+    _value = value;
+    _step = stepSize;
 
     return Card(
       elevation: 0,
@@ -75,7 +120,7 @@ class CounterCard extends StatelessWidget {
             if (helperText != null) ...[
               const SizedBox(height: AppTheme.spacingXs),
               Text(
-                helperText!,
+                helperText,
                 style: AppTheme.helper(b, color: colorScheme.onSurfaceVariant),
                 textAlign: TextAlign.center,
               ),
@@ -91,12 +136,7 @@ class CounterCard extends StatelessWidget {
                   icon: Icons.remove,
                   semanticLabel: 'Decrease $label by $stepSize',
                   onPressed: value > minValue
-                      ? () {
-                          HapticFeedback.lightImpact();
-                          onChanged(
-                            (value - stepSize).clamp(minValue, maxValue),
-                          );
-                        }
+                      ? () => _changeValue(-stepSize)
                       : null,
                   colorScheme: colorScheme,
                   accentColor: accentColor,
@@ -132,12 +172,7 @@ class CounterCard extends StatelessWidget {
                   icon: Icons.add,
                   semanticLabel: 'Increase $label by $stepSize',
                   onPressed: value < maxValue
-                      ? () {
-                          HapticFeedback.lightImpact();
-                          onChanged(
-                            (value + stepSize).clamp(minValue, maxValue),
-                          );
-                        }
+                      ? () => _changeValue(stepSize)
                       : null,
                   colorScheme: colorScheme,
                   accentColor: accentColor,
@@ -164,12 +199,7 @@ class CounterCard extends StatelessWidget {
                   _StepControlButton(
                     icon: Icons.remove,
                     semanticLabel: 'Decrease step size',
-                    onPressed: stepSize > 1
-                        ? () {
-                            HapticFeedback.lightImpact();
-                            onStepChanged!(stepSize - 1);
-                          }
-                        : null,
+                    onPressed: stepSize > 1 ? () => _changeStep(-1) : null,
                     colorScheme: colorScheme,
                     accentColor: accentColor,
                   ),
@@ -192,12 +222,7 @@ class CounterCard extends StatelessWidget {
                   _StepControlButton(
                     icon: Icons.add,
                     semanticLabel: 'Increase step size',
-                    onPressed: stepSize < 10
-                        ? () {
-                            HapticFeedback.lightImpact();
-                            onStepChanged!(stepSize + 1);
-                          }
-                        : null,
+                    onPressed: stepSize < 10 ? () => _changeStep(1) : null,
                     colorScheme: colorScheme,
                     accentColor: accentColor,
                   ),

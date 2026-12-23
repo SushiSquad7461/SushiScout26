@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -384,6 +386,153 @@ void main() {
       },
     );
 
+    // A slow phone can take two taps before it draws one frame.
+    group('before the next redraw', () {
+      testWidgets('two taps count twice, in both directions', (tester) async {
+        final values = <int>[];
+        await tester.pumpWidget(
+          buildTestWidget(value: 5, onChanged: values.add),
+        );
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.pump();
+        expect(find.text('7'), findsOneWidget);
+
+        await tester.tap(find.byIcon(Icons.remove));
+        await tester.tap(find.byIcon(Icons.remove));
+        await tester.tap(find.byIcon(Icons.remove));
+        await tester.pump();
+        expect(find.text('4'), findsOneWidget);
+        expect(values, [6, 7, 6, 5, 4]);
+      });
+
+      testWidgets('every repeat of a hold counts', (tester) async {
+        final values = <int>[];
+        await tester.pumpWidget(
+          buildTestWidget(value: 0, onChanged: values.add),
+        );
+        final gesture = await tester.startGesture(
+          tester.getCenter(find.byIcon(Icons.add)),
+        );
+        await tester.pump(kLongPressTimeout);
+        // One pump draws one frame, after all three repeats.
+        await tester.pump(const Duration(seconds: 3));
+        await gesture.up();
+
+        expect(values, [1, 2, 3, 4]);
+      });
+
+      testWidgets('taps past a limit do nothing', (tester) async {
+        final values = <int>[];
+        await tester.pumpWidget(
+          buildTestWidget(value: 6, onChanged: values.add, maxValue: 7),
+        );
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.pump();
+
+        expect(values, [7]);
+      });
+
+      testWidgets('two taps on the step control count twice', (tester) async {
+        final steps = <int>[];
+        await tester.pumpWidget(
+          buildTestWidget(
+            value: 0,
+            onChanged: (_) {},
+            stepSize: 8,
+            onStepChanged: steps.add,
+          ),
+        );
+        await tester.tap(find.bySemanticsLabel('Increase step size'));
+        await tester.tap(find.bySemanticsLabel('Increase step size'));
+        await tester.tap(find.bySemanticsLabel('Increase step size'));
+
+        expect(steps, [9, 10]);
+      });
+
+      // The form stores the step on disk before it gives it back.
+      testWidgets('a slow parent does not lose a tap on the step control', (
+        tester,
+      ) async {
+        final steps = <int>[];
+        final disk = Completer<void>();
+        await tester.pumpWidget(
+          buildTestWidget(
+            value: 0,
+            onChanged: (_) {},
+            onStepChanged: (step) {
+              steps.add(step);
+              return disk.future;
+            },
+          ),
+        );
+        await tester.tap(find.bySemanticsLabel('Increase step size'));
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.tap(find.bySemanticsLabel('Increase step size'));
+
+        expect(steps, [2, 3]);
+      });
+    });
+
+    group('the parent decides the value', () {
+      Future<void> pumpWithParent(
+        WidgetTester tester, {
+        required int value,
+        required void Function(int, void Function(int)) onChanged,
+      }) => tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => CounterCard(
+                label: 'Test Counter',
+                value: value,
+                onChanged: (v) =>
+                    onChanged(v, (stored) => setState(() => value = stored)),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      testWidgets('a refused tap does not count', (tester) async {
+        final asked = <int>[];
+        await pumpWithParent(
+          tester,
+          value: 5,
+          onChanged: (v, _) => asked.add(v),
+        );
+        for (var i = 0; i < 2; i++) {
+          await tester.tap(find.byIcon(Icons.add));
+          await tester.pump();
+        }
+
+        expect(find.text('5'), findsOneWidget);
+        expect(asked, [6, 6]);
+      });
+
+      testWidgets('the next tap starts at the value that the parent stored', (
+        tester,
+      ) async {
+        final asked = <int>[];
+        await pumpWithParent(
+          tester,
+          value: 5,
+          onChanged: (v, store) {
+            asked.add(v);
+            store(v == 6 ? 20 : v);
+          },
+        );
+        for (var i = 0; i < 2; i++) {
+          await tester.tap(find.byIcon(Icons.add));
+          await tester.pump();
+        }
+
+        expect(find.text('21'), findsOneWidget);
+        expect(asked, [6, 21]);
+      });
+    });
+
     group('step size', () {
       testWidgets('a tap changes the value by the step', (tester) async {
         final values = <int>[];
@@ -438,6 +587,9 @@ void main() {
           await tester.tap(find.bySemanticsLabel('Decrease step size'));
           expect(steps, down);
 
+          // This parent refuses every step, so a redraw brings the old one
+          // back.
+          await tester.pump();
           steps.clear();
           await tester.tap(find.bySemanticsLabel('Increase step size'));
           expect(steps, up);
