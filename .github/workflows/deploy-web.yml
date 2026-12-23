@@ -72,7 +72,8 @@ jobs:
           path: |
             frontend/build/web
             frontend/lib
-          retention-days: 7
+          retention-days: 30
+          overwrite: true
           if-no-files-found: error
 
   # The only job that can get a credential. Do not add a checkout, a build step,
@@ -139,10 +140,16 @@ jobs:
           set -euo pipefail
           mkdir "$RUNNER_TEMP/tools"
           cd "$RUNNER_TEMP/tools"
-          curl -fsSL -o firebase "https://github.com/firebase/firebase-tools/releases/download/v$FIREBASE_VERSION/firebase-tools-linux"
-          curl -fsSL -o sentry-cli "https://github.com/getsentry/sentry-cli/releases/download/$SENTRY_CLI_VERSION/sentry-cli-Linux-x86_64"
-          printf '%s  %s\n' "$FIREBASE_SHA256" firebase "$SENTRY_CLI_SHA256" sentry-cli | sha256sum --check
-          chmod +x firebase sentry-cli
+          curl -fsSL --retry 3 -o firebase "https://github.com/firebase/firebase-tools/releases/download/v$FIREBASE_VERSION/firebase-tools-linux"
+          echo "$FIREBASE_SHA256  firebase" | sha256sum --check
+          chmod +x firebase
+          if curl -fsSL --retry 3 -o sentry-cli "https://github.com/getsentry/sentry-cli/releases/download/$SENTRY_CLI_VERSION/sentry-cli-Linux-x86_64"; then
+            echo "$SENTRY_CLI_SHA256  sentry-cli" | sha256sum --check
+            chmod +x sentry-cli
+          else
+            echo "::warning::The download of sentry-cli failed. No source maps go to Sentry."
+            rm -f sentry-cli
+          fi
 
       # The same steps that sentry_dart_plugin does for a deploy by hand.
       - name: Send the source maps to Sentry
@@ -156,6 +163,7 @@ jobs:
             echo "::warning::No SENTRY_AUTH_TOKEN. Crash reports from this build are minified."
             exit 0
           fi
+          [ -x "$RUNNER_TEMP/tools/sentry-cli" ] || exit 0
           # sentry-cli reads settings from the current folder. Keep it away from
           # the files of the build.
           cd "$RUNNER_TEMP/tools"
@@ -179,7 +187,7 @@ jobs:
           release="$(jq -r '"\(.app_name)@\(.version)+\(.build_number)"' "$web/version.json")"
           # A failed upload must not stop a deploy at an event.
           ./sentry-cli --url https://sentry.io/ sourcemaps upload --release "$release" \
-            "${strip[@]}" --ext js --ext map --ext dart "$web" "$RUNNER_TEMP/stage" ||
+            "${strip[@]}" --ignore 'build/**' --ext js --ext map --ext dart "$web" "$RUNNER_TEMP/stage" ||
             echo "::warning::The upload to Sentry failed. Crash reports will not be readable."
 
       - name: Remove the source maps

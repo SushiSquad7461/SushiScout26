@@ -189,9 +189,19 @@ TestFlight.
 
 ### Deploying
 
-The web app does not deploy automatically. The GitHub Action
-(`.github/workflows/deploy-web.yml`) does not work and is disabled. To deploy,
-run this command:
+A push to `master` does not update the live app without an approval. The GitHub
+Action `.github/workflows/deploy-web.yml` builds the web app after a push that
+changes `frontend/`, `firebase.json`, or the workflow. You can also start it by
+hand. Then do these steps:
+
+1. Open **Actions**, and select the **deploy-web** run.
+2. Examine the commit that the run deploys.
+3. Select **Review deployments**, and approve `web`.
+
+A newer run cancels an older run that waits for approval.
+
+You can also deploy from your computer. Run `flutter analyze` and `flutter test`
+first. Then run this command:
 
 ```bash
 firebase deploy --only hosting
@@ -199,21 +209,21 @@ firebase deploy --only hosting
 
 The `hosting.predeploy` setting in `firebase.json` runs
 `flutter build web --release` for you. This step prevents a stale
-`build/web` directory from reaching production. Run `flutter analyze` and
-`flutter test` before you deploy.
+`build/web` directory from reaching production.
 
 ### One-time CI setup
 
-To repair the deploy workflow, add a `FIREBASE_SERVICE_ACCOUNT` repository
-secret. Then enable the workflow in GitHub.
-Run this command to create it:
+The workflow uses no key. With Workload Identity Federation, Google gives a
+short-lived token to this workflow only. The token can change Hosting only. Do
+these steps once, after the workflow is on `master`:
 
-```bash
-# This command creates the service account, grants the Hosting roles, and
-# prints JSON output. Paste that output into GitHub, under Settings,
-# Secrets, Actions.
-firebase init hosting:github
-```
+1. In Google Cloud Shell, clone this repository. Then run
+   `bash scripts/deploy/setup_web_deploy.sh google`.
+2. On your computer, run `bash scripts/deploy/setup_web_deploy.sh github`. It
+   asks for a Sentry auth token.
+3. Run `gh workflow enable deploy-web.yml`.
+
+The workflow also uses the repository variable `SENTRY_DSN`.
 
 ### iOS PWA limits
 

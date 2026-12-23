@@ -27,7 +27,8 @@ account="github-web-deploy@$project.iam.gserviceaccount.com"
 
 google() {
   gcloud services enable --project "$project" \
-    cloudresourcemanager.googleapis.com firebasehosting.googleapis.com \
+    cloudresourcemanager.googleapis.com \
+    firebase.googleapis.com firebasehosting.googleapis.com \
     iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com
 
   gcloud iam service-accounts describe "$account" --project "$project" >/dev/null 2>&1 ||
@@ -84,8 +85,10 @@ github() {
   "deployment_branch_policy": { "protected_branches": false, "custom_branch_policies": true }
 }
 EOF
-  if ! gh api "repos/$repo/environments/web/deployment-branch-policies" \
-    --jq '.branch_policies[].name' | grep -qx master; then
+  local branches
+  branches="$(gh api "repos/$repo/environments/web/deployment-branch-policies" \
+    --jq '.branch_policies[].name')"
+  if ! grep -qx master <<<"$branches"; then
     gh api --method POST "repos/$repo/environments/web/deployment-branch-policies" \
       -f name=master -f type=branch >/dev/null
   fi
