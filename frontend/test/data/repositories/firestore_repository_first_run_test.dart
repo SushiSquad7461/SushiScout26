@@ -31,9 +31,12 @@ void main() {
       expect(await repo.getMatches('teamA_evt'), isEmpty);
     });
 
-    test('getDeletedMatches returns an empty list rather than throwing', () async {
-      expect(await repo.getDeletedMatches('teamA_evt'), isEmpty);
-    });
+    test(
+      'getDeletedMatches returns an empty list rather than throwing',
+      () async {
+        expect(await repo.getDeletedMatches('teamA_evt'), isEmpty);
+      },
+    );
 
     test('getEvents returns an empty list rather than throwing', () async {
       expect(await repo.getEvents(), isEmpty);
@@ -57,13 +60,16 @@ void main() {
       expect(event.data()!['autoCreated'], isTrue);
     });
 
-    test('strips the team prefix when deriving the event name and tbaKey', () async {
-      await repo.createMatch('teamA_evt', buildMatch(id: 'm1'));
+    test(
+      'strips the team prefix when deriving the event name and tbaKey',
+      () async {
+        await repo.createMatch('teamA_evt', buildMatch(id: 'm1'));
 
-      final event = await fake.collection('events').doc('teamA_evt').get();
-      expect(event.data()!['name'], 'evt');
-      expect(event.data()!['tbaKey'], 'evt');
-    });
+        final event = await fake.collection('events').doc('teamA_evt').get();
+        expect(event.data()!['name'], 'evt');
+        expect(event.data()!['tbaKey'], 'evt');
+      },
+    );
 
     test('stamps the owning team onto the auto-created event', () async {
       await repo.createMatch('teamA_evt', buildMatch(id: 'm1'));
@@ -73,42 +79,64 @@ void main() {
     });
 
     test('adopts the match programType when auto-creating the event', () async {
-      await repo.createMatch('teamA_evt', buildMatch(id: 'm1', programType: 'FTC'));
+      await repo.createMatch(
+        'teamA_evt',
+        buildMatch(id: 'm1', programType: 'FTC'),
+      );
 
       final event = await fake.collection('events').doc('teamA_evt').get();
       expect(event.data()!['programType'], 'FTC');
     });
 
-    test('a pre-existing event keeps its programType instead of being overwritten', () async {
-      await fake.collection('events').doc('teamA_evt').set({
-        'name': 'evt',
-        'programType': 'FTC',
-        'tbaKey': 'evt',
-        'teamId': 'teamA',
-      });
+    test(
+      'a pre-existing event keeps its programType instead of being overwritten',
+      () async {
+        await fake.collection('events').doc('teamA_evt').set({
+          'name': 'evt',
+          'programType': 'FTC',
+          'tbaKey': 'evt',
+          'teamId': 'teamA',
+        });
 
-      await repo.createMatch('teamA_evt', buildMatch(id: 'm1', programType: 'FRC'));
+        await repo.createMatch(
+          'teamA_evt',
+          buildMatch(id: 'm1', programType: 'FRC'),
+        );
 
-      final matches = await repo.getMatches('teamA_evt');
-      expect(matches.single.programType, 'FTC');
-    });
+        final matches = await repo.getMatches('teamA_evt');
+        expect(matches.single.programType, 'FTC');
+        final event = await fake.collection('events').doc('teamA_evt').get();
+        expect(event.data(), {
+          'name': 'evt',
+          'programType': 'FTC',
+          'tbaKey': 'evt',
+          'teamId': 'teamA',
+        });
+      },
+    );
   });
 
   group('writes that race a missing document', () {
-    test('trashMatch on a match that does not exist still stamps teamId', () async {
-      await repo.trashMatch('teamA_evt', 'ghost');
+    test(
+      'trashMatch on a match that does not exist still stamps teamId',
+      () async {
+        await repo.trashMatch('teamA_evt', 'ghost');
 
-      final doc = await fake.collection('matches').doc('ghost').get();
-      expect(doc.data()!['teamId'], 'teamA');
-      expect(doc.data()!['isDeleted'], isTrue);
-    });
+        final doc = await fake.collection('matches').doc('ghost').get();
+        expect(doc.data()!['teamId'], 'teamA');
+        expect(doc.data()!['isDeleted'], isTrue);
+      },
+    );
 
-    test('restoreMatch on a match that does not exist still stamps teamId', () async {
-      await repo.restoreMatch('teamA_evt', 'ghost');
+    test(
+      'restoreMatch on a match that does not exist still stamps teamId',
+      () async {
+        await repo.restoreMatch('teamA_evt', 'ghost');
 
-      final doc = await fake.collection('matches').doc('ghost').get();
-      expect(doc.data()!['teamId'], 'teamA');
-      expect(doc.data()!['isDeleted'], isFalse);
-    });
+        final doc = await fake.collection('matches').doc('ghost').get();
+        expect(doc.data()!['teamId'], 'teamA');
+        expect(doc.data()!['isDeleted'], isFalse);
+      },
+    );
   });
 }

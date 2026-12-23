@@ -1,7 +1,70 @@
+// ignore_for_file: subtype_of_sealed_class
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/data/models/match_report.dart';
 import 'package:frontend/data/repositories/firestore_repository.dart';
+
+typedef _Json = Map<String, dynamic>;
+
+/// fake_cloud_firestore never reports a cached read or a pending write. This
+/// replays one match through the given (isFromCache, hasPendingWrites) steps.
+class _ScriptedFirestore extends Fake implements FirebaseFirestore {
+  _ScriptedFirestore(this.steps);
+  final List<(bool, bool)> steps;
+
+  @override
+  CollectionReference<_Json> collection(String path) => _ScriptedQuery(steps);
+}
+
+class _ScriptedQuery implements CollectionReference<_Json> {
+  _ScriptedQuery(this.steps);
+  final List<(bool, bool)> steps;
+
+  // where() and orderBy() return this same query.
+  @override
+  dynamic noSuchMethod(Invocation invocation) => this;
+
+  @override
+  Stream<QuerySnapshot<_Json>> snapshots({
+    bool includeMetadataChanges = false,
+    ListenSource source = ListenSource.defaultSource,
+  }) => Stream.fromIterable([
+    // No document changes after the first step, so Firestore sends the rest
+    // only to a listener that asks for metadata changes.
+    for (final step in includeMetadataChanges ? steps : steps.take(1))
+      _ScriptedSnapshot(step),
+  ]);
+}
+
+class _ScriptedSnapshot extends Fake
+    implements QuerySnapshot<_Json>, QueryDocumentSnapshot<_Json> {
+  _ScriptedSnapshot(this.step);
+  final (bool, bool) step;
+
+  @override
+  List<QueryDocumentSnapshot<_Json>> get docs => [this];
+
+  @override
+  SnapshotMetadata get metadata => _ScriptedMetadata(step);
+
+  @override
+  String get id => 'm1';
+
+  @override
+  _Json data() => {};
+}
+
+class _ScriptedMetadata extends Fake implements SnapshotMetadata {
+  _ScriptedMetadata(this.step);
+  final (bool, bool) step;
+
+  @override
+  bool get isFromCache => step.$1;
+
+  @override
+  bool get hasPendingWrites => step.$2;
+}
 
 MatchReport buildMatch({
   required String id,
@@ -9,6 +72,7 @@ MatchReport buildMatch({
   Map<String, dynamic>? gameData,
   String programType = 'FRC',
   String teamId = '',
+  DateTime? createdAt,
 }) {
   return MatchReport(
     id: id,
@@ -18,7 +82,7 @@ MatchReport buildMatch({
     alliance: 'Red',
     scouterName: 'scout',
     gameData: gameData ?? {'auto_fuel': 3},
-    createdAt: DateTime(2026, 7, 22),
+    createdAt: createdAt ?? DateTime(2026, 7, 22),
     programType: programType,
     teamId: teamId,
   );
@@ -44,34 +108,46 @@ void main() {
       expect(matches.single.teamNumber, 4198);
     });
 
-    test('createMatch stamps the repository teamId onto the document', () async {
-      await repo.createMatch('teamA_evt', buildMatch(id: 'm1'));
+    test("createMatch uses the repository's team, not the report's", () async {
+      for (final reportTeam in ['', 'teamB']) {
+        await repo.createMatch(
+          'teamA_evt',
+          buildMatch(id: 'm1', teamId: reportTeam),
+        );
 
-      final matches = await repo.getMatches('teamA_evt');
-
-      expect(matches.single.teamId, 'teamA');
+        final raw = await fake.collection('matches').doc('m1').get();
+        expect(raw.data()!['teamId'], 'teamA', reason: '"$reportTeam"');
+        expect(raw.data()!['eventId'], 'teamA_evt');
+      }
     });
 
-    test('robotDied round-trips through gameData', () async {
-      await repo.createMatch(
-        'teamA_evt',
-        buildMatch(id: 'm1', gameData: {'auto_fuel': 3, 'robot_died': true}),
-      );
+    test('createMatch stores the scouted values unchanged', () async {
+      const reports = {
+        'FRC': {
+          'auto_fuel': 3,
+          'auto_tower_l1': true,
+          'teleop_fuel': 12,
+          'died_at_seconds': 95,
+          'defense_cause': null,
+          'robot_died': true,
+        },
+        'FTC': {
+          'leave': true,
+          'hive_tips_auto': 2,
+          'driver_quality': 4.5,
+          'robot_died': false,
+        },
+      };
+      for (final MapEntry(key: program, value: gameData) in reports.entries) {
+        await repo.createMatch(
+          'teamA_$program',
+          buildMatch(id: program, programType: program, gameData: gameData),
+        );
 
-      final matches = await repo.getMatches('teamA_evt');
-
-      expect(matches.single.robotDied, isTrue);
-    });
-
-    test('programType is persisted rather than inferred', () async {
-      await repo.createMatch(
-        'teamA_evt',
-        buildMatch(id: 'm1', programType: 'FTC', gameData: {'hive_tips_auto': 2}),
-      );
-
-      final matches = await repo.getMatches('teamA_evt');
-
-      expect(matches.single.programType, 'FTC');
+        final raw = await fake.collection('matches').doc(program).get();
+        expect(raw.data()!['gameData'], gameData);
+        expect(raw.data()!['programType'], program);
+      }
     });
 
     test('updateMatch overwrites fields on the existing document', () async {
@@ -139,44 +215,81 @@ void main() {
   // team B cannot trash team A's match would fail against correct code.
   // That guarantee is covered by test/firestore-rules/rules.test.js instead.
   group('team isolation (read side)', () {
-    test('a repository scoped to another team cannot read these matches', () async {
-      await repo.createMatch('teamA_evt', buildMatch(id: 'm1'));
+    test(
+      "every match query gives only the team's own matches of the event",
+      () async {
+        // An event id that both teams use, so only the team filter separates them.
+        for (final team in ['teamA', 'teamB']) {
+          final teamRepo = FirestoreRepository(fake, teamId: team);
+          for (final event in ['shared_evt', 'other_evt']) {
+            final id = '$team $event';
+            await teamRepo.createMatch(event, buildMatch(id: id));
+            await teamRepo.createMatch(event, buildMatch(id: '$id trash'));
+            await teamRepo.trashMatch(event, '$id trash');
+          }
+        }
+        const event = 'shared_evt';
 
-      final repoB = FirestoreRepository(fake, teamId: 'teamB');
+        final results = {
+          'getMatches': await repo.getMatches(event),
+          'watchMatches': await repo.watchMatches(event).first,
+          'getDeletedMatches': await repo.getDeletedMatches(event),
+          'watchTrash': await repo.watchTrash(event).first,
+        };
 
-      expect(await repoB.getMatches('teamA_evt'), isEmpty);
-    });
+        expect(results.map((k, v) => MapEntry(k, [for (final m in v) m.id])), {
+          'getMatches': ['teamA shared_evt'],
+          'watchMatches': ['teamA shared_evt'],
+          'getDeletedMatches': ['teamA shared_evt trash'],
+          'watchTrash': ['teamA shared_evt trash'],
+        });
+      },
+    );
 
-    test('getEvents only returns events belonging to the active team', () async {
-      await repo.createMatch('teamA_evt', buildMatch(id: 'm1'));
-      final repoB = FirestoreRepository(fake, teamId: 'teamB');
-      await repoB.createMatch('teamB_evt', buildMatch(id: 'm2'));
+    test(
+      'getEvents only returns events belonging to the active team',
+      () async {
+        await repo.createMatch('teamA_evt', buildMatch(id: 'm1'));
+        final repoB = FirestoreRepository(fake, teamId: 'teamB');
+        await repoB.createMatch('teamB_evt', buildMatch(id: 'm2'));
 
-      final eventsA = await repo.getEvents();
+        final eventsA = await repo.getEvents();
 
-      expect(eventsA.map((e) => e.id), ['teamA_evt']);
-    });
-
-    test('watchMatches only emits matches for the active team', () async {
-      final repoB = FirestoreRepository(fake, teamId: 'teamB');
-      await repo.createMatch('shared_evt', buildMatch(id: 'm1'));
-      await repoB.createMatch('shared_evt', buildMatch(id: 'm2'));
-
-      final emitted = await repo.watchMatches('shared_evt').first;
-
-      expect(emitted.map((m) => m.id), ['m1']);
-    });
+        expect(eventsA.map((e) => e.id), ['teamA_evt']);
+      },
+    );
   });
 
-  group('streams', () {
-    test('watchTrash emits only trashed matches', () async {
-      await repo.createMatch('teamA_evt', buildMatch(id: 'm1'));
-      await repo.createMatch('teamA_evt', buildMatch(id: 'm2', teamNumber: 254));
-      await repo.trashMatch('teamA_evt', 'm2');
+  test('the newest report comes first', () async {
+    for (final day in [2, 3, 1]) {
+      await repo.createMatch(
+        'teamA_evt',
+        buildMatch(id: 'day$day', createdAt: DateTime(2026, 7, day)),
+      );
+    }
 
-      final emitted = await repo.watchTrash('teamA_evt').first;
+    final matches = await repo.watchMatches('teamA_evt').first;
 
-      expect(emitted.map((m) => m.id), ['m2']);
-    });
+    expect(matches.map((m) => m.id), ['day3', 'day2', 'day1']);
+  });
+
+  // The connection bar has no other source. If this stream says "synced" too
+  // early, a scout closes the app before the report uploads.
+  test('watchMatchesView follows the connection and each upload', () async {
+    final offline = FirestoreRepository(
+      _ScriptedFirestore([
+        (true, true), // saved offline
+        (false, true), // online again, still uploading
+        (false, false), // uploaded
+      ]),
+      teamId: 'teamA',
+    );
+
+    final views = await offline.watchMatchesView('teamA_evt').toList();
+
+    expect(
+      [for (final v in views) (v.isFromCache, v.matches.single.isSynced)],
+      [(true, false), (false, false), (false, true)],
+    );
   });
 }
