@@ -228,6 +228,39 @@ void main() {
     });
   });
 
+  group('the died-time dialog', () {
+    for (final (name, minutes, seconds, button, expected) in [
+      ('stores the time', '0', '45', 'set', 45),
+      ('accepts more than 59 seconds', '1', '75', 'set', 135),
+      ('limits the time to the match clock', '9', '0', 'set', 150),
+      ('changes nothing on cancel', '0', '45', 'cancel', null),
+    ]) {
+      testWidgets(name, (tester) async {
+        int? saved;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: RobotDiedTimeAndReason(
+                diedAtSeconds: 65,
+                liveSecondsRemaining: ValueNotifier<int>(120),
+                onDiedAtSecondsChanged: (value) => saved = value,
+                reasonController: TextEditingController(),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('died at 1:05'));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(find.widgetWithText(TextField, 'min'), minutes);
+        await tester.enterText(find.widgetWithText(TextField, 'sec'), seconds);
+        await tester.tap(find.text(button));
+        await tester.pumpAndSettle();
+        expect(saved, expected);
+      });
+    }
+  });
+
   group('DefenseCauseSelector', () {
     // The exports know only these two values, and leave any other one blank.
     for (final (label, cause) in [

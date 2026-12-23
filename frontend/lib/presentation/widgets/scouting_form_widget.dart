@@ -152,58 +152,13 @@ class RobotDiedTimeAndReason extends StatelessWidget {
   }
 
   Future<void> _editTime(BuildContext context) async {
-    final current = diedAtSeconds ?? liveSecondsRemaining.value;
-    final minutesCtrl = TextEditingController(text: '${current ~/ 60}');
-    final secondsCtrl = TextEditingController(text: '${current % 60}');
-    try {
-      final result = await showDialog<int>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('set died/disabled time'),
-          content: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: minutesCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'min'),
-                ),
-              ),
-              const SizedBox(width: AppTheme.spacingMd),
-              Expanded(
-                child: TextField(
-                  controller: secondsCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'sec'),
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('cancel'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final minutes = int.tryParse(minutesCtrl.text) ?? 0;
-                final seconds = int.tryParse(secondsCtrl.text) ?? 0;
-                final total = (minutes * 60 + seconds).clamp(
-                  0,
-                  MatchTimer.clockStartSeconds,
-                );
-                Navigator.pop(ctx, total);
-              },
-              child: const Text('set'),
-            ),
-          ],
-        ),
-      );
-      if (result != null) onDiedAtSecondsChanged(result);
-    } finally {
-      minutesCtrl.dispose();
-      secondsCtrl.dispose();
-    }
+    final result = await showDialog<int>(
+      context: context,
+      builder: (_) => _DiedTimeDialog(
+        initialSeconds: diedAtSeconds ?? liveSecondsRemaining.value,
+      ),
+    );
+    if (result != null) onDiedAtSecondsChanged(result);
   }
 
   @override
@@ -233,6 +188,79 @@ class RobotDiedTimeAndReason extends StatelessWidget {
             labelText: 'Reason (optional)',
             border: OutlineInputBorder(),
           ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Closes with the time in seconds, or with null on cancel.
+///
+/// Owns its controllers, because the fields still use them while the dialog
+/// fades out.
+class _DiedTimeDialog extends StatefulWidget {
+  final int initialSeconds;
+
+  const _DiedTimeDialog({required this.initialSeconds});
+
+  @override
+  State<_DiedTimeDialog> createState() => _DiedTimeDialogState();
+}
+
+class _DiedTimeDialogState extends State<_DiedTimeDialog> {
+  late final _minutesCtrl = TextEditingController(
+    text: '${widget.initialSeconds ~/ 60}',
+  );
+  late final _secondsCtrl = TextEditingController(
+    text: '${widget.initialSeconds % 60}',
+  );
+
+  @override
+  void dispose() {
+    _minutesCtrl.dispose();
+    _secondsCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('set died/disabled time'),
+      content: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: _minutesCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'min'),
+            ),
+          ),
+          const SizedBox(width: AppTheme.spacingMd),
+          Expanded(
+            child: TextField(
+              controller: _secondsCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'sec'),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('cancel'),
+        ),
+        FilledButton(
+          onPressed: () {
+            final minutes = int.tryParse(_minutesCtrl.text) ?? 0;
+            final seconds = int.tryParse(_secondsCtrl.text) ?? 0;
+            final total = (minutes * 60 + seconds).clamp(
+              0,
+              MatchTimer.clockStartSeconds,
+            );
+            Navigator.pop(context, total);
+          },
+          child: const Text('set'),
         ),
       ],
     );
