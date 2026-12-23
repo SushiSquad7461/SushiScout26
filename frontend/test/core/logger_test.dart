@@ -30,8 +30,21 @@ void main() {
   setUp(() => transport = _RecordingTransport());
   tearDown(Sentry.close);
 
+  /// Waits until [count] events reach the transport.
+  ///
+  /// Do not use [pumpEventQueue] here. On Linux, Sentry starts a process to
+  /// read the device memory before it sends an event. A fixed number of event
+  /// loop turns can end before that process does.
+  Future<void> waitForEvents(int count) async {
+    final timer = Stopwatch()..start();
+    while (transport.sent.length < count &&
+        timer.elapsed < const Duration(seconds: 10)) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+  }
+
   Future<Map<String, dynamic>> onlyEvent() async {
-    await pumpEventQueue(times: 100);
+    await waitForEvents(1);
     return jsonDecode(transport.sent.single) as Map<String, dynamic>;
   }
 
@@ -79,7 +92,7 @@ void main() {
       data: {'scouterName': 'Zoe', 'token': 'secret-token'},
     );
     logger.e('Second', error: 'comment: robot is slow');
-    await pumpEventQueue(times: 100);
+    await waitForEvents(2);
 
     expect(transport.sent, hasLength(2));
     final all = transport.sent.join();
@@ -99,9 +112,11 @@ void main() {
     logger.w('offline', error: StateError('x'));
     logger.i('info');
     logger.d('debug');
-    await pumpEventQueue(times: 100);
+    // An error goes last. When it arrives, the others had time to arrive too.
+    logger.e('marker');
 
-    expect(transport.sent, isEmpty);
+    final event = await onlyEvent();
+    expect(event['message']['formatted'], 'marker');
   });
 
   test('nothing is sent when Sentry is off', () async {
