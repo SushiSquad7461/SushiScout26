@@ -161,8 +161,13 @@ class EventSyncRow extends ConsumerWidget {
     final matches = view.value?.matches ?? const <MatchReport>[];
     final pending = status.pendingCount;
     final synced = matches.length - pending;
+    // While the list of another event loads, `view` still holds the list of the
+    // event before.
+    final loading = view is AsyncLoading && !status.hasError;
     final countLabel = status.hasError
         ? "can't reach server"
+        : loading
+        ? 'loading…'
         : (pending == 0
               ? '$synced synced'
               : '$synced synced · $pending pending');
@@ -185,7 +190,10 @@ class EventSyncRow extends ConsumerWidget {
             ),
           ),
           const SizedBox(width: AppTheme.spacingSm),
-          SyncSquare(brand: brand, synced: !status.hasError && pending == 0),
+          SyncSquare(
+            brand: brand,
+            synced: !status.hasError && !loading && pending == 0,
+          ),
           const SizedBox(width: AppTheme.spacingXs),
           Text(
             countLabel,

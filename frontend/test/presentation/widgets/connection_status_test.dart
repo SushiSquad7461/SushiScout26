@@ -227,6 +227,40 @@ void main() {
       expect(watches, greaterThan(1));
     });
 
+    testWidgets('a list that still loads shows no synced count', (
+      tester,
+    ) async {
+      final next = StreamController<MatchesView>();
+      addTearDown(() => unawaited(next.close()));
+      await pumpStatus(
+        tester,
+        (eventId) => eventId == 'teamA_2026casj'
+            ? Stream.value(
+                MatchesView(
+                  matches: [_match(1, isSynced: true)],
+                  isFromCache: false,
+                ),
+              )
+            : next.stream,
+      );
+      expect(find.text('1 synced'), findsOneWidget);
+
+      // Riverpod still holds the list of the event before.
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(EventSyncRow)),
+      );
+      await container.read(settingsProvider.notifier).setEventCode('2026wasno');
+      await tester.pump();
+      expect(find.text('loading…'), findsOneWidget);
+      expect(find.textContaining('synced'), findsNothing);
+      expect(showsSynced(tester), isFalse);
+
+      next.add(const MatchesView(matches: [], isFromCache: false));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('0 synced'), findsOneWidget);
+    });
+
     testWidgets('follows the event that the scout picks', (tester) async {
       await pumpStatus(
         tester,
