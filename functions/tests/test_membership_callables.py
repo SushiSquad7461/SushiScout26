@@ -18,7 +18,8 @@ from tests.fake_firestore import FakeFirestore, _Query, _Writes  # noqa: E402
 def _req(uid, data):
     r = Mock()
     r.auth = Mock(uid=uid) if uid else None
-    r.data = data
+    # The app sends its sync version. A test can override it in `data`.
+    r.data = {'syncVersion': 1, **data}
     return r
 
 
@@ -354,6 +355,54 @@ class TestRemoveTeamMember(_MemberManagementCase):
         self.assertNotIn('teams/teamA/members/bob', self.db.docs)
         self.assertNotIn('teamA', stored['bob'])
         self.assertGreater(len(stored['bob']), 20)
+
+    def test_an_old_app_cannot_create_or_join(self):
+        self.claims['carol'] = {}
+        before = dict(self.db.docs)
+        for version in (None, 0, '1'):
+            for name, data in (('create_team', {'name': '1678'}),
+                               ('join_team', {'inviteCode': 'OLDCODE1'})):
+                with self.subTest(callable=name, version=version):
+                    # Not FAILED_PRECONDITION: installed apps show that code as
+                    # "can't leave the team" and hide the message.
+                    self.assertDenied(https_fn.FunctionsErrorCode.UNIMPLEMENTED,
+                                      name, 'carol', {**data, 'syncVersion': version})
+        self.assertEqual(self.db.docs, before)
+
+    def test_config_raises_the_minimum_version(self):
+        self.claims['carol'] = {}
+        self.db.docs['config/app'] = {'minSyncVersion': 2}
+        join = {'inviteCode': 'OLDCODE1'}
+        self.assertDenied(https_fn.FunctionsErrorCode.UNIMPLEMENTED,
+                          'join_team', 'carol', {**join, 'syncVersion': 1})
+        self.call('join_team', 'carol', {**join, 'syncVersion': 2})
+        self.assertIn('teams/teamA/members/carol', self.db.docs)
+
+    def test_the_version_from_an_android_app_is_read(self):
+        # The Android SDK sends each int in this form, and the Python SDK does
+        # not decode it.
+        def android(value):
+            return {'@type': 'type.googleapis.com/google.protobuf.Int64Value',
+                    'value': value}
+        self.claims['carol'] = {}
+        for value in ('0', 'x', None):
+            with self.subTest(value=value):
+                self.assertDenied(https_fn.FunctionsErrorCode.UNIMPLEMENTED,
+                                  'create_team', 'carol',
+                                  {'name': '1678', 'syncVersion': android(value)})
+        self.call('create_team', 'carol', {'name': '1678', 'syncVersion': android('1')})
+        self.call('join_team', 'carol',
+                  {'inviteCode': 'OLDCODE1', 'syncVersion': android('1')})
+
+    def test_a_minimum_that_is_not_a_number_is_ignored(self):
+        for minimum in ('2', None, True):
+            with self.subTest(minimum=minimum):
+                self.claims['carol'] = {}
+                self.db.docs['config/app'] = {'minSyncVersion': minimum}
+                self.assertDenied(https_fn.FunctionsErrorCode.UNIMPLEMENTED,
+                                  'create_team', 'carol',
+                                  {'name': '1678', 'syncVersion': 0})
+                self.call('create_team', 'carol', {'name': '1678', 'syncVersion': 1})
 
     def test_create_and_join_are_refused_when_the_claim_is_full(self):
         full = {f'team{i:016d}': 'member' for i in range(30)}

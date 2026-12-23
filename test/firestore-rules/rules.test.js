@@ -5,7 +5,24 @@ const {
   assertFails,
   assertSucceeds,
 } = require('@firebase/rules-unit-testing');
-const { doc, getDoc, setDoc, updateDoc, deleteDoc, deleteField } = require('firebase/firestore');
+const {
+  doc,
+  getDoc,
+  setDoc: rawSetDoc,
+  updateDoc: rawUpdateDoc,
+  deleteDoc,
+  deleteField,
+  serverTimestamp,
+} = require('firebase/firestore');
+
+// The app adds these fields to each match and event write. Add them here too.
+// Without them the rules refuse the write, and a test that expects a refusal
+// would pass for the wrong reason. Use rawSetDoc to act as an old app.
+const stamp = (version = 1) => ({ syncVersion: version, syncedAt: serverTimestamp() });
+const stamped = (ref, data) =>
+  /^(matches|events)\//.test(ref.path) ? { ...stamp(), ...data } : data;
+const setDoc = (ref, data, options = {}) => rawSetDoc(ref, stamped(ref, data), options);
+const updateDoc = (ref, data) => rawUpdateDoc(ref, stamped(ref, data));
 
 let testEnv;
 
@@ -509,5 +526,86 @@ describe('a removed member is refused while their old token is still valid', () 
     await assertSucceeds(
       updateDoc(doc(stillMember(), 'matches/teamA_2026casf_qm1_254'), { isDeleted: true })
     );
+  });
+});
+
+// Only a compatible app version can sync. An app from before 1.0.0 sends no
+// stamp, and a merge write keeps the stamp that the last app left behind.
+describe('only a compatible app version can write reports and events', () => {
+  const match = { eventId: 'teamA_2026casf', teamId: 'teamA', isDeleted: false };
+  const event = { teamId: 'teamA', programType: 'FRC' };
+  const matchDoc = (db) => doc(db, 'matches/teamA_2026casf_qm1_7461');
+  const eventDoc = (db) => doc(db, 'events/teamA_2026casf');
+  const merge = { merge: true };
+
+  const setMinimum = (data) =>
+    testEnv.withSecurityRulesDisabled((ctx) => rawSetDoc(doc(ctx.firestore(), 'config/app'), data));
+
+  test('an app with no stamp cannot create', async () => {
+    await assertFails(rawSetDoc(matchDoc(alice()), match));
+    await assertFails(rawSetDoc(eventDoc(alice()), event));
+  });
+
+  test('an app with no stamp cannot change what a compatible app wrote', async () => {
+    await assertSucceeds(setDoc(matchDoc(alice()), match));
+    await assertSucceeds(setDoc(eventDoc(alice()), event));
+    await assertFails(rawSetDoc(matchDoc(alice()), { ...match, comments: 'x' }, merge));
+    await assertFails(rawSetDoc(matchDoc(alice()), { teamId: 'teamA', isDeleted: true }, merge));
+    await assertFails(rawSetDoc(eventDoc(alice()), { ...event, name: 'x' }, merge));
+  });
+
+  test('a compatible app can trash, restore and edit a report with no stamp', async () => {
+    await testEnv.withSecurityRulesDisabled((ctx) => rawSetDoc(matchDoc(ctx.firestore()), match));
+    for (const change of [{ isDeleted: true }, { isDeleted: false }, { comments: 'x' }]) {
+      await assertSucceeds(setDoc(matchDoc(alice()), { teamId: 'teamA', ...change }, merge));
+    }
+  });
+
+  test('the stamp must be from this write, and the version must be a number', async () => {
+    await assertFails(rawSetDoc(matchDoc(alice()), { ...match, syncVersion: 1 }));
+    await assertFails(rawSetDoc(matchDoc(alice()), { ...match, syncVersion: 1, syncedAt: new Date() }));
+    await assertFails(rawSetDoc(matchDoc(alice()), { ...match, ...stamp('9') }));
+    await assertFails(rawSetDoc(matchDoc(alice()), { ...match, ...stamp(0) }));
+  });
+
+  test('config/app raises the minimum', async () => {
+    await setMinimum({ minSyncVersion: 2 });
+    await assertFails(rawSetDoc(matchDoc(alice()), { ...match, ...stamp(1) }));
+    await assertFails(rawSetDoc(eventDoc(alice()), { ...event, ...stamp(1) }));
+    await assertSucceeds(rawSetDoc(matchDoc(alice()), { ...match, ...stamp(2) }));
+    await assertSucceeds(rawSetDoc(eventDoc(alice()), { ...event, ...stamp(3) }));
+  });
+
+  test('config/app without the field does not stop every team', async () => {
+    await setMinimum({ note: 'x' });
+    await assertSucceeds(setDoc(matchDoc(alice()), match));
+  });
+
+  // Someone types the number by hand in the Firebase console. The app ignores
+  // a minimum that is not a number, so the rules must ignore it too.
+  test('a minimum that is not a number does not stop every team', async () => {
+    for (const minSyncVersion of ['2', null, true]) {
+      await setMinimum({ minSyncVersion });
+      await assertSucceeds(setDoc(matchDoc(alice()), match));
+      await assertFails(rawSetDoc(matchDoc(alice()), match));
+    }
+  });
+
+  test('signed-in users can read config/app, and no client can write it', async () => {
+    await assertSucceeds(getDoc(doc(alice(), 'config/app')));
+    await assertFails(getDoc(doc(testEnv.unauthenticatedContext().firestore(), 'config/app')));
+    await assertFails(setDoc(doc(alice(), 'config/app'), { minSyncVersion: 99 }));
+  });
+
+  // A report saved offline waits in the app. Firestore fills in syncedAt when
+  // the write arrives, so the wait does not make the stamp old.
+  test('a report that was saved offline uploads later', async () => {
+    const { disableNetwork, enableNetwork } = require('firebase/firestore');
+    const db = alice();
+    await disableNetwork(db);
+    const saved = setDoc(matchDoc(db), match);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await enableNetwork(db);
+    await assertSucceeds(saved);
   });
 });

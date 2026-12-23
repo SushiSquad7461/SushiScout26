@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../core/logger.dart';
+import '../../core/sync_version.dart';
 import '../models/event.dart';
 import '../models/match_report.dart';
 import 'rejected_writes.dart';
@@ -164,7 +165,7 @@ class FirestoreRepository implements ScoutingRepository {
       programType,
       teamId: teamId,
     );
-    final payload = _withTeamId(prepared.toFirestore());
+    final payload = _stamped(prepared.toFirestore());
     _fireReportWrite(
       match.id,
       MatchWriteKind.create,
@@ -181,8 +182,10 @@ class FirestoreRepository implements ScoutingRepository {
   /// becomes a CREATE carrying only {isDeleted: ...}) still satisfy the
   /// matches/{id} create rule's isValidTeamId() check. createMatch and
   /// updateMatch already include teamId via _prepareForFirestore.
-  Map<String, dynamic> _withTeamId(Map<String, dynamic> data) {
-    final stamped = <String, dynamic>{...data};
+  ///
+  /// Adds the sync stamp too, so send every match payload through this.
+  Map<String, dynamic> _stamped(Map<String, dynamic> data) {
+    final stamped = <String, dynamic>{...data, ...syncStamp()};
     if (!stamped.containsKey('teamId') &&
         teamId != null &&
         teamId!.isNotEmpty) {
@@ -269,6 +272,7 @@ class FirestoreRepository implements ScoutingRepository {
         'createdAt': Timestamp.fromDate(DateTime.now()),
         'teamId': teamId ?? '',
         'autoCreated': true,
+        ...syncStamp(),
       }, SetOptions(merge: true)),
     );
     return fallbackProgramType;
@@ -296,7 +300,7 @@ class FirestoreRepository implements ScoutingRepository {
     // merge:true leaving the field untouched server-side — stops a slow
     // edit from silently resurrecting a match another scout trashed in the
     // meantime; trashMatch/restoreMatch remain the only writers of isDeleted.
-    final payload = _withTeamId(prepared.toFirestore()..remove('isDeleted'));
+    final payload = _stamped(prepared.toFirestore()..remove('isDeleted'));
     _fireReportWrite(
       match.id,
       MatchWriteKind.update,
@@ -319,7 +323,7 @@ class FirestoreRepository implements ScoutingRepository {
       () => _firestore
           .collection('matches')
           .doc(matchId)
-          .set(_withTeamId({'isDeleted': true}), SetOptions(merge: true)),
+          .set(_stamped({'isDeleted': true}), SetOptions(merge: true)),
     );
   }
 
@@ -329,7 +333,7 @@ class FirestoreRepository implements ScoutingRepository {
       () => _firestore
           .collection('matches')
           .doc(matchId)
-          .set(_withTeamId({'isDeleted': false}), SetOptions(merge: true)),
+          .set(_stamped({'isDeleted': false}), SetOptions(merge: true)),
     );
   }
 

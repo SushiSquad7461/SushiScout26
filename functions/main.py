@@ -427,6 +427,46 @@ def _set_team_claims(uid: str, memberships: dict) -> None:
         logger.info(f"No account for {uid}; no claim to update")
 
 
+# The minimum when config/app does not set one. firestore.rules has the same
+# default in minSyncVersion().
+_DEFAULT_MIN_SYNC_VERSION = 1
+
+
+def _callable_int(value) -> int | None:
+    """An integer that the app sent to a callable, or None if it is not one.
+
+    The Android SDK sends each int as a map with an `@type` and a string value.
+    The Python SDK does not decode that map. The web SDK sends a plain number."""
+    if (isinstance(value, dict) and value.get('@type')
+            == 'type.googleapis.com/google.protobuf.Int64Value'):
+        try:
+            return int(value.get('value'))
+        except (TypeError, ValueError):
+            return None
+    return value if isinstance(value, int) else None
+
+
+def _require_compatible_app(db, data: dict) -> None:
+    """Refuse a create or join from an app that is too old to sync.
+
+    Without this, a person with an old app joins a team, scouts, and then the
+    rules refuse each report."""
+    config = db.collection('config').document('app').get().to_dict() or {}
+    minimum = config.get('minSyncVersion')
+    # Ignore a value that is not a number, as the app and the rules do. In
+    # Python a bool is an int.
+    if isinstance(minimum, bool) or not isinstance(minimum, (int, float)):
+        minimum = _DEFAULT_MIN_SYNC_VERSION
+    version = _callable_int(data.get('syncVersion'))
+    if version is None or version < minimum:
+        # Do not use FAILED_PRECONDITION. Installed apps show that code as
+        # "can't leave the team" and hide this message.
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.UNIMPLEMENTED,
+            "This version of SushiScout is too old. Install the latest version, "
+            "then try again.")
+
+
 def _require_room_in_claim(db, uid: str, team_id: str, role: str) -> None:
     """Refuse a create or join that would not fit in the user's claim.
 
@@ -478,6 +518,7 @@ def create_team(req: https_fn.CallableRequest) -> dict:
     is_master = bool(data.get('isMasterTeam'))
     uid = req.auth.uid
     db = get_db()
+    _require_compatible_app(db, data)
 
     invite_code = _unique_invite_code(db)
 
@@ -516,6 +557,7 @@ def join_team(req: https_fn.CallableRequest) -> dict:
         raise https_fn.HttpsError(https_fn.FunctionsErrorCode.INVALID_ARGUMENT, "Missing invite code")
     uid = req.auth.uid
     db = get_db()
+    _require_compatible_app(db, req.data)
 
     invalid_code = https_fn.HttpsError(
         https_fn.FunctionsErrorCode.NOT_FOUND, "Invalid invite code")

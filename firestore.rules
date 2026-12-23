@@ -28,6 +28,32 @@ service cloud.firestore {
         && !exists(/databases/$(database)/documents/teams/$(teamId)/removedMembers/$(request.auth.uid));
     }
 
+    // Only a compatible app version can sync. Each match and event write from
+    // the app carries syncVersion and syncedAt (lib/core/sync_version.dart).
+    // Apps from before 1.0.0 send neither, so the rules refuse them.
+    //
+    // syncedAt must be from this write. A merge write from an old app keeps the
+    // fields that the last app stored, so syncVersion alone proves nothing.
+    //
+    // This keeps old data shapes out. It is not a security check: a modified
+    // client can send any number. A delete carries no data, so the rules cannot
+    // check its version.
+    function fromCompatibleApp() {
+      return request.resource.data.get('syncVersion', 0) >= minSyncVersion()
+        && request.resource.data.get('syncedAt', null) == request.time;
+    }
+    // To raise the minimum, set config/app.minSyncVersion. Keep the default the
+    // same as _DEFAULT_MIN_SYNC_VERSION in functions/main.py. Ignore a value that
+    // is not a number, as the app does: the comparison would fail, and the rules
+    // would refuse every report while the app shows no update screen.
+    function minSyncVersion() {
+      let path = /databases/$(database)/documents/config/app;
+      let minimum = exists(path) ? get(path).data.get('minSyncVersion', 1) : 1;
+      return minimum is number ? minimum : 1;
+    }
+
+    match /config/{doc} { allow read: if isSignedIn(); allow write: if false; }
+
     match /events/{eventId} {
       // The app's get-or-create flow READS the event before creating it. When
       // the doc doesn't exist `resource` is null, and dereferencing
@@ -41,6 +67,7 @@ service cloud.firestore {
                             : isTeamMember(resource.data.teamId);
       allow delete:       if resource != null && isActiveMember(resource.data.teamId);
       allow update:       if isActiveMember(resource.data.teamId)
+                            && fromCompatibleApp()
                             && request.resource.data.teamId == resource.data.teamId;
       // The document id must carry the creating team's prefix, exactly like
       // the null-`resource` read above trusts it to. Checking only the teamId
@@ -50,6 +77,7 @@ service cloud.firestore {
       // neither read, update, nor delete (event codes are public, so future
       // competitions were pre-squattable).
       allow create:       if isActiveMember(request.resource.data.teamId)
+                            && fromCompatibleApp()
                             && eventId.matches('^' + request.resource.data.teamId + '_.*');
     }
 
@@ -59,6 +87,7 @@ service cloud.firestore {
       // The eventId prefix is re-checked on update too — enforcing it only on
       // create left the stated defense bypassable by create-then-rewrite.
       allow update:       if isActiveMember(resource.data.teamId)
+                            && fromCompatibleApp()
                             && request.resource.data.teamId == resource.data.teamId
                             && request.resource.data.eventId is string
                             && request.resource.data.eventId.matches('^' + request.resource.data.teamId + '_.*');
@@ -71,6 +100,7 @@ service cloud.firestore {
       // team's save was then denied, but the app still showed "Match Saved!".
       // Only create is bound, so a report with an older id stays editable.
       allow create:       if isActiveMember(request.resource.data.teamId)
+                            && fromCompatibleApp()
                             && reportId.matches('^' + request.resource.data.teamId + '_.*')
                             && request.resource.data.eventId is string
                             && request.resource.data.eventId.matches('^' + request.resource.data.teamId + '_.*');

@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/auth/auth_state.dart';
 import '../providers/auth_provider.dart';
+import '../providers/update_required_provider.dart';
 import '../screens/auth/login_screen.dart';
 import '../screens/auth/team_select_screen.dart';
 import '../screens/dashboard.dart';
+import '../screens/update_required_screen.dart';
 
 class AuthWrapper extends ConsumerWidget {
   const AuthWrapper({super.key});
@@ -12,6 +14,12 @@ class AuthWrapper extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final authState = ref.watch(authProvider);
+
+    // This does not close a form that is open on top of this screen, so a scout
+    // does not lose what they typed.
+    if (authState.userId != null && ref.watch(updateRequiredProvider)) {
+      return const UpdateRequiredScreen();
+    }
 
     switch (authState.status) {
       case AuthStatus.initial:
