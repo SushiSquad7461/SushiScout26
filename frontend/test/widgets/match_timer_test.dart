@@ -1,158 +1,289 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:frontend/presentation/theme/app_theme.dart';
+import 'package:frontend/presentation/theme/team_brand.dart';
 import 'package:frontend/presentation/widgets/match_timer.dart';
 
 void main() {
-  group('MatchTimer', () {
-    // Use a simple theme that doesn't require Google Fonts
-    Widget buildTestWidget({
-      MatchTimerController? controller,
-      VoidCallback? onMatchFinished,
-      ValueChanged<Color>? onPhaseChanged,
-      MatchTiming timing = MatchTiming.frc,
-    }) {
-      return MaterialApp(
-        theme: ThemeData(
-          useMaterial3: true,
-          colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue),
-        ),
-        home: Scaffold(
-          appBar: AppBar(
-            title: const Text('Test'),
-            bottom: MatchTimer(
-              controller: controller,
-              onMatchFinished: onMatchFinished,
-              onPhaseChanged: onPhaseChanged,
-              timing: timing,
-            ),
+  Future<void> pumpTimer(
+    WidgetTester tester, {
+    MatchTimerController? controller,
+    ValueChanged<Color>? onPhaseChanged,
+    MatchTiming timing = MatchTiming.frc,
+    ThemeData? theme,
+  }) => tester.pumpWidget(
+    MaterialApp(
+      theme: theme,
+      home: Scaffold(
+        appBar: AppBar(
+          title: const Text('Test'),
+          bottom: MatchTimer(
+            controller: controller,
+            onPhaseChanged: onPhaseChanged,
+            timing: timing,
           ),
-          body: const SizedBox(),
         ),
-      );
-    }
+      ),
+    ),
+  );
 
-    testWidgets('displays initial timer at 2:30', (tester) async {
-      await tester.pumpWidget(buildTestWidget());
+  Future<void> tapPlay(WidgetTester tester) async {
+    await tester.tap(find.byIcon(Icons.play_arrow_rounded));
+    await tester.pump();
+  }
 
-      expect(find.text('2:30'), findsOneWidget);
+  Future<void> tapPause(WidgetTester tester) async {
+    await tester.tap(find.byIcon(Icons.pause_rounded));
+    await tester.pump();
+  }
+
+  Future<void> tapReset(WidgetTester tester) async {
+    await tester.tap(find.byIcon(Icons.replay_rounded));
+    await tester.pump();
+  }
+
+  void expectTimer(String clock, String phase) {
+    expect(find.text(clock), findsOneWidget);
+    expect(find.text(phase), findsOneWidget);
+  }
+
+  group('MatchTimer', () {
+    testWidgets('waits at 2:30 until the match starts', (tester) async {
+      await pumpTimer(tester);
+      expectTimer('2:30', 'pre-match');
+
+      await tester.pump(const Duration(seconds: 5));
+      expectTimer('2:30', 'pre-match');
     });
 
-    testWidgets('displays PRE-MATCH phase initially', (tester) async {
-      await tester.pumpWidget(buildTestWidget());
+    testWidgets('play starts auto and counts down', (tester) async {
+      await pumpTimer(tester);
+      await tapPlay(tester);
+      expectTimer('2:30', 'auto');
 
-      expect(find.text('pre-match'), findsOneWidget);
-    });
-
-    testWidgets('shows play button initially', (tester) async {
-      await tester.pumpWidget(buildTestWidget());
-
-      expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
-    });
-
-    testWidgets('toggles to pause button when started', (tester) async {
-      await tester.pumpWidget(buildTestWidget());
-
-      await tester.tap(find.byIcon(Icons.play_arrow_rounded));
-      await tester.pump();
-
-      expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
-    });
-
-    testWidgets('timer decrements when running', (tester) async {
-      await tester.pumpWidget(buildTestWidget());
-
-      await tester.tap(find.byIcon(Icons.play_arrow_rounded));
       await tester.pump(const Duration(seconds: 2));
-
-      expect(find.text('2:28'), findsOneWidget);
+      expectTimer('2:28', 'auto');
     });
 
-    testWidgets('controller can start timer', (tester) async {
+    testWidgets('pause holds the clock, and play continues from there', (
+      tester,
+    ) async {
       final controller = MatchTimerController();
+      await pumpTimer(tester, controller: controller);
+      await tapPlay(tester);
+      await tester.pump(const Duration(seconds: 5));
+      await tapPause(tester);
+      await tester.pump(const Duration(seconds: 10));
+      expectTimer('2:25', 'auto');
+      expect(controller.secondsRemaining.value, 145);
 
-      await tester.pumpWidget(buildTestWidget(controller: controller));
+      await tapPlay(tester);
+      await tester.pump(const Duration(seconds: 1));
+      expectTimer('2:24', 'auto');
+    });
 
-      expect(find.text('2:30'), findsOneWidget);
+    testWidgets('stops at 0:00, and play then starts a new match', (
+      tester,
+    ) async {
+      final controller = MatchTimerController();
+      await pumpTimer(tester, controller: controller);
+      await tapPlay(tester);
+      await tester.pump(const Duration(seconds: 160));
+      expectTimer('0:00', 'finished');
+      expect(controller.secondsRemaining.value, 0);
+
+      await tapPlay(tester);
+      await tester.pump(const Duration(seconds: 1));
+      expectTimer('2:29', 'auto');
+    });
+
+    testWidgets('reset stops the clock and flashes blue', (tester) async {
+      Color? flashed;
+      await pumpTimer(tester, onPhaseChanged: (color) => flashed = color);
+      await tapPlay(tester);
+      await tester.pump(const Duration(seconds: 1));
+      await tapReset(tester);
+      expect(flashed, const Color(0xFF448AFF));
+
+      await tester.pump(const Duration(seconds: 5));
+      expectTimer('2:30', 'pre-match');
+    });
+
+    // The form calls start() each time the scout leaves the setup page.
+    testWidgets('a second start() does not disturb a running clock', (
+      tester,
+    ) async {
+      final controller = MatchTimerController();
+      await pumpTimer(tester, controller: controller);
+      controller.start();
+      await tester.pump(const Duration(seconds: 3));
+      expectTimer('2:27', 'auto');
 
       controller.start();
-      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      expectTimer('2:24', 'auto');
 
-      expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
+      await tapPause(tester);
+      controller.start();
+      await tester.pump(const Duration(seconds: 3));
+      expectTimer('2:24', 'auto');
     });
-
-    testWidgets('phase changes to AUTO when started', (tester) async {
-      await tester.pumpWidget(buildTestWidget());
-
-      await tester.tap(find.byIcon(Icons.play_arrow_rounded));
-      await tester.pump();
-
-      expect(find.text('auto'), findsOneWidget);
-    });
-
-    testWidgets('has proper preferred size', (tester) async {
-      const timer = MatchTimer();
-      expect(timer.preferredSize, const Size.fromHeight(64));
-    });
-
-    testWidgets('progress indicator is present', (tester) async {
-      await tester.pumpWidget(buildTestWidget());
-
-      expect(find.byType(LinearProgressIndicator), findsOneWidget);
-    });
-
-    testWidgets('can pause running timer', (tester) async {
-      await tester.pumpWidget(buildTestWidget());
-
-      // Start
-      await tester.tap(find.byIcon(Icons.play_arrow_rounded));
-      await tester.pump();
-      expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
-
-      // Pause
-      await tester.tap(find.byIcon(Icons.pause_rounded));
-      await tester.pump();
-      expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
-    });
-
-    test(
-      'clockSeconds: auto 2:30->2:16, holds 2:15 through transition, then teleop',
-      () {
-        expect(MatchTimer.clockSeconds(153), 150); // 2:30 at the start
-        expect(MatchTimer.clockSeconds(139), 136); // last auto second
-        expect(MatchTimer.clockSeconds(138), 135); // transition: 2:15
-        expect(MatchTimer.clockSeconds(137), 135);
-        expect(MatchTimer.clockSeconds(136), 135);
-        expect(MatchTimer.clockSeconds(135), 135); // teleop starts at 2:15
-        expect(MatchTimer.clockSeconds(134), 134);
-        expect(MatchTimer.clockSeconds(30), 30); // endgame is 0:30 on the clock
-        expect(MatchTimer.clockSeconds(0), 0);
-      },
-    );
 
     testWidgets('holds 2:15 on the clock for the 3s transition', (
       tester,
     ) async {
-      await tester.pumpWidget(buildTestWidget());
-      await tester.tap(find.byIcon(Icons.play_arrow_rounded));
+      final controller = MatchTimerController();
+      await pumpTimer(tester, controller: controller);
+      await tapPlay(tester);
       await tester.pump(const Duration(seconds: 15));
-      expect(find.text('2:15'), findsOneWidget);
-      expect(find.text('transition'), findsOneWidget);
+      expectTimer('2:15', 'transition');
       await tester.pump(const Duration(seconds: 2));
-      expect(find.text('2:15'), findsOneWidget);
-      expect(find.text('transition'), findsOneWidget);
+      expectTimer('2:15', 'transition');
+      expect(controller.secondsRemaining.value, 135);
     });
 
-    test('MatchTiming.frc matches the FRC constants on MatchTimer', () {
-      expect(MatchTiming.frc.totalSeconds, MatchTimer.totalDurationSeconds);
-      expect(MatchTiming.frc.clockStartSeconds, MatchTimer.clockStartSeconds);
-      expect(MatchTiming.frc.autoSeconds, MatchTimer.autoSeconds);
-      expect(MatchTiming.frc.transitionSeconds, MatchTimer.transitionSeconds);
+    testWidgets('FTC timing: auto runs 30s, then holds 2:00 for 8s', (
+      tester,
+    ) async {
+      final controller = MatchTimerController();
+      await pumpTimer(tester, controller: controller, timing: MatchTiming.ftc);
+      expectTimer('2:30', 'pre-match');
+
+      await tapPlay(tester);
+      await tester.pump(const Duration(seconds: 29));
+      expectTimer('2:01', 'auto');
+
+      await tester.pump(const Duration(seconds: 1));
+      expectTimer('2:00', 'transition');
+
+      // Still held on the last transition second.
+      await tester.pump(const Duration(seconds: 7));
+      expectTimer('2:00', 'transition');
+      expect(controller.secondsRemaining.value, 120);
+
+      await tester.pump(const Duration(seconds: 1));
+      expectTimer('2:00', 'teleop');
+
+      await tester.pump(const Duration(seconds: 1));
+      expectTimer('1:59', 'teleop');
     });
 
-    test('MatchTiming.ftc: 30s auto, 8s transition, 2:00 teleop', () {
+    testWidgets('FTC timing: endgame starts with 20s left', (tester) async {
+      await pumpTimer(tester, timing: MatchTiming.ftc);
+      await tapPlay(tester);
+      await tester.pump(const Duration(seconds: 30 + 8 + 99));
+      expectTimer('0:21', 'teleop');
+      await tester.pump(const Duration(seconds: 1));
+      expectTimer('0:20', 'endgame');
+    });
+
+    testWidgets('the start of a match does not flash', (tester) async {
+      Color? flashed;
+      await pumpTimer(tester, onPhaseChanged: (color) => flashed = color);
+      await tapPlay(tester);
+      // A full second, because the first tick is what can flash.
+      await tester.pump(const Duration(seconds: 1));
+
+      expect(flashed, isNull);
+    });
+
+    testWidgets('flashes a different color for each phase, once', (
+      tester,
+    ) async {
+      final flashes = <Color>[];
+      await pumpTimer(tester, onPhaseChanged: flashes.add);
+      await tapPlay(tester);
+
+      // 15 s auto, 3 s transition, teleop, then the last 30 s.
+      for (final (seconds, phase) in [
+        (15, 'transition'),
+        (3, 'teleop'),
+        (105, 'endgame'),
+        (30, 'finished'),
+      ]) {
+        await tester.pump(Duration(seconds: seconds));
+        expect(find.text(phase), findsOneWidget);
+      }
+      await tapReset(tester);
+
+      expect(flashes, const [
+        Color(0xFFFFC107), // transition: amber
+        Color(0xFF00C853), // teleop: green
+        Color(0xFFFF6D00), // endgame: orange
+        Color(0xFFD50000), // finished: red
+        Color(0xFF448AFF), // pre-match: blue
+      ]);
+    });
+
+    // The timer sits in the app bar, which is black in both themes. Light mode
+    // once drew it as a white slab with a black label on a black chip.
+    for (final brightness in Brightness.values) {
+      testWidgets('is visible in every phase in ${brightness.name} mode', (
+        tester,
+      ) async {
+        const brand = TeamBrands.fallback;
+        await pumpTimer(
+          tester,
+          theme: brightness == Brightness.light
+              ? AppTheme.light(brand)
+              : AppTheme.dark(brand),
+        );
+
+        Color fillBehind(Finder text) => tester
+            .widgetList<Container>(
+              find.ancestor(of: text, matching: find.byType(Container)),
+            )
+            .map((box) => (box.decoration as BoxDecoration?)?.color)
+            .nonNulls
+            .first;
+
+        // 2.5 is a low limit. It catches a label that disappears, and passes
+        // the white "auto" label on pink.
+        void expectVisible(Finder text, {double atLeast = 2.5}) {
+          final fill = fillBehind(text).computeLuminance() + 0.05;
+          final ink =
+              tester.widget<Text>(text).style!.color!.computeLuminance() + 0.05;
+          expect(
+            fill > ink ? fill / ink : ink / fill,
+            greaterThanOrEqualTo(atLeast),
+            reason: '${tester.widget<Text>(text).data}',
+          );
+        }
+
+        expectVisible(find.text('pre-match'));
+        await tapPlay(tester);
+        for (final (seconds, phase) in [
+          (0, 'auto'),
+          (15, 'transition'),
+          (3, 'teleop'),
+          (105, 'endgame'),
+          (30, 'finished'),
+        ]) {
+          await tester.pump(Duration(seconds: seconds));
+          expectVisible(find.text(phase));
+          expectVisible(find.textContaining(':'), atLeast: 4.5);
+        }
+      });
+    }
+  });
+
+  group('MatchTiming', () {
+    test('frc: 2:30 to 2:15 in auto, 2:15 in the transition, then teleop', () {
+      const frc = MatchTiming.frc;
+      expect(frc.totalSeconds, 153);
+      expect(frc.clockSeconds(153), 150); // 2:30 at the start
+      expect(frc.clockSeconds(139), 136); // last auto second
+      expect(frc.clockSeconds(138), 135); // transition: 2:15
+      expect(frc.clockSeconds(136), 135);
+      expect(frc.clockSeconds(135), 135); // teleop starts at 2:15
+      expect(frc.clockSeconds(134), 134);
+      expect(frc.clockSeconds(30), 30); // endgame is 0:30 on the clock
+      expect(frc.clockSeconds(0), 0);
+    });
+
+    test('ftc: 30s auto, 8s transition, 2:00 teleop', () {
       const ftc = MatchTiming.ftc;
       expect(ftc.totalSeconds, 158);
-      expect(ftc.clockStartSeconds, 150); // 2:30
       expect(ftc.clockSeconds(158), 150); // 2:30 at the start
       expect(ftc.clockSeconds(129), 121); // last auto second
       expect(ftc.clockSeconds(128), 120); // transition holds 2:00
@@ -162,218 +293,11 @@ void main() {
       expect(ftc.clockSeconds(0), 0);
     });
 
-    testWidgets('FTC timing: auto runs 30s, then holds 2:00 for 8s', (
-      tester,
-    ) async {
-      final controller = MatchTimerController();
-      await tester.pumpWidget(
-        buildTestWidget(controller: controller, timing: MatchTiming.ftc),
-      );
-      expect(find.text('2:30'), findsOneWidget);
-
-      await tester.tap(find.byIcon(Icons.play_arrow_rounded));
-      await tester.pump(const Duration(seconds: 29));
-      expect(find.text('2:01'), findsOneWidget);
-      expect(find.text('auto'), findsOneWidget);
-
-      await tester.pump(const Duration(seconds: 1));
-      expect(find.text('2:00'), findsOneWidget);
-      expect(find.text('transition'), findsOneWidget);
-
-      // Still held on the last transition second.
-      await tester.pump(const Duration(seconds: 7));
-      expect(find.text('2:00'), findsOneWidget);
-      expect(find.text('transition'), findsOneWidget);
-      expect(controller.secondsRemaining.value, 120);
-
-      await tester.pump(const Duration(seconds: 1));
-      expect(find.text('2:00'), findsOneWidget);
-      expect(find.text('teleop'), findsOneWidget);
-
-      await tester.pump(const Duration(seconds: 1));
-      expect(find.text('1:59'), findsOneWidget);
-    });
-
-    testWidgets('FTC timing: endgame starts with 20s left', (tester) async {
-      await tester.pumpWidget(buildTestWidget(timing: MatchTiming.ftc));
-      await tester.tap(find.byIcon(Icons.play_arrow_rounded));
-      await tester.pump(const Duration(seconds: 30 + 8 + 99));
-      expect(find.text('0:21'), findsOneWidget);
-      expect(find.text('teleop'), findsOneWidget);
-      await tester.pump(const Duration(seconds: 1));
-      expect(find.text('0:20'), findsOneWidget);
-      expect(find.text('endgame'), findsOneWidget);
-    });
-
-    testWidgets('exposes the total duration as a public constant', (
-      tester,
-    ) async {
-      expect(MatchTimer.totalDurationSeconds, 153);
-    });
-
-    testWidgets(
-      'does not call onPhaseChanged for the initial PRE-MATCH -> AUTO transition',
-      (tester) async {
-        Color? flashed;
-        await tester.pumpWidget(
-          buildTestWidget(onPhaseChanged: (c) => flashed = c),
-        );
-
-        await tester.tap(find.byIcon(Icons.play_arrow_rounded));
-        // Advance a real tick so the timer's periodic callback actually
-        // fires and reaches _syncControllerAndNotifyPhase — a durationless
-        // pump() never advances the fake clock, so Timer.periodic would
-        // never fire and this test would pass vacuously.
-        await tester.pump(const Duration(seconds: 1));
-
-        expect(flashed, isNull);
-      },
-    );
-
-    testWidgets('calls onPhaseChanged when AUTO changes to TRANSITION', (
-      tester,
-    ) async {
-      Color? flashed;
-      await tester.pumpWidget(
-        buildTestWidget(onPhaseChanged: (c) => flashed = c),
-      );
-
-      await tester.tap(find.byIcon(Icons.play_arrow_rounded));
-      await tester.pump(const Duration(seconds: 15));
-
-      expect(find.text('transition'), findsOneWidget);
-      expect(flashed, isNotNull);
-    });
-
-    testWidgets(
-      'calls onPhaseChanged when reset returns the phase to PRE-MATCH',
-      (tester) async {
-        Color? flashed;
-        await tester.pumpWidget(
-          buildTestWidget(onPhaseChanged: (c) => flashed = c),
-        );
-
-        await tester.tap(find.byIcon(Icons.play_arrow_rounded));
-        await tester.pump(const Duration(seconds: 1));
-        // flashed is already null here — the first tick's PRE-MATCH -> AUTO
-        // transition is correctly suppressed. No reassignment needed; this
-        // comment just makes that assumption explicit for the reset assertion
-        // below.
-
-        await tester.tap(find.byIcon(Icons.replay_rounded));
-        await tester.pump();
-
-        expect(find.text('pre-match'), findsOneWidget);
-        expect(flashed, isNotNull);
-      },
-    );
-
-    testWidgets('delivers a distinct saturated flash color per phase', (
-      tester,
-    ) async {
-      final flashes = <Color>[];
-      await tester.pumpWidget(
-        buildTestWidget(onPhaseChanged: (c) => flashes.add(c)),
-      );
-      await tester.tap(find.byIcon(Icons.play_arrow_rounded));
-
-      // AUTO -> TRANSITION at 15 s elapsed.
-      await tester.pump(const Duration(seconds: 15));
-      expect(flashes.last, const Color(0xFFFFC107)); // amber
-      final transition = flashes.last;
-
-      // TRANSITION -> TELEOP at 18 s elapsed.
-      await tester.pump(const Duration(seconds: 3));
-      expect(flashes.last, const Color(0xFF00C853)); // green
-      final teleop = flashes.last;
-
-      // TELEOP -> ENDGAME once 30 s or less remain (123 s elapsed).
-      await tester.pump(const Duration(seconds: 105));
-      expect(flashes.last, const Color(0xFFFF6D00)); // orange
-      final endgame = flashes.last;
-
-      // ENDGAME -> FINISHED at 153 s elapsed.
-      await tester.pump(const Duration(seconds: 30));
-      expect(flashes.last, const Color(0xFFD50000)); // red
-      final finished = flashes.last;
-
-      // Reset from FINISHED back to PRE-MATCH.
-      await tester.tap(find.byIcon(Icons.replay_rounded));
-      await tester.pump();
-      expect(flashes.last, const Color(0xFF448AFF)); // blue
-      final preMatch = flashes.last;
-
-      expect(flashes, hasLength(5));
-      expect(
-        {transition, teleop, endgame, finished, preMatch},
-        hasLength(5),
-        reason: 'every phase flash color must be distinct',
-      );
-    });
-
-    testWidgets('reset from a running phase delivers the blue flash', (
-      tester,
-    ) async {
-      Color? flashed;
-      await tester.pumpWidget(
-        buildTestWidget(onPhaseChanged: (c) => flashed = c),
-      );
-      await tester.tap(find.byIcon(Icons.play_arrow_rounded));
-      await tester.pump(const Duration(seconds: 20)); // into TELEOP
-      await tester.tap(find.byIcon(Icons.replay_rounded));
-      await tester.pump();
-
-      expect(flashed, const Color(0xFF448AFF));
-    });
-
-    testWidgets("controller's secondsRemaining updates as the timer ticks", (
-      tester,
-    ) async {
-      final controller = MatchTimerController();
-      await tester.pumpWidget(buildTestWidget(controller: controller));
-
-      await tester.tap(find.byIcon(Icons.play_arrow_rounded));
-      await tester.pump(const Duration(seconds: 3));
-
-      expect(
-        controller.secondsRemaining.value,
-        MatchTimer.clockStartSeconds - 3,
-      );
-    });
-  });
-
-  group('MatchTimerController', () {
-    test('secondsRemaining starts at the 2:30 clock reading', () {
-      final controller = MatchTimerController();
-      expect(controller.secondsRemaining.value, 150);
-    });
-
-    test('notifies listeners when start is called', () {
-      final controller = MatchTimerController();
-      bool wasNotified = false;
-
-      controller.addListener(() {
-        wasNotified = true;
-      });
-
-      controller.start();
-
-      expect(wasNotified, isTrue);
-    });
-
-    test('can add and remove listeners', () {
-      final controller = MatchTimerController();
-      int callCount = 0;
-
-      void listener() => callCount++;
-
-      controller.addListener(listener);
-      controller.start();
-      expect(callCount, 1);
-
-      controller.removeListener(listener);
-      controller.start();
-      expect(callCount, 1); // Still 1, listener was removed
+    // The died-time dialog limits its input to this one constant.
+    test('both clocks start at the time the died-time dialog allows', () {
+      for (final timing in [MatchTiming.frc, MatchTiming.ftc]) {
+        expect(timing.clockStartSeconds, MatchTimer.clockStartSeconds);
+      }
     });
   });
 }
