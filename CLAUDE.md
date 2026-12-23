@@ -135,12 +135,14 @@ match list and the connection-status widgets share this subscription.
   commit, call `_sync_team_claims`.
 - **A membership write carries a precondition.** Two calls can pass the
   same check at the same moment. `join_team` uses `create`, so a double
-  tap counts one person once. `leave_team` and `set_team_member_role` fail
-  if the member document changed after the check, and then try again. A
-  transfer always changes that document (`ownerSince`), so a new owner
-  cannot leave or lose the role by accident. Do not read the team document
-  in a `join_team` transaction. A whole team joins at the same time, and the
-  calls would block each other.
+  tap counts one person once. `leave_team`, `remove_team_member`, and
+  `set_team_member_role` fail if the member document changed after the
+  check, and then try again (`_retry_on_conflict`). A transfer always
+  changes that document (`ownerSince`), so a new owner cannot leave or
+  lose the role by accident. Do not use a transaction for a membership
+  change. It locks each document that it reads, so calls at the same
+  moment block each other, and all of them can fail. A whole team joins at
+  the same time.
 - `switchTeam` needs no token refresh. The claim already lists every
   team the user belongs to. The active team is separate state.
 - Event ids are composite: `{teamId}_{eventCode}`
@@ -162,7 +164,7 @@ match list and the connection-status widgets share this subscription.
 - `remove_team_member` — an admin-only callable that removes another
   person. Only the owner can remove an admin. To delete the member document is
   not sufficient, so do not simplify these three steps:
-  - It changes the invite code in the same transaction, because the
+  - It changes the invite code in the same commit, because the
     removed person knows the current code.
   - It writes `teams/{teamId}/removedMembers/{uid}`. A token stays valid
     for up to one hour after the claim changes. `isActiveMember` in
@@ -387,7 +389,7 @@ or fewer.
 - Run `flutter test` from `frontend/` to run the full Dart suite
   (currently 649 tests). The repository tests use `fake_cloud_firestore`.
 - Run `./venv/bin/python -m pytest tests/` from `functions/` to run the
-  Python suite (currently 236 tests). Nine of these tests need the Firestore
+  Python suite (currently 237 tests). Ten of these tests need the Firestore
   emulator, and pytest skips them without it. They make calls overlap, which
   the in-memory fakes cannot do. CI does not run them. After you change a
   membership callable or the Sheets lease, run them from the repo root:

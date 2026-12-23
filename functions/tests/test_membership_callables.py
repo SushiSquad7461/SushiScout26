@@ -12,7 +12,7 @@ with patch('firebase_admin.initialize_app'):
 
 from firebase_functions import https_fn  # noqa: E402
 
-from tests.fake_firestore import FakeFirestore, _Query, fake_transactional  # noqa: E402
+from tests.fake_firestore import FakeFirestore, _Query, _Writes  # noqa: E402
 
 
 def _req(uid, data):
@@ -228,7 +228,6 @@ class _MemberManagementCase(unittest.TestCase):
             ('main.get_db', Mock(return_value=self.db)),
             ('main._set_team_claims',
              Mock(side_effect=lambda uid, teams: self.claims.update({uid: dict(teams)}))),
-            ('main.firestore.transactional', fake_transactional),
         ):
             patcher = patch(target, value)
             patcher.start()
@@ -241,6 +240,17 @@ class _MemberManagementCase(unittest.TestCase):
         if uid:
             req.auth.token = {'teams': self.claims[uid] if teams is None else teams}
         return getattr(main, name).__wrapped__.__wrapped__(req)
+
+    def during(self, helper, action):
+        """Run `action` once, right after main.<helper> returns."""
+        real, pending = getattr(main, helper), [action]
+
+        def wrapped(*args):
+            result = real(*args)
+            if pending:
+                pending.pop()()
+            return result
+        return patch(f'main.{helper}', side_effect=wrapped)
 
     def assertDenied(self, code, *args, **kwargs):
         with self.assertRaises(https_fn.HttpsError) as cm:
@@ -299,8 +309,7 @@ class TestRemoveTeamMember(_MemberManagementCase):
         self.assertEqual(self.db.docs['users/bob']['currentTeamId'], 'teamB')
 
     def test_a_failed_removal_leaves_claim_and_membership_in_agreement(self):
-        with patch('main.firestore.transactional',
-                   lambda fn: Mock(side_effect=RuntimeError('aborted'))):
+        with patch.object(_Writes, 'commit', side_effect=RuntimeError('aborted')):
             with self.assertRaises(RuntimeError):
                 self.call('remove_team_member', 'alice', self.BOB)
         self.assertIn('teams/teamA/members/bob', self.db.docs)
@@ -368,14 +377,11 @@ class TestRemoveTeamMember(_MemberManagementCase):
         self.assertEqual(self.claims['dana'], {})
 
     def test_member_who_becomes_owner_during_the_call_stays(self):
-        def transfer_commits_first(fn):
-            def run(transaction):
-                self.db.docs['teams/teamA']['ownerId'] = 'bob'
-                self.db.docs['teams/teamA/members/bob']['role'] = 'admin'
-                return fake_transactional(fn)(transaction)
-            return run
+        def transfer():
+            self.db.docs['teams/teamA']['ownerId'] = 'bob'
+            self.db.docs['teams/teamA/members/bob']['role'] = 'admin'
 
-        with patch('main.firestore.transactional', transfer_commits_first):
+        with self.during('_user_without_team', transfer):
             self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
                               'remove_team_member', 'dana', self.BOB)
         self.assertIn('teams/teamA/members/bob', self.db.docs)
@@ -509,17 +515,6 @@ class TestTransferTeamOwnership(_OwnerOnlyCase):
         self.call(self.NAME, 'alice', self.DATA)
         self.call('leave_team', 'alice', {'teamId': 'teamA'})
         self.assertNotIn('teams/teamA/members/alice', self.db.docs)
-
-    def during(self, helper, action):
-        """Run `action` once, right after main.<helper> returns."""
-        real, pending = getattr(main, helper), [action]
-
-        def wrapped(*args):
-            result = real(*args)
-            if pending:
-                pending.pop()()
-            return result
-        return patch(f'main.{helper}', side_effect=wrapped)
 
     def test_admin_who_becomes_owner_while_they_leave_must_stay(self):
         def transfer():

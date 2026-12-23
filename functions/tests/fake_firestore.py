@@ -56,7 +56,7 @@ class _Document:
     def collection(self, name):
         return _Query(self._db, f'{self.path}/{name}')
 
-    def get(self, transaction=None):
+    def get(self):
         return _Snapshot(self, self._db.docs.get(self.path))
 
     def set(self, data, merge=False):
@@ -94,7 +94,7 @@ class _Query:
     def limit(self, count):
         return _Query(self._db, self._path, self._filters, count)
 
-    def get(self, transaction=None):
+    def get(self):
         depth = self._path.count('/') + 1
         found = [
             _Snapshot(_Document(self._db, path), data)
@@ -106,8 +106,8 @@ class _Query:
 
 
 class _Writes:
-    """A batch or a transaction: writes apply together, on commit, and none of
-    them apply if a precondition fails."""
+    """A batch: writes apply together, on commit, and none of them apply if a
+    precondition fails."""
 
     def __init__(self, db):
         self._db, self._checks, self._writes = db, [], []
@@ -156,18 +156,6 @@ class FakeFirestore:
     def batch(self):
         return _Writes(self)
 
-    def transaction(self):
-        return _Writes(self)
-
     @staticmethod
     def write_option(**option):
         return option
-
-
-def fake_transactional(fn):
-    """Stands in for firestore.transactional: commit only if `fn` returns."""
-    def run(transaction, *args, **kwargs):
-        result = fn(transaction, *args, **kwargs)
-        transaction.commit()
-        return result
-    return run

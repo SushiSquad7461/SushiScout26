@@ -147,6 +147,19 @@ class TestMembershipOnEmulator(unittest.TestCase):
                     self.assertOwnerIsAnAdmin()
                     self.assertCountIsRight(len(self.team.collection('members').get()))
 
+    def test_a_double_tap_on_remove_applies_once(self):
+        for role in ('member', 'admin'):
+            with self.subTest(role=role):
+                self.team_id = uuid.uuid4().hex
+                self.team = self.db.collection('teams').document(self.team_id)
+                self.seed(alice='admin', bob=role)
+                remove = ('remove_team_member', 'alice', self.about('bob'))
+                results = self.at_once(*[remove] * 3)
+                self.assertEqual(sorted(results, key=str),
+                                 sorted(['ok'] + [Code.NOT_FOUND] * 2, key=str))
+                self.assertEqual(self.claims[self.uid('bob')], {})
+                self.assertCountIsRight(1)
+
     def test_promote_and_remove_at_once_agree(self):
         self.seed(alice='admin', bob='member')
         promoted, removed = self.at_once(

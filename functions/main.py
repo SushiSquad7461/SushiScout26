@@ -789,7 +789,7 @@ def remove_team_member(req: https_fn.CallableRequest) -> dict:
 
     Deleting the member document is not enough, because three things could
     let the person back in:
-      - The invite code. They know it, so the same transaction changes it.
+      - The invite code. They know it, so the same commit changes it.
       - Their claim. It is updated here, but a token they already hold stays
         valid for up to an hour. The `removedMembers` marker makes the rules
         refuse that token's writes, and its reads of the new invite code.
@@ -808,7 +808,13 @@ def remove_team_member(req: https_fn.CallableRequest) -> dict:
     user_ref = db.collection('users').document(user_id)
     new_code = _unique_invite_code(db)
 
-    def check_removable(member_snap, transaction=None) -> None:
+    def removable_member():
+        """The person's member document, if the caller may remove them."""
+        member_snap = member_ref.get()  # before the team, see _require_owner
+        if not _is_admin_record(caller_ref.get()):
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                "Only a team admin can do that")
         if not member_snap.exists:
             raise https_fn.HttpsError(
                 https_fn.FunctionsErrorCode.NOT_FOUND,
@@ -816,34 +822,33 @@ def remove_team_member(req: https_fn.CallableRequest) -> dict:
         # The owner is an admin too, and cannot pass this check for themselves,
         # because the caller is never the target. So nobody removes the owner.
         if _is_admin_record(member_snap) and _team_owner(
-                team_ref.get(transaction=transaction).to_dict() or {}) != req.auth.uid:
+                team_ref.get().to_dict() or {}) != req.auth.uid:
             raise https_fn.HttpsError(
                 https_fn.FunctionsErrorCode.PERMISSION_DENIED,
                 "Only the team owner can remove an admin")
+        return member_snap
 
-    @firestore.transactional
-    def remove(transaction) -> None:
-        caller_snap = caller_ref.get(transaction=transaction)
-        member_snap = member_ref.get(transaction=transaction)
-        user_snap = user_ref.get(transaction=transaction)
-        if not _is_admin_record(caller_snap):
-            raise https_fn.HttpsError(
-                https_fn.FunctionsErrorCode.PERMISSION_DENIED,
-                "Only a team admin can do that")
-        check_removable(member_snap, transaction)
+    def remove() -> None:
+        member_snap = removable_member()
+        user_update = _user_without_team(user_ref.get(), team_id)
 
         now = firestore.SERVER_TIMESTAMP
-        transaction.delete(member_ref)
-        transaction.set(team_ref.collection('removedMembers').document(user_id),
-                        {'removedAt': now, 'removedBy': req.auth.uid})
-        transaction.update(team_ref, {
+        batch = db.batch()
+        # Do not use a transaction here. Two removals of the same person would
+        # each lock the documents that the other one must write.
+        batch.delete(member_ref, option=db.write_option(
+            last_update_time=member_snap.update_time))
+        batch.set(team_ref.collection('removedMembers').document(user_id),
+                  {'removedAt': now, 'removedBy': req.auth.uid})
+        batch.update(team_ref, {
             'memberCount': firestore.Increment(-1),
             'inviteCode': new_code,
             'updatedAt': now,
         })
-        transaction.set(user_ref, _user_without_team(user_snap, team_id), merge=True)
+        batch.set(user_ref, user_update, merge=True)
+        batch.commit()
 
-    check_removable(member_ref.get())
+    removable_member()
 
     # Take the claim away first. If this call fails, nothing changed and the
     # admin can try again. In the other order, a failure would leave a person
@@ -852,7 +857,7 @@ def remove_team_member(req: https_fn.CallableRequest) -> dict:
     remaining.pop(team_id, None)
     _set_team_claims(user_id, remaining)
     try:
-        remove(db.transaction())
+        _retry_on_conflict(remove)
     finally:
         _sync_team_claims(db, user_id)
 
