@@ -196,4 +196,38 @@ class TeamRepository {
       _mapFunctionsError(e);
     }
   }
+
+  /// The people in a team. Admin-only: the server refuses plain members,
+  /// because the list holds email addresses.
+  Future<List<TeamMember>> listMembers(String teamId) async {
+    try {
+      final callable = _functions.httpsCallable('list_team_members');
+      final result = await callable.call<dynamic>({'teamId': teamId});
+      final members = (result.data as Map)['members'] as List;
+      return [
+        for (final member in members)
+          TeamMember.fromMap(Map<String, dynamic>.from(member as Map)),
+      ];
+    } on FirebaseFunctionsException catch (e) {
+      throw AuthException(e.message ?? "Couldn't load the team's members");
+    }
+  }
+
+  /// Removes another person from a team via the server-side
+  /// `remove_team_member` callable. The callable also changes the invite
+  /// code, because the removed person knows the current one.
+  ///
+  /// This does not use [_mapFunctionsError]: its messages describe the
+  /// create, join, and leave flows.
+  Future<void> removeMember({
+    required String teamId,
+    required String userId,
+  }) async {
+    try {
+      final callable = _functions.httpsCallable('remove_team_member');
+      await callable.call<dynamic>({'teamId': teamId, 'userId': userId});
+    } on FirebaseFunctionsException catch (e) {
+      throw AuthException(e.message ?? "Couldn't remove that person");
+    }
+  }
 }

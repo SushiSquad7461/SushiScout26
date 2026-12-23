@@ -70,6 +70,41 @@ class Team {
   }
 }
 
+/// One person in a team, as the admin-only `list_team_members` callable
+/// returns them.
+class TeamMember {
+  final String userId;
+  final String role;
+  final String displayName;
+  final String email;
+
+  const TeamMember({
+    required this.userId,
+    required this.role,
+    this.displayName = '',
+    this.email = '',
+  });
+
+  factory TeamMember.fromMap(Map<String, dynamic> map) {
+    return TeamMember(
+      userId: map['userId'] as String,
+      role: (map['role'] as String?) ?? 'member',
+      displayName: (map['displayName'] as String?) ?? '',
+      email: (map['email'] as String?) ?? '',
+    );
+  }
+
+  bool get isAdmin => role == 'admin';
+
+  /// An email/password account has no display name, and a deleted account has
+  /// neither a name nor an email address.
+  String get label {
+    if (displayName.isNotEmpty) return displayName;
+    if (email.isNotEmpty) return email;
+    return 'deleted account';
+  }
+}
+
 class TeamSettings {
   final String teamId;
   final String? googleSheetId;
