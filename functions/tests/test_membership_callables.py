@@ -333,6 +333,31 @@ class TestRemoveTeamMember(_MemberManagementCase):
         self.assertNotIn('teamA', stored['bob'])
         self.assertGreater(len(stored['bob']), 20)
 
+    def test_create_and_join_are_refused_when_the_claim_is_full(self):
+        full = {f'team{i:016d}': 'member' for i in range(30)}
+        self.db.docs['users/carol'] = {'teamMemberships': full}
+        self.claims['carol'] = dict(full)
+        before = copy.deepcopy(self.db.docs)
+        self.assertDenied(https_fn.FunctionsErrorCode.RESOURCE_EXHAUSTED,
+                          'create_team', 'carol', {'name': '1678'})
+        self.assertDenied(https_fn.FunctionsErrorCode.RESOURCE_EXHAUSTED,
+                          'join_team', 'carol', {'inviteCode': 'OLDCODE1'})
+        self.assertEqual(self.db.docs, before)
+        self.assertEqual(self.claims['carol'], full)
+
+    def test_a_removal_that_overlaps_another_change_counts_once(self):
+        """The first removal commits after the second call did its checks."""
+        for name, uid, data, code in (
+                ('remove_team_member', 'dana', self.BOB, 'NOT_FOUND'),
+                ('leave_team', 'bob', {'teamId': 'teamA'}, 'PERMISSION_DENIED')):
+            with self.subTest(name=name):
+                self.setUp()
+                with self.during('_user_without_team',
+                                 lambda: self.call('remove_team_member', 'alice', self.BOB)):
+                    self.assertDenied(https_fn.FunctionsErrorCode[code], name, uid, data)
+                self.assertEqual(self.db.docs['teams/teamA']['memberCount'], 2)
+                self.assertNotIn('teamA', self.claims['bob'])
+
     def test_unauthenticated_is_denied(self):
         self.assertDenied(https_fn.FunctionsErrorCode.UNAUTHENTICATED,
                           'remove_team_member', None, self.BOB)

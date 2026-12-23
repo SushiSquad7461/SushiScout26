@@ -427,6 +427,19 @@ def _set_team_claims(uid: str, memberships: dict) -> None:
         logger.info(f"No account for {uid}; no claim to update")
 
 
+def _require_room_in_claim(db, uid: str, team_id: str, role: str) -> None:
+    """Refuse a create or join that would not fit in the user's claim.
+
+    _set_team_claims drops teams from a claim that is too long, and the team
+    it drops can be one the user relies on. Call this before the write."""
+    memberships = {**_user_memberships(db, uid), team_id: role}
+    if len(json.dumps({'teams': memberships})) > _MAX_CLAIMS_LENGTH:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.RESOURCE_EXHAUSTED,
+            "You are in too many teams. Ask an admin of one to remove you, "
+            "then try again.")
+
+
 def _user_memberships(db, uid: str) -> dict:
     snap = db.collection('users').document(uid).get()
     if not snap.exists:
@@ -470,6 +483,7 @@ def create_team(req: https_fn.CallableRequest) -> dict:
 
     team_ref = db.collection('teams').document()
     team_id = team_ref.id
+    _require_room_in_claim(db, uid, team_id, 'admin')
     now = firestore.SERVER_TIMESTAMP
 
     batch = db.batch()
@@ -523,6 +537,7 @@ def join_team(req: https_fn.CallableRequest) -> dict:
     team = team_ref.get().to_dict() or {}
     if team.get('inviteCode') != code:
         raise invalid_code
+    _require_room_in_claim(db, uid, team_id, 'member')
 
     batch = db.batch()
     # `create` fails if the document exists, so a double tap counts once. Do
