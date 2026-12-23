@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../core/logger.dart';
 import '../../core/validation/form_validators.dart';
 import '../../data/models/event.dart';
 import '../../data/local/preferences.dart';
@@ -49,7 +50,8 @@ class EventCodeSaver {
   int _latest = 0;
 
   /// Completes when no save is running. Await this before you read the event
-  /// code for a write, or a code typed just before is missed.
+  /// code for a write, or a code typed just before is missed. Never fails: if
+  /// the device cannot store the code, it still applies until the app closes.
   Future<void> get pending => _pending;
 
   /// Stores [typed] in its normalized form. An invalid code changes nothing.
@@ -70,7 +72,16 @@ class EventCodeSaver {
       existingCodes: await _teamEventCodes() ?? [stored],
     );
     if (!_ref.mounted || ticket != _latest || code == stored) return;
-    await _ref.read(settingsProvider.notifier).setEventCode(code);
+    try {
+      await _ref.read(settingsProvider.notifier).setEventCode(code);
+    } catch (e, stackTrace) {
+      // The web build throws here when the browser's storage is full or blocked.
+      Loggers.ui.e(
+        'Could not store the event code',
+        error: e,
+        stackTrace: stackTrace,
+      );
+    }
   }
 
   /// The raw codes of the active team's events, or null if the read fails.

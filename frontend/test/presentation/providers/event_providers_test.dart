@@ -23,6 +23,17 @@ class _EventListRepository extends FirestoreRepository {
   Future<List<Event>> getEvents() => onGetEvents();
 }
 
+/// Fails like the web build when the browser's storage is full or blocked.
+class _FullStorage extends Fake implements SharedPreferences {
+  @override
+  String? getString(String key) =>
+      key == PrefKeys.eventCode ? '2026wasno' : null;
+
+  @override
+  Future<bool> setString(String key, String value) async =>
+      throw StateError('QuotaExceededError');
+}
+
 Event _event(String id) => Event(
   id: id,
   name: id,
@@ -236,6 +247,26 @@ void main() {
 
       events.complete([]);
       await pending;
+      expect(container.read(currentEventCodeProvider), '2026casj');
+    });
+
+    // "Start scouting" awaits `pending`, so an error there would block it. And
+    // with the old code, the scout's reports would go to the wrong event.
+    test('uses the new code even if the device cannot store it', () async {
+      final container = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(_FullStorage()),
+          currentTeamIdProvider.overrideWithValue('teamA'),
+          firestoreRepositoryProvider.overrideWithValue(
+            _EventListRepository(() async => []),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final saver = container.read(eventCodeSaverProvider);
+
+      await saver.save('2026casj');
+      await saver.pending;
       expect(container.read(currentEventCodeProvider), '2026casj');
     });
   });

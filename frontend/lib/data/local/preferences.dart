@@ -40,8 +40,10 @@ class SettingsNotifier extends Notifier<Map<String, String>> {
   }
 
   Future<void> setEventCode(String value) async {
-    await _prefs.setString(PrefKeys.eventCode, value);
+    // Apply the code before the write, which can fail. With the old code still
+    // in use, the scout's reports would go to the wrong event.
     state = {...state, PrefKeys.eventCode: value};
+    await _prefs.setString(PrefKeys.eventCode, value);
   }
 
   Future<void> setThemeMode(String value) async {
