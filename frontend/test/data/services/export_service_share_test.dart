@@ -191,6 +191,56 @@ void main() {
     }
   });
 
+  // SUM and AVERAGE ignore a number that is stored as text.
+  test('xlsx: numbers and yes/no values are not text', () async {
+    Future<Map<String, CellValue?>> cellsOf(MatchReport match) async {
+      shares.clear();
+      await ExportService.exportToExcel([match]);
+      final [headers, row] = Excel.decodeBytes(sharedBytes())['Matches'].rows;
+      return {
+        for (final (i, header) in headers.indexed)
+          header!.value.toString(): row[i]?.value,
+      };
+    }
+
+    final frc = await cellsOf(
+      _match(
+        // A name that looks like a number is still a name.
+        scouter: '0254',
+        comments: '12',
+        gameData: const {
+          'auto_fuel': 3,
+          'auto_tower_l1': true,
+          'intake_speed': double.nan, // no spreadsheet cell can hold it
+          'died_at_seconds': 95,
+        },
+      ),
+    );
+    expect(frc['Match'], const IntCellValue(1));
+    expect(frc['Team'], const IntCellValue(7461));
+    expect(frc['Auto Fuel'], const IntCellValue(3));
+    expect(frc['Teleop Fuel'], const IntCellValue(0));
+    expect(frc['Auto Tower L1'], const BoolCellValue(true));
+    expect(frc['Robot Died'], const BoolCellValue(false));
+    for (final (header, text) in [
+      ('Alliance', 'Red'),
+      ('Scouter', '0254'),
+      ('Intake Speed', 'NaN'),
+      ('Died At', '1:35'),
+      ('Comments', '12'),
+    ]) {
+      expect(frc[header], isA<TextCellValue>(), reason: header);
+      expect(frc[header].toString(), text);
+    }
+
+    final ftc = await cellsOf(
+      _match(gameData: const {'hive_tips_auto': 7, 'driver_quality': 4.5}),
+    );
+    expect(ftc['Auto Hive Tips'], const IntCellValue(7));
+    expect(ftc['Driver Quality'], const DoubleCellValue(4.5));
+    expect(ftc['Leave'], const BoolCellValue(false));
+  });
+
   // Unlike the CSV, this file holds typed cells, so the text needs no guard.
   test('xlsx: a formula that a scout types stays text', () async {
     await ExportService.exportToExcel([_match(comments: '=1+1')]);

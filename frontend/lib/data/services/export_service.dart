@@ -86,58 +86,59 @@ class ExportService {
           'Comments',
         ];
 
-  /// Extracts a row of string values from a match report.
-  static List<String> _rowStrings(MatchReport m, bool ftc) {
+  /// Extracts a row of values from a match report. Numbers and yes/no values
+  /// keep their type for the Excel cells. The CSV and the PDF write them as text.
+  static List<Object> _rowValues(MatchReport m, bool ftc) {
     final gd = m.gameData;
     if (ftc) {
       return [
-        m.matchNumber.toString(),
-        m.teamNumber.toString(),
+        m.matchNumber,
+        m.teamNumber,
         m.alliance,
         m.scouterName,
-        (gd['leave'] ?? false).toString(),
-        m.hiveTipsAuto.toString(),
-        m.hiveTipsTeleop.toString(),
-        m.flowerScore.toString(),
-        m.flowerDescore.toString(),
-        m.pollenShooter.toString(),
-        m.nectarShooter.toString(),
-        m.park.toString(),
-        (gd['driver_quality'] ?? 0).toString(),
-        (gd['robot_died'] ?? false).toString(),
-        (gd['defense_rating'] ?? 0).toString(),
-        (gd['drivetrain_speed'] ?? 0).toString(),
-        (gd['intake_speed'] ?? 0).toString(),
-        (gd['shooter_speed'] ?? 0).toString(),
+        gd['leave'] ?? false,
+        m.hiveTipsAuto,
+        m.hiveTipsTeleop,
+        m.flowerScore,
+        m.flowerDescore,
+        m.pollenShooter,
+        m.nectarShooter,
+        m.park,
+        gd['driver_quality'] ?? 0,
+        gd['robot_died'] ?? false,
+        gd['defense_rating'] ?? 0,
+        gd['drivetrain_speed'] ?? 0,
+        gd['intake_speed'] ?? 0,
+        gd['shooter_speed'] ?? 0,
         _defenseCauseLabels[gd['defense_cause']] ?? '',
         _formatDiedAt(gd['died_at_seconds']),
-        (gd['died_reason'] ?? '').toString(),
+        gd['died_reason'] ?? '',
         m.comments,
       ];
     }
     return [
-      m.matchNumber.toString(),
-      m.teamNumber.toString(),
+      m.matchNumber,
+      m.teamNumber,
       m.alliance,
       m.scouterName,
-      (gd['auto_fuel'] ?? 0).toString(),
-      (gd['auto_tower_l1'] ?? 0).toString(),
-      (gd['teleop_fuel'] ?? 0).toString(),
-      (gd['teleop_tower_level'] ?? 0).toString(),
-      (gd['defense_rating'] ?? 0).toString(),
-      (gd['driver_skill'] ?? 0).toString(),
-      (gd['robot_died'] ?? false).toString(),
-      (gd['trench_traverse'] ?? false).toString(),
-      (gd['bump_traverse'] ?? false).toString(),
-      (gd['shooting_range_close'] ?? false).toString(),
-      (gd['shooting_range_mid'] ?? false).toString(),
-      (gd['shooting_range_far'] ?? false).toString(),
-      (gd['drivetrain_speed'] ?? 0).toString(),
-      (gd['intake_speed'] ?? 0).toString(),
-      (gd['shooter_speed'] ?? 0).toString(),
+      gd['auto_fuel'] ?? 0,
+      gd['auto_tower_l1'] ?? 0,
+      gd['teleop_fuel'] ?? 0,
+      gd['teleop_tower_level'] ?? 0,
+      gd['defense_rating'] ?? 0,
+      gd['driver_skill'] ?? 0,
+      gd['robot_died'] ?? false,
+      gd['trench_traverse'] ?? false,
+      gd['bump_traverse'] ?? false,
+      gd['shooting_range_close'] ?? false,
+      gd['shooting_range_mid'] ?? false,
+      gd['shooting_range_far'] ?? false,
+      gd['drivetrain_speed'] ?? 0,
+      gd['intake_speed'] ?? 0,
+      gd['shooter_speed'] ?? 0,
       _defenseCauseLabels[gd['defense_cause']] ?? '',
       _formatDiedAt(gd['died_at_seconds']),
-      (gd['died_reason'] ?? '').toString(),
+      gd['died_reason'] ?? '',
       m.comments,
     ];
   }
@@ -212,7 +213,9 @@ class ExportService {
       if (buffer.isNotEmpty) buffer.writeln();
       buffer.writeln(_headers(ftc).map(_escapeCsvField).join(','));
       for (final m in reports) {
-        buffer.writeln(_rowStrings(m, ftc).map(_escapeCsvField).join(','));
+        buffer.writeln(
+          _rowValues(m, ftc).map((v) => _escapeCsvField('$v')).join(','),
+        );
       }
     });
     return buffer.toString();
@@ -266,6 +269,18 @@ class ExportService {
   // Excel
   // ---------------------------------------------------------------------------
 
+  /// SUM and AVERAGE ignore a number that is stored as text, so numbers and
+  /// yes/no values get typed cells. All text stays text, also if a scout typed
+  /// something that looks like a number or a formula.
+  static CellValue _excelCell(Object value) => switch (value) {
+    bool() => BoolCellValue(value),
+    // Excel has no NaN or infinity, and cannot open a file that holds one.
+    num(isFinite: false) => TextCellValue('$value'),
+    int() => IntCellValue(value),
+    double() => DoubleCellValue(value),
+    _ => TextCellValue('$value'),
+  };
+
   /// Exports match reports to an Excel (.xlsx) file and opens the share dialog.
   /// With two programs, each has its own sheet.
   ///
@@ -295,8 +310,7 @@ class ExportService {
 
         // Data rows
         for (final m in reports) {
-          final values = _rowStrings(m, ftc);
-          sheet.appendRow(values.map((v) => TextCellValue(v)).toList());
+          sheet.appendRow(_rowValues(m, ftc).map(_excelCell).toList());
         }
       });
 
@@ -394,9 +408,9 @@ class ExportService {
       data: <List<String>>[
         pdfHeaders,
         ...matches.map((m) {
-          final row = _rowStrings(m, ftc);
+          final row = _rowValues(m, ftc);
           // Keep only the columns that pdfHeaders kept.
-          return [for (final i in keepIdx) row[i]];
+          return [for (final i in keepIdx) '${row[i]}'];
         }),
       ],
     );
