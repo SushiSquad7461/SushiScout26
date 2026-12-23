@@ -1,5 +1,5 @@
 """Tests for the membership callables: create_team / join_team / leave_team /
-list_team_members / remove_team_member."""
+list_team_members / remove_team_member / promote_team_member."""
 
 import json
 import unittest
@@ -357,6 +357,101 @@ class TestRemoveTeamMember(_MemberManagementCase):
             with self.subTest(data=data):
                 self.assertDenied(https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
                                   'remove_team_member', 'alice', data)
+
+
+class TestPromoteTeamMember(_MemberManagementCase):
+    BOB = {'teamId': 'teamA', 'userId': 'bob'}
+
+    def setUp(self):
+        super().setUp()
+        patcher = patch('main.fb_auth.get_user')
+        self.get_user = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def assertBobIsStillAMember(self):
+        self.assertEqual(self.db.docs['teams/teamA/members/bob']['role'], 'member')
+        self.assertEqual(self.claims['bob'], {'teamA': 'member', 'teamB': 'member'})
+
+    def test_admin_promotes_a_member(self):
+        result = self.call('promote_team_member', 'alice', self.BOB)
+
+        self.assertTrue(result['success'])
+        self.assertEqual(self.db.docs['teams/teamA/members/bob']['role'], 'admin')
+        # Only the teamA role changes. The rest of the profile stays.
+        self.assertEqual(self.db.docs['users/bob'], {
+            'currentTeamId': 'teamA', 'displayName': 'Bob',
+            'teamMemberships': {'teamA': 'admin', 'teamB': 'member'}})
+        self.assertEqual(self.claims['bob'], {'teamA': 'admin', 'teamB': 'member'})
+        self.assertEqual(self.db.docs['teams/teamA'], {
+            'name': '254', 'inviteCode': 'OLDCODE1', 'memberCount': 2})
+
+    def test_new_admin_can_do_admin_work_and_cannot_be_removed(self):
+        self.call('promote_team_member', 'alice', self.BOB)
+        self.db.docs['teams/teamA/members/carol'] = {'role': 'member'}
+        self.call('remove_team_member', 'bob', {'teamId': 'teamA', 'userId': 'carol'})
+        self.assertNotIn('teams/teamA/members/carol', self.db.docs)
+        self.assertDenied(https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+                          'remove_team_member', 'alice', self.BOB)
+
+    def test_the_old_admin_can_leave_after_a_promotion(self):
+        self.call('promote_team_member', 'alice', self.BOB)
+        self.call('leave_team', 'alice', {'teamId': 'teamA'})
+        self.assertNotIn('teams/teamA/members/alice', self.db.docs)
+
+    def test_a_second_call_repairs_a_claim_that_failed(self):
+        """The role commits before the claim. If the claim call fails, the
+        admin must be able to try again."""
+        with patch('main._set_team_claims', side_effect=RuntimeError('auth is down')):
+            with self.assertRaises(RuntimeError):
+                self.call('promote_team_member', 'alice', self.BOB)
+        self.assertEqual(self.claims['bob']['teamA'], 'member')
+
+        self.call('promote_team_member', 'alice', self.BOB)
+        self.assertEqual(self.claims['bob']['teamA'], 'admin')
+
+    def test_deleted_account_cannot_become_an_admin(self):
+        # Nobody could remove it, and leave_team would count it as an admin.
+        self.get_user.side_effect = main.fb_auth.UserNotFoundError('gone')
+        self.assertDenied(https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+                          'promote_team_member', 'alice', self.BOB)
+        self.assertBobIsStillAMember()
+
+    def test_unauthenticated_is_denied(self):
+        self.assertDenied(https_fn.FunctionsErrorCode.UNAUTHENTICATED,
+                          'promote_team_member', None, self.BOB)
+
+    def test_member_cannot_promote_themselves(self):
+        self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                          'promote_team_member', 'bob', self.BOB)
+        self.assertBobIsStillAMember()
+
+    def test_a_forged_or_stale_admin_claim_is_not_enough(self):
+        self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                          'promote_team_member', 'bob', self.BOB,
+                          teams={'teamA': 'admin'})
+        self.assertBobIsStillAMember()
+
+    def test_admin_of_another_team_is_denied(self):
+        self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                          'promote_team_member', 'alice', self.BOB,
+                          teams={'teamB': 'admin'})
+        self.assertBobIsStillAMember()
+
+    def test_person_outside_the_team_is_not_found(self):
+        self.assertDenied(https_fn.FunctionsErrorCode.NOT_FOUND,
+                          'promote_team_member', 'alice',
+                          {'teamId': 'teamA', 'userId': 'carol'})
+        self.assertNotIn('teams/teamA/members/carol', self.db.docs)
+        self.assertNotIn('users/carol', self.db.docs)
+
+    def test_invalid_arguments_are_rejected(self):
+        for data in ({}, {'teamId': 'teamA'}, {'userId': 'bob'},
+                     {'teamId': 'teamA', 'userId': 'bob/x'},
+                     {'teamId': 'teamA', 'userId': ['bob']},
+                     {'teamId': 'teamA', 'userId': 'x' * 129}):
+            with self.subTest(data=data):
+                self.assertDenied(https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+                                  'promote_team_member', 'alice', data)
 
 
 class TestListTeamMembers(_MemberManagementCase):

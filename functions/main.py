@@ -837,6 +837,47 @@ def remove_team_member(req: https_fn.CallableRequest) -> dict:
     return {'success': True, 'inviteCode': new_code}
 
 
+@https_fn.on_call()
+def promote_team_member(req: https_fn.CallableRequest) -> dict:
+    """Make a member of a team an admin. Admin-only.
+
+    Nothing reverses this. No callable takes the role away, and
+    remove_team_member refuses an admin.
+
+    The claim changes after the commit, so a failure in between leaves the
+    person with too little access, not too much. The admin can then call this
+    again, so a person who is already an admin is not an error."""
+    team_id = _require_admin_of_team(req)
+    user_id = _member_argument(req)
+
+    # Nobody could remove a deleted account that is an admin. leave_team would
+    # also count it, and let the last real admin leave.
+    try:
+        fb_auth.get_user(user_id)
+    except fb_auth.UserNotFoundError:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+            "That account was deleted, so it can't be an admin")
+
+    db = get_db()
+    batch = db.batch()
+    # `update` fails if the member document does not exist, so this cannot
+    # bring back a person whom another admin removes at the same moment.
+    batch.update(db.collection('teams').document(team_id)
+                 .collection('members').document(user_id), {'role': 'admin'})
+    batch.set(db.collection('users').document(user_id),
+              {'teamMemberships': {team_id: 'admin'}}, merge=True)
+    try:
+        batch.commit()
+    except NotFound:
+        raise https_fn.HttpsError(
+            https_fn.FunctionsErrorCode.NOT_FOUND, "That person is not in this team")
+    _sync_team_claims(db, user_id)
+
+    logger.info(f"User {user_id} made an admin of team {team_id} by {req.auth.uid}")
+    return {'success': True}
+
+
 def _claim_sheet_for_team(db, team_id: str, sheet_id: str) -> bool:
     """Store the team's sheet id, unless another team already uses that sheet.
 

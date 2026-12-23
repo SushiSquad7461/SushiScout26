@@ -110,6 +110,29 @@ class TestMembershipOnEmulator(unittest.TestCase):
                          sorted(['ok', Code.FAILED_PRECONDITION], key=str))
         self.assertCountIsRight(2)
 
+    def test_a_double_tap_on_promote_is_not_an_error(self):
+        self.seed(alice='admin', bob='member')
+        data = {'teamId': self.team_id, 'userId': self.uid('bob')}
+        results = self.at_once(*[('promote_team_member', 'alice', data)] * 3)
+        self.assertEqual(results, ['ok'] * 3)
+        self.assertEqual(self.claims[self.uid('bob')], {self.team_id: 'admin'})
+        self.assertCountIsRight(2)
+
+    def test_promote_and_remove_at_once_agree(self):
+        self.seed(alice='admin', bob='member')
+        data = {'teamId': self.team_id, 'userId': self.uid('bob')}
+        promoted, removed = self.at_once(('promote_team_member', 'alice', data),
+                                         ('remove_team_member', 'alice', data))
+        member = self.team.collection('members').document(self.uid('bob')).get()
+        if removed == 'ok':
+            self.assertEqual((member.exists, self.claims[self.uid('bob')]), (False, {}))
+            self.assertIn(promoted, ('ok', Code.NOT_FOUND))
+            self.assertCountIsRight(1)
+        else:
+            self.assertEqual((promoted, removed), ('ok', Code.FAILED_PRECONDITION))
+            self.assertEqual(member.get('role'), 'admin')
+            self.assertEqual(self.claims[self.uid('bob')], {self.team_id: 'admin'})
+            self.assertCountIsRight(2)
 
 
 if __name__ == '__main__':
