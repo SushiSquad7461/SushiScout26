@@ -353,39 +353,19 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     child: EventSyncRow(brand: brand, eventCode: eventCode),
                   ),
 
-                  // Match list
-                  matchesAsync.when(
-                    data: (view) => _buildMatchList(context, view.matches),
-                    loading: () => const SliverFillRemaining(
-                      child: Center(child: CircularProgressIndicator()),
-                    ),
-                    error: (error, _) => SliverFillRemaining(
-                      child: Center(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              Icons.error_outline,
-                              size: 64,
-                              color: colorScheme.error,
-                            ),
-                            const SizedBox(height: AppTheme.spacingMd),
-                            Text(
-                              "Error loading matches",
-                              style: theme.textTheme.titleMedium,
-                            ),
-                            const SizedBox(height: AppTheme.spacingSm),
-                            Text(
-                              "$error",
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ),
+                  // Match list. Riverpod retries a failed stream for about
+                  // 40 s. The state is then "loading" with an error inside,
+                  // and `when` alone showed a spinner for all that time.
+                  if (matchesAsync.hasError)
+                    _buildLoadError(context, matchesAsync.error!)
+                  else
+                    matchesAsync.when(
+                      data: (view) => _buildMatchList(context, view.matches),
+                      loading: () => const SliverFillRemaining(
+                        child: Center(child: CircularProgressIndicator()),
                       ),
+                      error: (error, _) => _buildLoadError(context, error),
                     ),
-                  ),
                 ],
               ),
             ),
@@ -472,6 +452,31 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             }
           }
         },
+      ),
+    );
+  }
+
+  Widget _buildLoadError(BuildContext context, Object error) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
+    return SliverFillRemaining(
+      child: Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.error_outline, size: 64, color: colorScheme.error),
+            const SizedBox(height: AppTheme.spacingMd),
+            Text("Error loading matches", style: theme.textTheme.titleMedium),
+            const SizedBox(height: AppTheme.spacingSm),
+            Text(
+              "$error",
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

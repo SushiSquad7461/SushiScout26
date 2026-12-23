@@ -511,12 +511,13 @@ void main() {
                 ),
         ),
       );
-      // Riverpod retries for about 40 s before it reports the error.
+      // Riverpod retries for about 40 s. The scout must not wait that long.
       for (var i = 0; i < 12; i++) {
+        expect(find.text('Error loading matches'), findsOneWidget);
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(find.text('no matches yet'), findsNothing);
         await tester.pump(const Duration(seconds: 5));
       }
-      expect(find.text('Error loading matches'), findsOneWidget);
-      expect(find.text('no matches yet'), findsNothing);
 
       online = true;
       await tester.fling(
