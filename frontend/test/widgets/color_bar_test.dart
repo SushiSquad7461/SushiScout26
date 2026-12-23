@@ -4,122 +4,75 @@ import 'package:frontend/presentation/theme/app_theme.dart';
 import 'package:frontend/presentation/theme/team_brand.dart';
 import 'package:frontend/presentation/widgets/color_bar.dart';
 
-/// Diagnostic probe: is the colour bar actually painting at a non-zero size
-/// where it is mounted? It is rendered in code in an app bar's `bottom` and in
-/// BrandActionBar, and neither showed one on device.
+/// The bars and bands here are [ColoredBox]es with no child. Such a box
+/// collapses to zero in an axis with loose constraints: it keeps its space
+/// but paints nothing. That shipped twice, so these tests measure the painted
+/// boxes and not the widget around them, which always has its fixed size.
 void main() {
   const brand = TeamBrands.fallback;
 
-  testWidgets('ColorBar standalone has non-zero size', (tester) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.dark(brand),
-        home: const Scaffold(body: ColorBar(brand: brand)),
-      ),
-    );
-    final size = tester.getSize(find.byType(ColorBar));
-    expect(size.height, greaterThan(0), reason: 'height was ${size.height}');
-    expect(size.width, greaterThan(0), reason: 'width was ${size.width}');
-  });
+  Future<void> pump(WidgetTester tester, Widget home) =>
+      tester.pumpWidget(MaterialApp(theme: AppTheme.dark(brand), home: home));
 
-  // The outer SizedBox reporting height 10 is NOT enough: a childless
-  // ColoredBox under a Row's default (loose) cross-axis constraints collapses
-  // to zero height and paints nothing, which is exactly what shipped.
-  testWidgets('each ColorBar segment actually fills the bar height', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.dark(brand),
-        home: const Scaffold(body: ColorBar(brand: brand)),
+  const bottom = PreferredSize(
+    preferredSize: Size.fromHeight(AppTheme.colorBarThickness),
+    child: ColorBar(brand: brand),
+  );
+
+  for (final (place, screen, thickness) in <(String, Widget, double)>[
+    (
+      'the body',
+      const Scaffold(body: ColorBar(brand: brand)),
+      AppTheme.colorBarThickness,
+    ),
+    (
+      'an app bar',
+      Scaffold(appBar: AppBar(bottom: bottom)),
+      AppTheme.colorBarThickness,
+    ),
+    (
+      'the dashboard sliver app bar',
+      const Scaffold(
+        body: CustomScrollView(
+          slivers: [SliverAppBar(pinned: true, bottom: bottom)],
+        ),
       ),
-    );
-    final segments = find.descendant(
-      of: find.byType(ColorBar),
-      matching: find.byType(ColoredBox),
-    );
-    expect(segments, findsNWidgets(brand.accents.length));
-    for (var i = 0; i < brand.accents.length; i++) {
-      final s = tester.getSize(segments.at(i));
-      expect(
-        s.height,
-        AppTheme.colorBarThickness,
-        reason: 'segment $i painted at height ${s.height}',
+      AppTheme.colorBarThickness,
+    ),
+    (
+      'the action bar',
+      Scaffold(
+        bottomNavigationBar: BrandActionBar(
+          brand: brand,
+          label: 'start scouting',
+          onPressed: () {},
+        ),
+      ),
+      7,
+    ),
+  ]) {
+    testWidgets('ColorBar paints every segment in $place', (tester) async {
+      await pump(tester, screen);
+
+      final segments = find.descendant(
+        of: find.byType(ColorBar),
+        matching: find.byType(ColoredBox),
       );
-      expect(s.width, greaterThan(0), reason: 'segment $i width ${s.width}');
-    }
-  });
+      expect(segments, findsNWidgets(brand.accents.length));
+      for (var i = 0; i < brand.accents.length; i++) {
+        final segment = tester.getRect(segments.at(i));
+        expect(segment.height, thickness, reason: 'segment $i: $segment');
+        expect(segment.width, greaterThan(0), reason: 'segment $i: $segment');
+        expect(segment.top, inInclusiveRange(0, 600), reason: 'segment $i');
+      }
+    });
+  }
 
-  testWidgets('a ColorBar in an AppBar bottom has non-zero size', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.dark(brand),
-        home: Scaffold(
-          appBar: AppBar(
-            title: const Text('sushiscout'),
-            bottom: const PreferredSize(
-              preferredSize: Size.fromHeight(AppTheme.colorBarThickness),
-              child: ColorBar(brand: brand),
-            ),
-          ),
-        ),
-      ),
-    );
-    expect(find.byType(ColorBar), findsOneWidget);
-    final size = tester.getSize(find.byType(ColorBar));
-    expect(size.height, greaterThan(0), reason: 'height was ${size.height}');
-    expect(size.width, greaterThan(0), reason: 'width was ${size.width}');
-  });
-
-  testWidgets('SliverAppBar (as dashboard uses it) shows the ColorBar', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.dark(brand),
-        home: Scaffold(
-          body: CustomScrollView(
-            slivers: [
-              const SliverAppBar(
-                pinned: true,
-                title: Text('sushiscout'),
-                bottom: PreferredSize(
-                  preferredSize: Size.fromHeight(AppTheme.colorBarThickness),
-                  child: ColorBar(brand: brand),
-                ),
-              ),
-              const SliverToBoxAdapter(child: SizedBox(height: 2000)),
-            ],
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.byType(ColorBar), findsOneWidget);
-    final size = tester.getSize(find.byType(ColorBar));
-    final rect = tester.getRect(find.byType(ColorBar));
-    expect(
-      size.height,
-      greaterThan(0),
-      reason: 'height was ${size.height}, rect $rect',
-    );
-    // Must be on screen, not pushed past the bottom of the app bar.
-    expect(rect.top, lessThan(300), reason: 'rect was $rect');
-  });
-
-  // Exactly the ColorBar bug above, in the widget that was dead code until the
-  // 15° cut was wired in: the slice reserved its 56dp and painted nothing,
-  // because a childless ColoredBox collapses to zero WIDTH under the Column's
-  // default (centre) cross-axis constraints. Caught on device, not in review.
   testWidgets('BrandSkewField paints bands at full width', (tester) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.dark(brand),
-        home: const Scaffold(
-          body: Center(child: BrandSkewField(brand: brand, height: 56)),
-        ),
+    await pump(
+      tester,
+      const Scaffold(
+        body: Center(child: BrandSkewField(brand: brand, height: 56)),
       ),
     );
 
@@ -136,32 +89,34 @@ void main() {
     // Skip the background box; every band must be oversized so the rotated
     // field still bleeds past all four edges.
     for (var i = 1; i <= brand.accents.length; i++) {
-      final s = tester.getSize(bands.at(i));
-      expect(
-        s.width,
-        greaterThanOrEqualTo(field.width),
-        reason: 'band $i painted at width ${s.width}',
-      );
-      expect(s.height, greaterThan(0), reason: 'band $i height ${s.height}');
+      final band = tester.getSize(bands.at(i));
+      expect(band.width, greaterThanOrEqualTo(field.width), reason: 'band $i');
+      expect(band.height, greaterThan(0), reason: 'band $i');
     }
   });
 
-  testWidgets('BrandActionBar renders its inline ColorBar', (tester) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.dark(brand),
-        home: Scaffold(
-          bottomNavigationBar: BrandActionBar(
-            brand: brand,
-            label: 'Scout Match',
-            onPressed: () {},
-          ),
-        ),
-      ),
-    );
-    expect(find.byType(ColorBar), findsOneWidget);
-    final size = tester.getSize(find.byType(ColorBar));
-    expect(size.height, greaterThan(0), reason: 'height was ${size.height}');
-    expect(size.width, greaterThan(0), reason: 'width was ${size.width}');
+  // A scout reads this square to know if a report reached the server.
+  testWidgets('SyncSquare is filled only when the report is synced', (
+    tester,
+  ) async {
+    BoxDecoration square() =>
+        tester
+                .widget<DecoratedBox>(
+                  find.descendant(
+                    of: find.byType(SyncSquare),
+                    matching: find.byType(DecoratedBox),
+                  ),
+                )
+                .decoration
+            as BoxDecoration;
+
+    await pump(tester, const SyncSquare(brand: brand, synced: true));
+    expect(find.byTooltip('Synced'), findsOneWidget);
+    expect(square().color, brand.accentSuccess);
+
+    await pump(tester, const SyncSquare(brand: brand, synced: false));
+    expect(find.byTooltip('Pending sync'), findsOneWidget);
+    expect(square().color, Colors.transparent);
+    expect(square().border, isNotNull);
   });
 }

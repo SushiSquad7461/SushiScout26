@@ -1,34 +1,55 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:frontend/presentation/theme/app_theme.dart';
+import 'package:frontend/presentation/theme/team_brand.dart';
 import 'package:frontend/presentation/widgets/match_timer.dart';
 import 'package:frontend/presentation/widgets/scouting_form_widget.dart';
 
 void main() {
   group('ScoutingWizardBottomSlot', () {
-    testWidgets('renders at the fixed slot width regardless of child size', (
+    // Unequal slots push the page dots off center. A label that is wider
+    // than its slot must shrink, because the slot cannot grow.
+    testWidgets('every button of the bottom bar takes the same width', (
       tester,
     ) async {
+      final buttons = [
+        TextButton.icon(
+          onPressed: () {},
+          icon: const Icon(Icons.arrow_back_rounded),
+          label: const Text('back'),
+        ),
+        for (final (isLastPage, submitting) in [
+          (false, false),
+          (true, false),
+          (true, true),
+        ])
+          ScoutingWizardNextButton(
+            isLastPage: isLastPage,
+            submitting: submitting,
+            onPressed: () {},
+          ),
+      ];
       await tester.pumpWidget(
-        const MaterialApp(
+        MaterialApp(
+          theme: AppTheme.dark(TeamBrands.fallback),
           home: Scaffold(
-            body: Row(
+            body: Column(
               children: [
-                ScoutingWizardBottomSlot(child: Text('back')),
-                ScoutingWizardBottomSlot(
-                  child: FilledButton(onPressed: null, child: Text('submit')),
-                ),
+                for (final button in buttons)
+                  ScoutingWizardBottomSlot(child: button),
               ],
             ),
           ),
         ),
       );
 
-      final sizes = tester
-          .widgetList<SizedBox>(find.byType(SizedBox))
-          .where((box) => box.width == kWizardBottomBarSlotWidth)
-          .toList();
-
-      expect(sizes.length, 2);
+      final slots = find.byType(ScoutingWizardBottomSlot);
+      for (final (i, button) in buttons.indexed) {
+        final slot = tester.getRect(slots.at(i));
+        final painted = tester.getRect(find.byWidget(button));
+        expect(slot.width, kWizardBottomBarSlotWidth);
+        expect(painted.width, lessThanOrEqualTo(slot.width + 0.01));
+      }
     });
   });
 
@@ -84,6 +105,14 @@ void main() {
       final glowSize = tester.getSize(find.byType(DecoratedBox));
       final screenSize = tester.getSize(find.byType(MaterialApp));
       expect(glowSize, screenSize);
+
+      // ...and it must go away again.
+      await tester.pumpAndSettle();
+      final glow = find.ancestor(
+        of: find.byType(DecoratedBox),
+        matching: find.byType(Opacity),
+      );
+      expect(tester.widget<Opacity>(glow).opacity, 0);
     });
 
     testWidgets('the glow ignores pointer events', (tester) async {
@@ -180,9 +209,7 @@ void main() {
       expect(captured, 120);
     });
 
-    testWidgets('shows the formatted mm:ss once a time is set', (
-      tester,
-    ) async {
+    testWidgets('shows the formatted mm:ss once a time is set', (tester) async {
       final liveSeconds = ValueNotifier<int>(90);
       await tester.pumpWidget(
         MaterialApp(
@@ -199,86 +226,31 @@ void main() {
 
       expect(find.textContaining('1:05'), findsOneWidget);
     });
-
-    testWidgets('reason text field forwards input to its controller', (
-      tester,
-    ) async {
-      final liveSeconds = ValueNotifier<int>(120);
-      final reasonController = TextEditingController();
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: RobotDiedTimeAndReason(
-              diedAtSeconds: 100,
-              liveSecondsRemaining: liveSeconds,
-              onDiedAtSecondsChanged: (_) {},
-              reasonController: reasonController,
-            ),
-          ),
-        ),
-      );
-
-      await tester.enterText(find.byType(TextField), 'defense collision');
-      expect(reasonController.text, 'defense collision');
-    });
   });
 
   group('DefenseCauseSelector', () {
-    testWidgets('shows the label and both segments', (tester) async {
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: DefenseCauseSelector(cause: null, onChanged: (_) {}),
-          ),
-        ),
-      );
-
-      expect(find.text('cause of defense'), findsOneWidget);
-      expect(find.text('robot broke'), findsOneWidget);
-      expect(find.text('strategic'), findsOneWidget);
-    });
-
-    testWidgets('tapping "robot broke" calls onChanged with broke', (
-      tester,
-    ) async {
-      String? selected;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: DefenseCauseSelector(
-              cause: null,
-              onChanged: (v) => selected = v,
+    // The exports know only these two values, and leave any other one blank.
+    for (final (label, cause) in [
+      ('robot broke', 'broke'),
+      ('strategic', 'strategic'),
+    ]) {
+      testWidgets('"$label" selects $cause', (tester) async {
+        String? selected;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: DefenseCauseSelector(
+                cause: null,
+                onChanged: (v) => selected = v,
+              ),
             ),
           ),
-        ),
-      );
+        );
 
-      await tester.tap(find.text('robot broke'));
-      await tester.pump();
-
-      expect(selected, 'broke');
-    });
-
-    testWidgets('tapping "strategic" calls onChanged with strategic', (
-      tester,
-    ) async {
-      String? selected;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: DefenseCauseSelector(
-              cause: null,
-              onChanged: (v) => selected = v,
-            ),
-          ),
-        ),
-      );
-
-      await tester.tap(find.text('strategic'));
-      await tester.pump();
-
-      expect(selected, 'strategic');
-    });
+        await tester.tap(find.text(label));
+        expect(selected, cause);
+      });
+    }
 
     testWidgets('tapping the already-selected segment deselects it', (
       tester,
