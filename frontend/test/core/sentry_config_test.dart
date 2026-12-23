@@ -18,6 +18,21 @@ void main() {
     expect(options.enablePrintBreadcrumbs, isFalse);
   });
 
+  test('an error leaves the device without its text', () async {
+    final event = SentryEvent(
+      exceptions: [
+        SentryException(type: 'StateError', value: 'scout@example.com'),
+      ],
+    );
+    event.contexts['flutter_error_details'] = {'information': 'Text("Zoe")'};
+
+    final sent = (await configured().beforeSend!(event, Hint()))!;
+
+    expect(sent.exceptions!.single.type, 'StateError');
+    expect(sent.exceptions!.single.value, isEmpty);
+    expect(sent.contexts.containsKey('flutter_error_details'), isFalse);
+  });
+
   test('logs are on', () {
     expect(configured().enableLogs, isTrue);
   });

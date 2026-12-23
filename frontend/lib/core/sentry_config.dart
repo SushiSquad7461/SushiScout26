@@ -16,4 +16,15 @@ void configureSentry(
   options.environment = environment;
   options.tracesSampleRate = environment == 'production' ? 0.1 : 1.0;
   options.enableLogs = true;
+  options.beforeSend = (event, hint) => _dropErrorText(event);
+}
+
+/// The SDK catches the errors that the app does not, with their text.
+SentryEvent _dropErrorText(SentryEvent event) {
+  for (final exception in event.exceptions ?? <SentryException>[]) {
+    exception.value = '';
+  }
+  // Flutter's diagnostics can quote the text of a widget on the screen.
+  event.contexts.remove('flutter_error_details');
+  return event;
 }

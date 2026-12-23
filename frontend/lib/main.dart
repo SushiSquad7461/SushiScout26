@@ -6,6 +6,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:sentry_flutter/sentry_flutter.dart';
 import 'core/sentry_config.dart';
 import 'core/tracing.dart';
+import 'core/web_error_text.dart';
 import 'firebase_options.dart';
 import 'data/repositories/firestore_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -42,6 +43,7 @@ Future<SharedPreferences> _initServices() async {
 
 Future<void> _startApp() async {
   WidgetsFlutterBinding.ensureInitialized();
+  dropJavaScriptErrorText();
   final prefs = await traced('app start', 'app.start', _initServices);
 
   final container = ProviderContainer(
