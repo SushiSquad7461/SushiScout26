@@ -18,12 +18,14 @@ expected=8a77bd2ff23013c2863af66810752cfaeb57750b41529be7509f3bc7f3e23163
 properties="${1:-$(dirname "$0")/../../frontend/android/key.properties}"
 [ -f "$properties" ] || { echo "Not found: $properties" >&2; exit 1; }
 
+# Gradle reads the file as Java properties, so remove the backslash escapes.
 property() {
-  sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$properties" | tr -d '\r' | head -n 1
+  sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$properties" | tr -d '\r' | head -n 1 |
+    sed 's/\\\(.\)/\1/g'
 }
 
 keystore="$(property storeFile)"
-[[ "$keystore" = /* ]] || keystore="$(dirname "$properties")/$keystore"
+[[ "$keystore" = /* || "$keystore" = [A-Za-z]:* ]] || keystore="$(dirname "$properties")/$keystore"
 [ -f "$keystore" ] || { echo "Not found: $keystore" >&2; exit 1; }
 
 export STORE_PASSWORD
@@ -31,12 +33,24 @@ STORE_PASSWORD="$(property storePassword)"
 key_alias="$(property keyAlias)"
 key_password="$(property keyPassword)"
 
-actual="$(keytool -list -v -keystore "$keystore" -alias "$key_alias" -storepass:env STORE_PASSWORD |
+[ -n "$key_password" ] || { echo "keyPassword is empty in $properties" >&2; exit 1; }
+export KEY_PASSWORD="$key_password"
+
+# keytool writes its errors to standard output.
+listing="$(keytool -list -v -keystore "$keystore" -alias "$key_alias" -storepass:env STORE_PASSWORD)" ||
+  { printf '%s\n' "$listing" >&2; exit 1; }
+actual="$(printf '%s\n' "$listing" |
   sed -n 's/.*SHA256: *//p' | head -n 1 | tr -d ':\r ' | tr 'A-F' 'a-f')"
 if [ "$actual" != "$expected" ]; then
   echo "This is not the release key. Nothing was uploaded." >&2
   exit 1
 fi
+
+# A certificate request needs the private key, so it tests keyPassword. keytool
+# ignores -keypass for a PKCS12 keystore, so this test covers JKS only.
+request="$(keytool -certreq -keystore "$keystore" -alias "$key_alias" \
+  -storepass:env STORE_PASSWORD -keypass:env KEY_PASSWORD 2>&1)" ||
+  { echo "keyPassword is wrong. Nothing was uploaded." >&2; exit 1; }
 
 # `gh secret set` reads the value from standard input, so it never shows in the
 # process list or in your shell history.

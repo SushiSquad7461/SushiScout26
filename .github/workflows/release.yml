@@ -58,6 +58,13 @@ jobs:
         run: |
           git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Check the Sentry DSN
+        env:
+          SENTRY_DSN: ${{ vars.SENTRY_DSN }}
+        run: |
+          if [ -z "$SENTRY_DSN" ]; then
+            echo "::warning::SENTRY_DSN is empty. These apps do not report crashes."
+          fi
       - run: flutter pub get
       - run: flutter test
       - name: Build an unsigned APK
@@ -72,13 +79,15 @@ jobs:
         with:
           name: android-unsigned
           path: frontend/build/app/outputs/flutter-apk/app-release.apk
-          retention-days: 1
+          retention-days: 30
+          overwrite: true
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: symbols-android
           path: frontend/build/app/intermediates/merged_native_libs/**/*.so
-          retention-days: 1
+          retention-days: 30
+          overwrite: true
 
   windows:
     if: github.ref == 'refs/heads/master'
@@ -110,7 +119,8 @@ jobs:
         with:
           name: windows
           path: ${{ runner.temp }}\sushiscout-windows-x64.zip
-          retention-days: 1
+          retention-days: 30
+          overwrite: true
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -119,7 +129,8 @@ jobs:
             frontend/build/windows/**/*.pdb
             frontend/build/windows/x64/runner/Release/**/*.exe
             frontend/build/windows/x64/runner/Release/**/*.dll
-          retention-days: 1
+          retention-days: 30
+          overwrite: true
 
   # The only job that can read a secret. Do not add a checkout or a build step.
   sign:
@@ -163,7 +174,8 @@ jobs:
         with:
           name: android-signed
           path: app-release.apk
-          retention-days: 1
+          retention-days: 7
+          overwrite: true
           if-no-files-found: error
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -180,7 +192,10 @@ jobs:
             echo "::warning::No SENTRY_AUTH_TOKEN. Crash reports from these apps are hard to read."
             exit 0
           fi
-          curl -fsSL -o sentry-cli "https://github.com/getsentry/sentry-cli/releases/download/$SENTRY_CLI_VERSION/sentry-cli-Linux-x86_64"
+          if ! curl -fsSL --retry 3 -o sentry-cli "https://github.com/getsentry/sentry-cli/releases/download/$SENTRY_CLI_VERSION/sentry-cli-Linux-x86_64"; then
+            echo "::warning::The download of sentry-cli failed. No symbols went to Sentry."
+            exit 0
+          fi
           echo "$SENTRY_CLI_SHA256  sentry-cli" | sha256sum --check
           chmod +x sentry-cli
           ./sentry-cli debug-files upload --org sushi-squad-7461 --project sushiscout symbols ||
@@ -208,14 +223,26 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
+          # `gh release create` ignores --target when the tag exists already.
+          ref="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" \
+            --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .ref")"
+          if [ -n "$ref" ]; then
+            tagged="$(gh api "repos/$GH_REPO/commits/tags/$TAG" --jq .sha)"
+            if [ "$tagged" != "$GITHUB_SHA" ]; then
+              echo "::error::The git tag $TAG points at another commit. Use a new tag."
+              exit 1
+            fi
+          fi
+          prerelease=false
+          [[ "$TAG" != *-* ]] || prerelease=true
           if draft="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
             if [ "$draft" != true ]; then
               echo "::error::$TAG is published already. Use a new tag."
               exit 1
             fi
-            gh release edit "$TAG" --target "$GITHUB_SHA"
+            gh release edit "$TAG" --target "$GITHUB_SHA" --prerelease="$prerelease"
           else
             gh release create "$TAG" --draft --target "$GITHUB_SHA" \
-              --title "SushiScout $TAG" --generate-notes
+              --title "SushiScout $TAG" --generate-notes --prerelease="$prerelease"
           fi
           gh release upload "$TAG" apps/* --clobber
