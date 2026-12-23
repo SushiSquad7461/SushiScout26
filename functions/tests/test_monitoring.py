@@ -72,6 +72,13 @@ class TestInit(unittest.TestCase):
 
     def test_on_in_the_cloud(self):
         self.assertTrue(self._is_on(_CLOUD))
+        self.assertEqual(sentry_sdk.get_client().options['environment'], 'production')
+
+    def test_no_integration_is_on(self):
+        """An integration sends more than this module hands to the SDK. The one
+        for logging can send the text of a crash, the one for Flask a request."""
+        self.assertTrue(self._is_on(_CLOUD))
+        self.assertEqual(sentry_sdk.get_client().integrations, {})
 
     def test_the_emulator_is_development(self):
         self.assertTrue(self._is_on(
@@ -89,6 +96,7 @@ class TestMonitored(_SentryTest):
         @monitoring.monitored
         def join_team(req):
             invite_code = req.data['inviteCode']
+            sentry_sdk.add_breadcrumb(message=email)
             raise RuntimeError(f'No account for {email} with {invite_code}')
 
         with self.assertRaises(RuntimeError):
@@ -104,6 +112,9 @@ class TestMonitored(_SentryTest):
         self.assertNotIn('breadcrumbs', event)
         for frame in exception['stacktrace']['frames']:
             self.assertNotIn('vars', frame)
+        # In the emulator, the default is the name of the developer's computer.
+        self.assertFalse(event.get('server_name'))
+        self.assertTrue({'user', 'request', 'extra', 'logentry'}.isdisjoint(event))
 
     def test_log_lines_are_not_sent(self):
         import logging
