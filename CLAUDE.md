@@ -146,7 +146,11 @@ match list and the connection-status widgets share this subscription.
   moment block each other, and all of them can fail. A whole team joins at
   the same time.
 - `switchTeam` needs no token refresh. The claim already lists every
-  team the user belongs to. The active team is separate state.
+  team the user belongs to. The active team is separate state. Only if the
+  server refuses the team does the app get a new token and try one more
+  time (`_readTeam`).
+- Do not await `updateCurrentTeamId`. Offline, that write completes only
+  when the network returns, and the team switch waited for it.
 - Event ids are composite: `{teamId}_{eventCode}`
   (`currentEventIdProvider`). The raw code
   (`currentEventCodeProvider` / `Event.tbaKey`) serves only the public
@@ -246,6 +250,10 @@ match list and the connection-status widgets share this subscription.
   Sheets API. It uses a different column schema for FRC and for FTC.
   This wrapper only exports data one way. It keeps no row-tracking
   collection. Use `sync_rows` for every row change.
+- **Put a new sheet column in front of "Comments".** `sync_rows` inserts the
+  missing columns into a tab that already exists. After "Comments", it cannot
+  tell a new column from a column that the team added. Run a backfill after a
+  release that adds a column.
 
 ## Commit Convention
 
@@ -276,7 +284,15 @@ or fewer.
   we actually face, so link-layer state lies exactly when it matters
   most. `MatchReport.isSynced` equals `!doc.metadata.hasPendingWrites`.
   The connection widget also shows a distinct error state on a stream
-  failure, instead of falsely reporting "all uploaded."
+  failure, instead of falsely reporting "all uploaded." Check `hasError`
+  before `when`: Riverpod retries a failed stream for about 40 seconds, and
+  the state is "loading" with an error inside during that time.
+- **An edit of a report uses `update()`, not `set` with `merge`.** If another
+  device deleted the report for good, a merge write makes a new report with
+  no `isDeleted`. Neither the match list nor the trash shows that report.
+- **Do not show `error.toString()` to a person.** Use `userMessageFor`
+  (`core/auth/auth_exceptions.dart`) for the server functions and the team
+  screens. Use `ErrorMapper.toUserMessage` for all other errors.
 - `core/result/result.dart` defines a sealed `Result<T, E>` type. Only
   `core/network/retry.dart` uses it. The repositories throw exceptions.
 - After you merge branches, check `pubspec.yaml` for duplicate
@@ -437,13 +453,13 @@ or fewer.
 ## Testing
 
 - Run `flutter test` from `frontend/` to run the full Dart suite
-  (currently 759 tests). The repository tests use `fake_cloud_firestore`.
+  (currently 876 tests). The repository tests use `fake_cloud_firestore`.
 - `flutter test` skips `test/core/web_error_text_web_test.dart`, because it
   needs a browser. CI runs it. To run it yourself, use this command from
   `frontend/`: `dart run test:test -p chrome
   test/core/web_error_text_web_test.dart`.
 - Run `./venv/bin/python -m pytest tests/` from `functions/` to run the
-  Python suite (currently 264 tests). Twenty of these tests need the
+  Python suite (currently 271 tests). Twenty of these tests need the
   Firestore emulator, and pytest skips them without it. They make calls
   overlap, which the in-memory fakes cannot do. CI runs them in the
   `firestore-rules-test` job. After you change a membership callable or the
@@ -453,7 +469,7 @@ or fewer.
   tests/test_sheet_lease_emulator.py"`.
 - The Firestore emulator needs JDK 21 or later. If it does not start, check
   `java -version` and set `JAVA_HOME`.
-- The Firestore rules have an automated isolation suite (107 tests). Run
+- The Firestore rules have an automated isolation suite (108 tests). Run
   it with `firebase emulators:exec --only firestore "cd
   test/firestore-rules && ./node_modules/.bin/jest --runInBand"`, from
   the repo root. Do not run `npm test` inside `emulators:exec` — that
