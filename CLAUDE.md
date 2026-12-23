@@ -292,6 +292,10 @@ or fewer.
     fixed text. Put values in `data`, which stays on the device.
   - `configureSentry` turns off print breadcrumbs. Release builds otherwise
     attach `debugPrint` lines, and some of them quote raw error text.
+  - The SDK also catches errors that the app does not. `beforeSend` in
+    `configureSentry` removes their text. On web, a second SDK in JavaScript
+    skips that filter, so `dropJavaScriptErrorText` covers it. Keep both.
+  - A native crash on Android or iOS passes neither filter.
   - `functions/services/monitoring.py` runs the SDK with no integrations. Do
     not turn on the logging integration. `firebase-functions` logs each crash
     with its text.
@@ -433,9 +437,9 @@ or fewer.
 ## Testing
 
 - Run `flutter test` from `frontend/` to run the full Dart suite
-  (currently 669 tests). The repository tests use `fake_cloud_firestore`.
+  (currently 671 tests). The repository tests use `fake_cloud_firestore`.
 - Run `./venv/bin/python -m pytest tests/` from `functions/` to run the
-  Python suite (currently 260 tests). Ten of these tests need the Firestore
+  Python suite (currently 261 tests). Ten of these tests need the Firestore
   emulator, and pytest skips them without it. They make calls overlap, which
   the in-memory fakes cannot do. CI does not run them. After you change a
   membership callable or the Sheets lease, run them from the repo root:

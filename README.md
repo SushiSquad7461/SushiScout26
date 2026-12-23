@@ -125,7 +125,8 @@ A release build of the web app has minified code. To get readable stack traces:
 
 1. Create an auth token in the settings of the Sentry organization.
 2. Set `SENTRY_AUTH_TOKEN` in your shell. Do not commit the token.
-3. Build or deploy as usual. The script uploads the debug files.
+3. Build or deploy as usual. `build_web.sh`, `build_windows.bat`, and
+   `build_android.bat` upload the debug files. The other build scripts do not.
 
 A report contains no error text from the server and no scouting data. Read the
 full text of a server error in the Firebase logs.
