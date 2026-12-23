@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -61,6 +63,31 @@ void main() {
       expect(find.byType(UpdateRequiredScreen), findsNothing);
     });
   }
+
+  // The minimum can go up while a scout fills in a report.
+  testWidgets('a form that is open stays open with its text', (tester) async {
+    final config = StreamController<Map<String, dynamic>?>();
+    addTearDown(config.close);
+    await pump(tester, config.stream);
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    unawaited(
+      navigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) => const Scaffold(body: TextField()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'robot tipped');
+
+    config.add({'minSyncVersion': syncVersion + 1});
+    await tester.pumpAndSettle();
+    expect(find.text('robot tipped'), findsOneWidget);
+
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(UpdateRequiredScreen), findsOneWidget);
+  });
 
   testWidgets('a signed-out user can still reach the login screen', (
     tester,
