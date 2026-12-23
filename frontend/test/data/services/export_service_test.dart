@@ -196,6 +196,30 @@ void main() {
       expect(rows.map((row) => row.first), ['Match', '2', '3', '1']);
     });
 
+    // A report can get the wrong program, for example when it is saved offline
+    // before the event was ever read. The first report used to pick the columns
+    // for all rows, and every value of the other program was 0 or false.
+    test('each program has its own block and header row', () {
+      final frc = [
+        for (final n in [5, 6]) _frcMatch(matchNumber: n),
+      ];
+      final ftc = _ftcMatch();
+      final frcRows = _parseCsv(ExportService.buildCsvString(frc));
+      final ftcRows = _parseCsv(ExportService.buildCsvString([ftc]));
+      const emptyLine = [''];
+
+      expect(_parseCsv(ExportService.buildCsvString([frc[0], ftc, frc[1]])), [
+        ...frcRows,
+        emptyLine,
+        ...ftcRows,
+      ]);
+      expect(_parseCsv(ExportService.buildCsvString([ftc, ...frc])), [
+        ...ftcRows,
+        emptyLine,
+        ...frcRows,
+      ]);
+    });
+
     test('a legacy DECODE match exports BIOBUZZ defaults', () {
       final legacy = _frcMatch().copyWith(
         gameData: const {'leave': true, 'artifacts_auto': 7},

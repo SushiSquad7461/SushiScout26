@@ -14,7 +14,11 @@ import 'package:frontend/data/services/export_service.dart';
 const _shareChannel = MethodChannel('dev.fluttercommunity.plus/share');
 const _pathChannel = MethodChannel('plugins.flutter.io/path_provider');
 
-MatchReport _match({String scouter = 'Zoë Nuñez', String comments = 'ok'}) {
+MatchReport _match({
+  String scouter = 'Zoë Nuñez',
+  String comments = 'ok',
+  Map<String, dynamic> gameData = const {'auto_fuel': 3},
+}) {
   return MatchReport(
     id: 'id-1',
     matchId: 'qm1',
@@ -22,7 +26,7 @@ MatchReport _match({String scouter = 'Zoë Nuñez', String comments = 'ok'}) {
     teamNumber: 7461,
     alliance: 'Red',
     scouterName: scouter,
-    gameData: const {'auto_fuel': 3},
+    gameData: gameData,
     comments: comments,
     createdAt: DateTime(2026, 1, 1),
   );
@@ -162,6 +166,29 @@ void main() {
     expect(values['Scouter'], 'Zoë Nuñez');
     expect(values['Auto Fuel'], '3');
     expect(values['Comments'], 'ok');
+  });
+
+  test('xlsx: each program has its own sheet', () async {
+    await ExportService.exportToExcel([
+      _match(gameData: const {'hive_tips_auto': 7}),
+      _match(),
+      _match(gameData: const {'hive_tips_auto': 9}),
+    ]);
+    final file = Excel.decodeBytes(sharedBytes());
+
+    expect(file.tables.keys, ['FTC Matches', 'FRC Matches']);
+    for (final (sheet, ftc, header, values) in [
+      ('FTC Matches', true, 'Auto Hive Tips', ['7', '9']),
+      ('FRC Matches', false, 'Auto Fuel', ['3']),
+    ]) {
+      final [headers, ...rows] = [
+        for (final cells in file[sheet].rows)
+          [for (final cell in cells) cell?.value?.toString() ?? ''],
+      ];
+      expect(headers, ExportService.headers(ftc: ftc));
+      final column = headers.indexOf(header);
+      expect([for (final row in rows) row[column]], values);
+    }
   });
 
   // Unlike the CSV, this file holds typed cells, so the text needs no guard.

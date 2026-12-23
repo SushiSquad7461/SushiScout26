@@ -142,6 +142,17 @@ class ExportService {
     ];
   }
 
+  /// The reports of each program (true for FTC), in the order of first
+  /// appearance. The programs have different columns, so each one needs its
+  /// own table.
+  static Map<bool, List<MatchReport>> _byProgram(List<MatchReport> matches) {
+    final programs = <bool, List<MatchReport>>{};
+    for (final m in matches) {
+      (programs[_isFtc(m)] ??= []).add(m);
+    }
+    return programs;
+  }
+
   // ---------------------------------------------------------------------------
   // Sharing
   // ---------------------------------------------------------------------------
@@ -188,21 +199,22 @@ class ExportService {
   /// Exposed for tests.
   static List<String> headers({required bool ftc}) => _headers(ftc);
 
-  /// Builds the full CSV string for the given matches (pure, no IO).
+  /// Builds the full CSV string for the given matches (pure, no IO). With two
+  /// programs, each has its own header row, and an empty line is between them.
   ///
   /// Throws [ArgumentError] if [matches] is empty.
   static String buildCsvString(List<MatchReport> matches) {
     if (matches.isEmpty) {
       throw ArgumentError('Cannot export an empty match list to CSV.');
     }
-    final ftc = _isFtc(matches.first);
-    final headers = _headers(ftc);
-
     final buffer = StringBuffer();
-    buffer.writeln(headers.map(_escapeCsvField).join(','));
-    for (final m in matches) {
-      buffer.writeln(_rowStrings(m, ftc).map(_escapeCsvField).join(','));
-    }
+    _byProgram(matches).forEach((ftc, reports) {
+      if (buffer.isNotEmpty) buffer.writeln();
+      buffer.writeln(_headers(ftc).map(_escapeCsvField).join(','));
+      for (final m in reports) {
+        buffer.writeln(_rowStrings(m, ftc).map(_escapeCsvField).join(','));
+      }
+    });
     return buffer.toString();
   }
 
@@ -255,6 +267,7 @@ class ExportService {
   // ---------------------------------------------------------------------------
 
   /// Exports match reports to an Excel (.xlsx) file and opens the share dialog.
+  /// With two programs, each has its own sheet.
   ///
   /// Throws [ArgumentError] if [matches] is empty.
   /// Throws [Exception] on sharing errors.
@@ -264,21 +277,28 @@ class ExportService {
     }
 
     try {
-      final ftc = _isFtc(matches.first);
+      final programs = _byProgram(matches);
+      String sheetName(bool ftc) => programs.length == 1
+          ? 'Matches'
+          : (ftc ? 'FTC Matches' : 'FRC Matches');
+
       final excel = Excel.createExcel();
       // Rename the default sheet. Adding a second one left an empty sheet in
       // front, and a phone preview shows the first sheet.
-      excel.rename(excel.getDefaultSheet()!, 'Matches');
-      final Sheet sheet = excel['Matches'];
+      excel.rename(excel.getDefaultSheet()!, sheetName(programs.keys.first));
 
-      // Header
-      sheet.appendRow(_headers(ftc).map((h) => TextCellValue(h)).toList());
+      programs.forEach((ftc, reports) {
+        final Sheet sheet = excel[sheetName(ftc)];
 
-      // Data rows
-      for (final m in matches) {
-        final values = _rowStrings(m, ftc);
-        sheet.appendRow(values.map((v) => TextCellValue(v)).toList());
-      }
+        // Header
+        sheet.appendRow(_headers(ftc).map((h) => TextCellValue(h)).toList());
+
+        // Data rows
+        for (final m in reports) {
+          final values = _rowStrings(m, ftc);
+          sheet.appendRow(values.map((v) => TextCellValue(v)).toList());
+        }
+      });
 
       // Not save(): on the web that also downloads a "FlutterExcel.xlsx".
       final fileBytes = excel.encode();
@@ -303,7 +323,8 @@ class ExportService {
   // PDF
   // ---------------------------------------------------------------------------
 
-  /// Builds the PDF bytes for the given matches.
+  /// Builds the PDF bytes for the given matches. With two programs, each has
+  /// its own table.
   ///
   /// This function does no file or share IO. It loads the bundled Roboto font
   /// from the asset bundle, so a bundled file that is not a real TTF font
@@ -315,16 +336,7 @@ class ExportService {
       throw ArgumentError('Cannot export an empty match list to PDF.');
     }
 
-    final ftc = _isFtc(matches.first);
-    final headers = _headers(ftc);
-    // The PDF table drops the free-text columns (Died Reason, Comments):
-    // they are too wide for a fixed-width table row.
-    const freeTextColumns = {'Died Reason', 'Comments'};
-    final keepIdx = [
-      for (var i = 0; i < headers.length; i++)
-        if (!freeTextColumns.contains(headers[i])) i,
-    ];
-    final pdfHeaders = [for (final i in keepIdx) headers[i]];
+    final programs = _byProgram(matches);
 
     final fontData = await rootBundle.load('assets/fonts/Roboto-Regular.ttf');
     final ttf = pw.Font.ttf(fontData);
@@ -342,31 +354,52 @@ class ExportService {
         build: (pw.Context context) {
           return [
             pw.Header(level: 0, child: pw.Text('SushiScout Match Reports')),
-            pw.TableHelper.fromTextArray(
-              context: context,
-              cellPadding: const pw.EdgeInsets.all(3),
-              cellStyle: const pw.TextStyle(fontSize: 8),
-              headerStyle: pw.Theme.of(
-                context,
-              ).tableHeader.copyWith(fontSize: 8),
-              // One word on each line, because the widest line of a column
-              // sets its width.
-              headerFormat: (_, header) => '$header'.replaceAll(' ', '\n'),
-              data: <List<String>>[
-                pdfHeaders,
-                ...matches.map((m) {
-                  final row = _rowStrings(m, ftc);
-                  // Keep only the columns that pdfHeaders kept.
-                  return [for (final i in keepIdx) row[i]];
-                }),
-              ],
-            ),
+            for (final MapEntry(key: ftc, value: reports)
+                in programs.entries) ...[
+              if (programs.length > 1)
+                pw.Header(level: 1, child: pw.Text(ftc ? 'FTC' : 'FRC')),
+              _pdfTable(context, reports, ftc),
+            ],
           ];
         },
       ),
     );
 
     return pdf.save();
+  }
+
+  static pw.Widget _pdfTable(
+    pw.Context context,
+    List<MatchReport> matches,
+    bool ftc,
+  ) {
+    final headers = _headers(ftc);
+    // The PDF table drops the free-text columns (Died Reason, Comments):
+    // they are too wide for a fixed-width table row.
+    const freeTextColumns = {'Died Reason', 'Comments'};
+    final keepIdx = [
+      for (var i = 0; i < headers.length; i++)
+        if (!freeTextColumns.contains(headers[i])) i,
+    ];
+    final pdfHeaders = [for (final i in keepIdx) headers[i]];
+
+    return pw.TableHelper.fromTextArray(
+      context: context,
+      cellPadding: const pw.EdgeInsets.all(3),
+      cellStyle: const pw.TextStyle(fontSize: 8),
+      headerStyle: pw.Theme.of(context).tableHeader.copyWith(fontSize: 8),
+      // One word on each line, because the widest line of a column sets its
+      // width.
+      headerFormat: (_, header) => '$header'.replaceAll(' ', '\n'),
+      data: <List<String>>[
+        pdfHeaders,
+        ...matches.map((m) {
+          final row = _rowStrings(m, ftc);
+          // Keep only the columns that pdfHeaders kept.
+          return [for (final i in keepIdx) row[i]];
+        }),
+      ],
+    );
   }
 
   /// Exports match reports to a PDF file and opens the share dialog.

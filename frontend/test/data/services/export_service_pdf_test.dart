@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -73,6 +74,27 @@ bool _startsWithPdfMagic(Uint8List bytes) =>
 
 int _pageCount(Uint8List bytes) =>
     RegExp(r'/Type\s*/Page\b').allMatches(latin1.decode(bytes)).length;
+
+/// The words of the column headers. Only they use a built-in font, which the
+/// file stores as plain text. The rest is glyph numbers.
+Set<String> _headerWords(Uint8List bytes) => {
+  for (final match in RegExp(
+    r'stream\r?\n(.*?)\r?\nendstream',
+    dotAll: true,
+  ).allMatches(latin1.decode(bytes)))
+    for (final word in RegExp(
+      r'\((\w+)\)',
+    ).allMatches(_inflate(latin1.encode(match[1]!))))
+      word[1]!,
+};
+
+String _inflate(List<int> stream) {
+  try {
+    return latin1.decode(zlib.decode(stream));
+  } on FormatException {
+    return ''; // not compressed
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -149,6 +171,22 @@ void main() {
           List.filled(25, match.copyWith(teamNumber: 10021)),
         );
         expect(_pageCount(bytes), 1, reason: match.programType);
+      }
+    });
+
+    test('each program has its own table', () async {
+      const frcOnly = 'Trench';
+      const ftcOnly = 'Nectar';
+      for (final (matches, words, others) in [
+        ([_frcMatch()], [frcOnly], [ftcOnly]),
+        ([_ftcMatch()], [ftcOnly], [frcOnly]),
+        ([_frcMatch(), _ftcMatch()], [frcOnly, ftcOnly], <String>[]),
+      ]) {
+        final headers = _headerWords(
+          await ExportService.buildPdfBytes(matches),
+        );
+        expect(headers, containsAll(words));
+        expect(headers.intersection(others.toSet()), isEmpty);
       }
     });
 
