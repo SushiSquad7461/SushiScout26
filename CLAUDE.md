@@ -210,6 +210,13 @@ match list and the connection-status widgets share this subscription.
   An empty `inviteCode` means that a delete runs. `set_team_sheet` refuses such
   a team. An export reads the sheet id again after it loads the reports
   (`_sheet_changed`). Both keep the rows in the sheet.
+
+  Each commit that deletes `teamSettings/{teamId}` also writes or deletes
+  `teams/{teamId}/server/deletion` (`_deletion_mark`). The transaction of
+  `set_team_sheet` reads this mark first, and reads the team after that,
+  outside the transaction. So a delete at the same moment stops the
+  connection. Do not read the team inside the transaction. Each join writes
+  the team, so the joins and the connection would block each other.
 - `list_team_members` — an admin-only callable that returns the names,
   email addresses, and roles of a team's members. Do not open it to plain
   members, because it returns email addresses.
@@ -492,13 +499,13 @@ or fewer.
 ## Testing
 
 - Run `flutter test` from `frontend/` to run the full Dart suite
-  (currently 846 tests). The repository tests use `fake_cloud_firestore`.
+  (currently 854 tests). The repository tests use `fake_cloud_firestore`.
 - `flutter test` skips `test/core/web_error_text_web_test.dart`, because it
   needs a browser. CI runs it. To run it yourself, use this command from
   `frontend/`: `dart run test:test -p chrome
   test/core/web_error_text_web_test.dart`.
 - Run `./venv/bin/python -m pytest tests/` from `functions/` to run the
-  Python suite (currently 291 tests). Twenty-two of these tests need the
+  Python suite (currently 298 tests). Twenty-four of these tests need the
   Firestore emulator, and pytest skips them without it. They make calls
   overlap, which the in-memory fakes cannot do. CI runs them in the
   `firestore-rules-test` job. After you change a membership callable or the

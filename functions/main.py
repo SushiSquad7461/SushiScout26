@@ -10,8 +10,8 @@ import time
 from firebase_functions import https_fn, firestore_fn, logger, options
 from firebase_admin import initialize_app, firestore, auth as fb_auth
 from google.api_core.exceptions import (
-    Aborted, AlreadyExists, FailedPrecondition, GoogleAPIError, NotFound,
-    RetryError, ServerError, TooManyRequests)
+    Aborted, AlreadyExists, FailedPrecondition, GoogleAPIError, InvalidArgument,
+    NotFound, RetryError, ServerError, TooManyRequests)
 from google.auth.exceptions import GoogleAuthError, TransportError
 from googleapiclient.errors import HttpError
 from httplib2 import ServerNotFoundError
@@ -1096,6 +1096,17 @@ def transfer_team_ownership(req: https_fn.CallableRequest) -> dict:
     return {'success': True}
 
 
+def _deletion_mark(db, team_id: str):
+    """The document that delete_team writes in each commit that disconnects the
+    sheet. No rule names it, so clients cannot read it or write it.
+
+    A transaction that must not overlap a delete reads this document. It must not
+    read the team: each join writes the team, so the two would block each other.
+    The mark does not say if a delete runs. An empty invite code says that."""
+    return (db.collection('teams').document(team_id)
+            .collection('server').document('deletion'))
+
+
 def _delete_team_data(db, team_id: str) -> None:
     """Delete every report and event of a team."""
     for name in ('matches', 'events'):
@@ -1125,6 +1136,7 @@ def delete_team(req: https_fn.CallableRequest) -> dict:
     team_ref = db.collection('teams').document(team_id)
     members = team_ref.collection('members')
     settings_ref = db.collection('teamSettings').document(team_id)
+    mark_ref = _deletion_mark(db, team_id)
 
     def close() -> None:
         """Stop every join, and the export. Each deleted report runs
@@ -1148,6 +1160,7 @@ def delete_team(req: https_fn.CallableRequest) -> dict:
                                 'updatedAt': firestore.SERVER_TIMESTAMP},
                      option=db.write_option(last_update_time=team_snap.update_time))
         batch.delete(settings_ref)
+        batch.set(mark_ref, {'closedAt': firestore.SERVER_TIMESTAMP})
         batch.commit()
 
     def close_again() -> None:
@@ -1156,6 +1169,7 @@ def delete_team(req: https_fn.CallableRequest) -> dict:
         batch = db.batch()
         batch.update(team_ref, {'inviteCode': ''})
         batch.delete(settings_ref)
+        batch.set(mark_ref, {'closedAt': firestore.SERVER_TIMESTAMP})
         try:
             batch.commit()
         except NotFound:
@@ -1188,6 +1202,7 @@ def delete_team(req: https_fn.CallableRequest) -> dict:
         batch = db.batch()
         remove(batch, uid)
         batch.delete(settings_ref)
+        batch.delete(mark_ref)
         batch.delete(team_ref, option=db.write_option(
             last_update_time=team_snap.update_time))
         batch.commit()
@@ -1230,7 +1245,11 @@ def _claim_sheet_for_team(db, team_id: str, sheet_id: str) -> bool:
 
     @firestore.transactional
     def claim(transaction) -> bool:
-        team = db.collection('teams').document(team_id).get(transaction=transaction)
+        # The mark before the team. delete_team changes both in one commit, so
+        # this either finds the closed team here or fails at the commit. Do not
+        # read the team in the transaction (see _deletion_mark).
+        _deletion_mark(db, team_id).get(transaction=transaction)
+        team = db.collection('teams').document(team_id).get()
         if not (team.to_dict() or {}).get('inviteCode'):
             raise https_fn.HttpsError(
                 https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
@@ -1249,7 +1268,22 @@ def _claim_sheet_for_team(db, team_id: str, sheet_id: str) -> bool:
         )
         return True
 
-    return claim(db.transaction())
+    def attempt() -> bool:
+        try:
+            return claim(db.transaction(max_attempts=1))
+        except ValueError as e:
+            # The client library's answer to a commit that Firestore aborted.
+            raise e.__cause__ or e
+        except InvalidArgument as e:
+            # "The referenced transaction has expired or is no longer valid."
+            # The commit can say that. So can the rollback that the client
+            # library does after an abort, and that hides the abort.
+            raise Aborted(e.message) from e
+
+    # Two connections at the same moment can lock each other out. The client
+    # library starts a transaction again without a wait, so both would meet
+    # again. The random wait here lets one of them go first.
+    return _retry_transient(attempt, attempts=5, base_delay=0.1)
 
 
 @https_fn.on_call(
@@ -1328,10 +1362,8 @@ def set_team_sheet(req: https_fn.CallableRequest) -> dict:
     try:
         claimed = _claim_sheet_for_team(get_db(), team_id, sheet_id)
     except (GoogleAPIError, ValueError) as e:
-        # Two teams that claim one sheet at the same moment can both fail:
-        # Firestore raises Aborted from the read, or ValueError when it runs
-        # out of commit attempts. Unhandled, either one reaches the admin as
-        # the bare message "INTERNAL".
+        # Firestore still refuses after the last attempt. Unhandled, that
+        # reaches the admin as the bare message "INTERNAL".
         logger.error(f"Failed to store the sheet for team {team_id}: {e}")
         raise https_fn.HttpsError(
             code=https_fn.FunctionsErrorCode.UNAVAILABLE,

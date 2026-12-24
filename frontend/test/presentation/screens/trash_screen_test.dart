@@ -165,6 +165,23 @@ void main() {
       expect(find.text('Team 971'), findsOneWidget);
     });
 
+    testWidgets('the undo bar goes away without a tap', (tester) async {
+      await seedReport('a');
+      await pumpTrash(tester);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Restore'));
+      await tester.pumpAndSettle();
+      await tester.tap(inDialog('Restore'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 4));
+      expect(find.text('Undo'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pumpAndSettle();
+      expect(find.byType(SnackBar), findsNothing);
+      expect(await stored(), {'a': false});
+    });
+
     testWidgets('cancel leaves the report in the trash', (tester) async {
       await seedReport('a');
       await pumpTrash(tester);
@@ -204,6 +221,33 @@ void main() {
       expect(await stored(), {'a': true});
       expect(find.text('Team 971'), findsNothing);
       expect(find.text('Team 254'), findsOneWidget);
+    });
+
+    // The bar can come from the match list, for the same report.
+    testWidgets('takes away an undo bar that is still open', (tester) async {
+      await seedReport('a', match: 7, team: 254);
+      await seedReport('b', match: 8, team: 971);
+      await pumpTrash(tester);
+      await tester.pumpAndSettle();
+      Future<void> press(String team, String button, String confirm) async {
+        await tester.tap(
+          find.descendant(
+            of: find.widgetWithText(Card, team),
+            matching: find.byTooltip(button),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(inDialog(confirm));
+        await tester.pumpAndSettle();
+      }
+
+      await press('Team 254', 'Restore', 'Restore');
+      expect(find.text('Undo'), findsOneWidget);
+      await press('Team 971', 'Delete Forever', 'Delete');
+
+      expect(find.text('Undo'), findsNothing);
+      expect(find.text('Permanently deleted match.'), findsOneWidget);
+      expect(await stored(), {'a': false});
     });
 
     for (final (name, dismiss) in [

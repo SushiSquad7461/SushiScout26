@@ -11,10 +11,19 @@ import '../widgets/brand_mascot.dart';
 import '../widgets/scouting_form_widget.dart' show RobotDiedTimeAndReason;
 
 /// Material 3 styled match details screen with comprehensive data display.
-class MatchDetailsScreen extends ConsumerWidget {
+class MatchDetailsScreen extends ConsumerStatefulWidget {
   final MatchReport match;
 
   const MatchDetailsScreen({super.key, required this.match});
+
+  @override
+  ConsumerState<MatchDetailsScreen> createState() => _MatchDetailsScreenState();
+}
+
+class _MatchDetailsScreenState extends ConsumerState<MatchDetailsScreen> {
+  MatchReport get match => widget.match;
+
+  bool _openingForm = false;
 
   /// Fetches the owning event (falling back to a dummy built from the match
   /// itself, mirroring dashboard.dart's "start scouting" fallback) and pushes
@@ -23,25 +32,19 @@ class MatchDetailsScreen extends ConsumerWidget {
   /// leaving it up would show stale data until the matches list catches up.
   ///
   /// The event read can take 5 s. A second tap in that time opened a second
-  /// form over the first one.
-  Future<void> _openEditForm(BuildContext context, WidgetRef ref) async {
+  /// form over the first one. The guard belongs to this screen, so that a slow
+  /// read for one report does not block the next report.
+  Future<void> _openEditForm() async {
     if (_openingForm) return;
     _openingForm = true;
     try {
-      await _readEventAndOpenForm(context, ref);
+      await _readEventAndOpenForm();
     } finally {
       _openingForm = false;
     }
   }
 
-  // Static, because this widget has no state. Only one of these screens is in
-  // front at a time.
-  static bool _openingForm = false;
-
-  Future<void> _readEventAndOpenForm(
-    BuildContext context,
-    WidgetRef ref,
-  ) async {
+  Future<void> _readEventAndOpenForm() async {
     // A pre-migration match can carry an empty eventId (see CLAUDE.md's
     // composite-id note). Both the event read below and updateMatch's own
     // read would target the invalid doc id `events/`, so fail loudly here
@@ -84,7 +87,8 @@ class MatchDetailsScreen extends ConsumerWidget {
       );
     }
 
-    if (!context.mounted) return;
+    // This screen stays mounted while it slides away, so check the route too.
+    if (!mounted || ModalRoute.isCurrentOf(context) == false) return;
     // A slow team switch can end while this screen is open. The server refuses
     // an edit that another team sends.
     final teamId = ref.read(firestoreRepositoryProvider).teamId;
@@ -99,7 +103,6 @@ class MatchDetailsScreen extends ConsumerWidget {
       );
       return;
     }
-    _openingForm = false; // from here on, the form covers this screen
     final updated = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (context) =>
@@ -107,13 +110,13 @@ class MatchDetailsScreen extends ConsumerWidget {
       ),
     );
 
-    if (updated == true && context.mounted) {
+    if (updated == true && mounted) {
       Navigator.of(context).pop();
     }
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final brand = BrandScope.of(context);
@@ -135,7 +138,7 @@ class MatchDetailsScreen extends ConsumerWidget {
               IconButton(
                 icon: const Icon(Icons.edit_outlined),
                 tooltip: "edit match",
-                onPressed: () => _openEditForm(context, ref),
+                onPressed: _openEditForm,
               ),
             ],
             flexibleSpace: FlexibleSpaceBar(

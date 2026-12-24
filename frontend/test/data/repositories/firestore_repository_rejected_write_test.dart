@@ -103,6 +103,17 @@ void main() {
     expect(rejected, isEmpty);
   });
 
+  // A tap on "Undo" must not do nothing in silence.
+  test('a denied trash or restore tells the caller', () async {
+    final told = <String>[];
+    await repo.trashMatch(eventId, reportId, onRejected: () => told.add('t'));
+    await repo.restoreMatch(eventId, reportId, onRejected: () => told.add('r'));
+    await pumpEventQueue();
+
+    expect(told, ['t', 'r']);
+    expect(rejected, isEmpty);
+  });
+
   test('retry sends the same data again', () async {
     await repo.createMatch(eventId, match);
     await pumpEventQueue();

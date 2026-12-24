@@ -41,6 +41,18 @@ class _EventReadRepository extends FirestoreRepository {
   Future<Event?> getEvent(String eventId) => onGetEvent();
 }
 
+/// The server refuses each restore, because the report is gone for good.
+class _NoRestoreRepository extends FirestoreRepository {
+  _NoRestoreRepository(super.firestore) : super(teamId: 'teamA');
+
+  @override
+  Future<void> restoreMatch(
+    String eventId,
+    String matchId, {
+    void Function()? onRejected,
+  }) async => onRejected?.call();
+}
+
 /// A repository that counts how often the app opens the matches stream.
 class _MatchesRepository extends FirestoreRepository {
   final Stream<MatchesView> Function() onWatch;
@@ -626,13 +638,17 @@ void main() {
         doc.id: doc.data()['isDeleted'],
     };
 
-    Future<void> longPress(WidgetTester tester, String title) async {
+    Future<void> longPress(
+      WidgetTester tester,
+      String title, {
+      FirestoreRepository? repo,
+    }) async {
       for (final match in [_match(1, team: 254), _match(2, team: 971)]) {
         await fake.collection('matches').doc(match.id).set(match.toFirestore());
       }
       await pumpDashboard(
         tester,
-        repo: FirestoreRepository(fake, teamId: 'teamA'),
+        repo: repo ?? FirestoreRepository(fake, teamId: 'teamA'),
       );
       await tester.longPress(find.text(title));
       await tester.pumpAndSettle();
@@ -657,6 +673,34 @@ void main() {
       await tester.pumpAndSettle();
       expect((await trashed()).values, everyElement(isFalse));
       expect(find.text('q2 • team 971'), findsOneWidget);
+    });
+
+    // By default, Flutter keeps a bar with a button until somebody closes it.
+    testWidgets('the undo bar goes away without a tap', (tester) async {
+      await longPress(tester, 'q2 • team 971');
+      await tester.tap(find.text('Move to Trash'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 4));
+      expect(find.text('Undo'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pumpAndSettle();
+      expect(find.byType(SnackBar), findsNothing);
+      expect((await trashed())['${_eventId}_qm2_971'], isTrue);
+    });
+
+    testWidgets('an undo that the server refuses says so', (tester) async {
+      await longPress(
+        tester,
+        'q2 • team 971',
+        repo: _NoRestoreRepository(fake),
+      );
+      await tester.tap(find.text('Move to Trash'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Undo'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining("Couldn't undo"), findsOneWidget);
     });
 
     // A teammate's change makes the list shorter, and the card goes away.

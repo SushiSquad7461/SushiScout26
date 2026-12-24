@@ -15,7 +15,7 @@ import re
 import threading
 from datetime import datetime, timedelta, timezone
 
-from google.api_core.exceptions import AlreadyExists, FailedPrecondition, NotFound
+from google.api_core.exceptions import Aborted, AlreadyExists, FailedPrecondition, NotFound
 from google.cloud.firestore import DELETE_FIELD, SERVER_TIMESTAMP, Increment
 from googleapiclient.errors import HttpError
 
@@ -208,9 +208,9 @@ class FakeBatch:
 class FakeTransaction(FakeBatch):
     """Its commit fails if a query that ran inside it now finds something else."""
 
-    def __init__(self, db):
+    def __init__(self, db, max_attempts):
         super().__init__(db)
-        self.reads = []
+        self.reads, self.max_attempts = [], max_attempts
 
     def commit(self):
         with self.db.lock:
@@ -223,12 +223,13 @@ class FakeTransaction(FakeBatch):
 def transactional(function):
     """Stands in for firestore.transactional, with a FakeTransaction."""
     def run(transaction):
-        for _ in range(5):
+        for _ in range(transaction.max_attempts):
             transaction.reads, transaction.writes = [], []
             result = function(transaction)
             if transaction.commit():
                 return result
-        raise ValueError('Failed to commit transaction in 5 attempts.')
+        raise ValueError(f'Failed to commit transaction in {transaction.max_attempts} '
+                         'attempts.') from Aborted('contention')
     return run
 
 
@@ -249,8 +250,8 @@ class FakeFirestore:
     def batch(self):
         return FakeBatch(self)
 
-    def transaction(self):
-        return FakeTransaction(self)
+    def transaction(self, max_attempts=5):
+        return FakeTransaction(self, max_attempts)
 
     @staticmethod
     def write_option(*, last_update_time):

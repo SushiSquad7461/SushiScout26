@@ -7,8 +7,9 @@ import ssl
 import unittest
 from unittest.mock import Mock, patch
 
-from google.api_core.exceptions import Aborted
+from google.api_core.exceptions import Aborted, InvalidArgument
 from google.auth.exceptions import RefreshError, TransportError
+from google.cloud.firestore import Increment
 
 from tests.fakes import FakeFirestore, http_error, transactional
 
@@ -282,9 +283,71 @@ class TestSetTeamSheet(unittest.TestCase):
             self.db.docs['teamSettings/t2'] = {'googleSheetId': self.SHEET}
             real_set(*args, **kwargs)
         ours.set = set_after_the_other_team
-        self.db.transaction = lambda: ours
+        self.db.transaction = lambda **_: ours
         self.before['teamSettings/t2'] = {'googleSheetId': self.SHEET}
         self._refused('ALREADY_EXISTS')
+
+    def test_people_who_join_do_not_stop_the_connection(self):
+        """Each join changes the team document. A whole team joins at the same
+        time, so a join lands in each attempt."""
+        ours = self.db.transaction()
+        real_set = ours.set
+
+        def set_after_a_join(*args, **kwargs):
+            self.db.collection('teams').document('t1').update({'memberCount': Increment(1)})
+            real_set(*args, **kwargs)
+        ours.set = set_after_a_join
+        self.db.transaction = lambda **_: ours
+        self.assertTrue(self._call()['success'])
+        self.assertEqual(self.db.docs['teamSettings/t1']['googleSheetId'], self.SHEET)
+        self.assertEqual(self.waits, [])
+
+    def _claim_with_contention(self, times):
+        """Firestore stops the first `times` transactions, by turns at a read and
+        at the commit. The client library reports those in two ways."""
+        real, errors = self.db.transaction, []
+
+        def transaction(**kwargs):
+            ours = real(**kwargs)
+            if len(errors) < times:
+                errors.append(Aborted('contention'))
+                if len(errors) % 2:
+                    ours.set = Mock(side_effect=errors[-1])
+                else:
+                    ours.commit = Mock(return_value=False)
+            return ours
+        self.db.transaction = transaction
+        return self._call()
+
+    def test_two_connections_at_the_same_moment_do_not_stop_each_other(self):
+        """Both lock the settings, and Firestore stops both. Without a random
+        wait they start again together, until no attempt is left."""
+        with patch('main.random.random', Mock(side_effect=[.1, .2, .3, .4])):
+            self.assertTrue(self._claim_with_contention(times=4)['success'])
+        self.assertEqual(len(set(self.waits)), 4)
+        self.assertLess(sum(self.waits), 5)
+
+    def test_a_transaction_that_expired_starts_again(self):
+        """The client library rolls back after an abort. If Firestore refuses
+        that, this error hides the abort."""
+        real, expired = self.db.transaction, [InvalidArgument('no longer valid')]
+
+        def transaction(**kwargs):
+            ours = real(**kwargs)
+            if expired:
+                ours.commit = Mock(side_effect=expired.pop())
+            return ours
+        self.db.transaction = transaction
+        self.assertTrue(self._call()['success'])
+        self.assertEqual(len(self.waits), 1)
+
+    def test_contention_that_does_not_end_tells_the_admin_to_retry(self):
+        with self.assertRaises(main.https_fn.HttpsError) as ctx:
+            self._claim_with_contention(times=99)
+        self.assertEqual(ctx.exception.code, main.https_fn.FunctionsErrorCode.UNAVAILABLE)
+        self.assertIn('try again', ctx.exception.message)
+        self.assertLess(sum(self.waits), 10)
+        self.assertEqual(self.db.docs, self.before)
 
     def test_a_team_that_is_being_deleted_cannot_connect_a_sheet(self):
         """delete_team disconnects the sheet first, so that its rows stay. A
