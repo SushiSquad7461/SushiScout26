@@ -1,14 +1,14 @@
 name: release
 
-# Builds the Android and Windows apps, signs the APK, and drafts a GitHub
+# Builds the Android and Windows apps, signs them, and drafts a GitHub
 # release. Start it by hand: Actions > release > Run workflow.
 #
 # This repository is public. Keep these rules when you change this file:
 # - The signing key and the Sentry token are secrets of the `release`
 #   environment. It accepts only `master`, and waits for a person to approve.
-# - Only the `sign` job uses that environment. It does not check out the
-#   repository and runs no build code, so no package or Gradle plugin can read
-#   the key.
+# - Only the `sign` and `sign-windows` jobs use that environment. They do not
+#   check out the repository and run no build code, so no package or Gradle
+#   plugin can read a key.
 # - Never print a secret, and never upload the keystore as an artifact.
 
 on:
@@ -132,7 +132,8 @@ jobs:
           retention-days: 30
           overwrite: true
 
-  # The only job that can read a secret. Do not add a checkout or a build step.
+  # This job and `sign-windows` can read a secret. Do not add a checkout or a
+  # build step to them.
   sign:
     needs: [android, windows]
     runs-on: ubuntu-24.04
@@ -201,9 +202,74 @@ jobs:
           ./sentry-cli debug-files upload --org sushi-squad-7461 --project sushiscout symbols ||
             echo "::warning::The upload to Sentry failed."
 
+  # The certificate is self-signed, so Windows still shows a warning. The
+  # signature shows that an EXE or a DLL comes from this team and did not change.
+  # It does not cover the other files. `data/app.so` holds the Dart code of the
+  # app, and Windows cannot sign that format.
+  sign-windows:
+    needs: [android, windows]
+    runs-on: windows-2022
+    environment: release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows
+          path: unsigned
+      - name: Sign the app
+        shell: pwsh
+        env:
+          PFX_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          # The certificate of the Windows app. It is public.
+          CERTIFICATE_SHA256: bc16540490d5bbf56163890a1d5f4c9c4ece164af36ed32e2dbe288b09dee96c
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:PFX_BASE64) {
+            Write-Output '::error::The release environment has no Windows certificate.'
+            exit 1
+          }
+          # The key stays in memory. No file and no certificate store holds it.
+          $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
+            [Convert]::FromBase64String($env:PFX_BASE64), $env:PFX_PASSWORD)
+          $sha256 = [Security.Cryptography.HashAlgorithmName]::SHA256
+          if ($certificate.GetCertHashString($sha256) -ne $env:CERTIFICATE_SHA256) {
+            Write-Output '::error::This is not the certificate of the Windows app.'
+            exit 1
+          }
+          Expand-Archive unsigned/sushiscout-windows-x64.zip app
+          # Keep the signature of a file that its own publisher signed.
+          $files = Get-ChildItem app -Recurse -Include *.exe, *.dll |
+            Where-Object { (Get-AuthenticodeSignature $_).Status -eq 'NotSigned' }
+          if ($files.Name -notcontains 'frontend.exe') { throw 'frontend.exe is missing.' }
+          foreach ($file in $files) {
+            foreach ($try in 1..3) {
+              $signature = Set-AuthenticodeSignature $file -Certificate $certificate `
+                -HashAlgorithm SHA256 -TimestampServer http://timestamp.digicert.com
+              if ($signature.TimeStamperCertificate) { break }
+              Start-Sleep -Seconds 5
+            }
+            # The status is never 'Valid', because no computer trusts the certificate.
+            $signature = Get-AuthenticodeSignature $file
+            if ($signature.Status -in 'NotSigned', 'HashMismatch' -or
+                $signature.SignerCertificate.Thumbprint -ne $certificate.Thumbprint -or
+                -not $signature.TimeStamperCertificate) {
+              throw "Could not sign $($file.Name): $($signature.StatusMessage)"
+            }
+            Write-Output "Signed $($file.Name)"
+          }
+          New-Item -ItemType Directory signed | Out-Null
+          Compress-Archive app/* signed/sushiscout-windows-x64.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-signed
+          path: signed/sushiscout-windows-x64.zip
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
+
   # Writes the release. It reads no secret of the `release` environment.
   publish:
-    needs: sign
+    needs: [sign, sign-windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -214,7 +280,7 @@ jobs:
           path: apps
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: windows
+          name: windows-signed
           path: apps
       - name: Draft the release
         env:
