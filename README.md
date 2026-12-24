@@ -18,13 +18,33 @@ SushiScout is a scouting app for FRC and FTC robotics competitions. It is built 
 |----------|--------|
 | Android | Released |
 | Web | Released. An iPhone or iPad uses this version from the home screen. |
-| Windows | Released. Unzip the file, and run `frontend.exe`. Sign-in uses email and password only. |
+| Windows | Released. See [Install the Windows app](#install-the-windows-app). |
 | macOS | Not tested and not released |
 | iOS (native app) | Does not work. The app has no URL scheme for Google sign-in. |
 | Linux | Does not work. The app has no Firebase configuration for Linux, so it stops when it starts. |
 
 The repository contains a project folder for each platform, because Flutter
 creates them. A folder does not mean that the platform works.
+
+### Install the Windows app
+
+1. Install the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+   The app does not start without it. Many computers have it already.
+2. Download `sushiscout-windows-x64.zip` from the latest release, and unzip it.
+3. Run `frontend.exe`.
+
+The app has no code signature, so Windows can show "Windows protected your PC".
+If you downloaded the file from the releases page of this repository, select
+**More info**, and then **Run anyway**. If Smart App Control blocks the app,
+use the web app.
+
+The Windows app has no Google sign-in, and it cannot create an account. Before
+you use it for the first time:
+
+1. Sign in with Google on Android or the web. This creates your account.
+2. In the Windows app, enter the same email, and select **Forgot Password?**.
+3. Set a password with the link in the email.
+4. Sign in with your email and the new password.
 
 ## Architecture
 
