@@ -1131,9 +1131,11 @@ def delete_team(req: https_fn.CallableRequest) -> dict:
         on_match_written, which would delete its row from a connected sheet."""
         team_snap = team_ref.get()
         team = team_snap.to_dict() or {}
-        # `deletedBy` lets the owner finish, even if they transferred the team
-        # while the first call was running.
-        if uid not in (_team_owner(team), team.get('deletedBy')):
+        # The owner can finish, even if they transferred the team while the first
+        # call was running. A new invite code ends that: the team continues, and
+        # a former owner must not delete it later.
+        finishing = team.get('deletedBy') == uid and not team.get('inviteCode')
+        if _team_owner(team) != uid and not finishing:
             raise https_fn.HttpsError(
                 https_fn.FunctionsErrorCode.PERMISSION_DENIED,
                 "Only the team owner can do that")
@@ -1147,6 +1149,17 @@ def delete_team(req: https_fn.CallableRequest) -> dict:
                      option=db.write_option(last_update_time=team_snap.update_time))
         batch.delete(settings_ref)
         batch.commit()
+
+    def close_again() -> None:
+        """An admin can make a new code and connect the sheet again until they are
+        removed. Call this after that, and before the reports go."""
+        batch = db.batch()
+        batch.update(team_ref, {'inviteCode': ''})
+        batch.delete(settings_ref)
+        try:
+            batch.commit()
+        except NotFound:
+            pass  # a double tap was faster
 
     def remove(batch, user_id: str) -> None:
         """Add the writes that take one person out. The rules refuse their old
@@ -1191,6 +1204,7 @@ def delete_team(req: https_fn.CallableRequest) -> dict:
             _set_team_claims(user_id, remaining)
             _retry_on_conflict(lambda: remove_other(user_id))
             _sync_team_claims(db, user_id)
+        _retry_transient(close_again, attempts=3)
         _delete_team_data(db, team_id)
         finished = _retry_on_conflict(finish)
     _sync_team_claims(db, uid)

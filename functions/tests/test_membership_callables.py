@@ -693,6 +693,9 @@ class TestDeleteTeam(_MemberManagementCase):
 
     def setUp(self):
         super().setUp()
+        sleep = patch('main.time.sleep')
+        sleep.start()
+        self.addCleanup(sleep.stop)
         self.db.docs.update({
             'teamSettings/teamA': {'googleSheetId': 'sheet-1'},
             'teamSettings/teamB': {'googleSheetId': 'sheet-2'},
@@ -828,6 +831,35 @@ class TestDeleteTeam(_MemberManagementCase):
                 self.assertRaises(ServiceUnavailable):
             self.call('delete_team', 'alice', self.DATA)
         self.call('delete_team', 'alice', self.DATA)
+        self.assertEqual(self.of_team_a(), set())
+
+    def test_a_former_owner_cannot_use_an_old_try(self):
+        """A delete fails, and alice keeps the team. She transfers it later, and
+        stays an admin."""
+        with patch('main._delete_team_data', side_effect=ServiceUnavailable('blip')), \
+                self.assertRaises(ServiceUnavailable):
+            self.call('delete_team', 'alice', self.DATA)
+        self.call('regenerate_invite_code', 'alice', {'teamId': 'teamA'})
+        self.db.docs['teams/teamA/members/erin'] = {'role': 'member'}
+        self.db.docs['teams/teamA']['ownerId'] = 'erin'
+        self.assertDenied(https_fn.FunctionsErrorCode.PERMISSION_DENIED,
+                          'delete_team', 'alice', self.DATA)
+        self.assertIn('matches/teamA_e_qm1_1', self.db.docs)
+
+    def test_an_admin_who_opens_the_team_again_does_not_cost_the_rows(self):
+        """Until dana is removed, she can make a new code and connect the sheet."""
+        def reopen():
+            self.db.docs['teams/teamA']['inviteCode'] = 'NEWCODE1'
+            self.db.docs['teamSettings/teamA'] = {'googleSheetId': 'sheet-1'}
+        connected, real = [], main._delete_team_data
+
+        def delete_data(db, team_id):
+            connected.append('teamSettings/teamA' in self.db.docs)
+            real(db, team_id)
+        with self.during('_user_without_team', reopen), \
+                patch('main._delete_team_data', delete_data):
+            self.call('delete_team', 'alice', self.DATA)
+        self.assertNotIn(True, connected)
         self.assertEqual(self.of_team_a(), set())
 
     def test_a_transfer_at_the_same_moment_wins(self):
