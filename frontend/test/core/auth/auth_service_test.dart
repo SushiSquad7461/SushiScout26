@@ -1,5 +1,9 @@
+import 'dart:convert';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/core/auth/auth_exceptions.dart';
 import 'package:frontend/core/auth/auth_service.dart';
@@ -48,6 +52,16 @@ Matcher _authError(String message) =>
   MockSpec<User>(),
   MockSpec<IdTokenResult>(),
 ])
+class _NetworkCalls extends Fake implements FirebaseFirestore {
+  final calls = <String>[];
+
+  @override
+  Future<void> disableNetwork() async => calls.add('disable');
+
+  @override
+  Future<void> enableNetwork() async => calls.add('enable');
+}
+
 void main() {
   late AuthService authService;
   late MockFirebaseAuth mockAuth;
@@ -282,6 +296,67 @@ void main() {
         'teams': {'teamA': 'member'},
       });
       expect(verify(user.getIdTokenResult(captureAny)).captured, [true]);
+    });
+
+    // The Windows plugin gives the token only.
+    test('reads the claims from the token if the plugin gives none', () async {
+      const payload = {
+        'name': 'Zoë?>',
+        'teams': {'teamA': 'member'},
+      };
+      final part = base64Url.encode(utf8.encode(jsonEncode(payload)));
+      final token = MockIdTokenResult();
+      when(token.claims).thenReturn(null);
+      // A real token has no padding.
+      when(token.token).thenReturn('head.${part.replaceAll('=', '')}.sign');
+      when(mockAuth.currentUser).thenReturn(user);
+      when(user.getIdTokenResult(any)).thenAnswer((_) async => token);
+
+      expect(await authService.forceRefreshClaims(), payload);
+      await authService.refreshStaleClaims({'teamA': 'member'});
+      expect(verify(user.getIdTokenResult(captureAny)).captured, [true, false]);
+    });
+
+    group('connects Firestore again with the new token', () {
+      tearDown(() => debugDefaultTargetPlatformOverride = null);
+
+      Future<List<String>> callsOn(
+        TargetPlatform platform, {
+        bool reconnect = true,
+      }) async {
+        debugDefaultTargetPlatformOverride = platform;
+        final network = _NetworkCalls();
+        final token = MockIdTokenResult();
+        when(token.claims).thenReturn({'teams': <String, String>{}});
+        when(mockAuth.currentUser).thenReturn(user);
+        when(user.getIdTokenResult(any)).thenAnswer((_) async {
+          network.calls.add('token');
+          return token;
+        });
+        await AuthService(
+          auth: mockAuth,
+          firestore: network,
+        ).forceRefreshClaims(reconnect: reconnect);
+        return network.calls;
+      }
+
+      test('on Windows', () async {
+        expect(await callsOn(TargetPlatform.windows), [
+          'token',
+          'disable',
+          'enable',
+        ]);
+      });
+
+      test('not after a leave', () async {
+        expect(await callsOn(TargetPlatform.windows, reconnect: false), [
+          'token',
+        ]);
+      });
+
+      test('not on a phone, which does it by itself', () async {
+        expect(await callsOn(TargetPlatform.android), ['token']);
+      });
     });
 
     test('has no claims when nobody is signed in', () async {

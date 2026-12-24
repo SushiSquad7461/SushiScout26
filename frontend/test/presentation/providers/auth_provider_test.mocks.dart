@@ -122,9 +122,11 @@ class MockAuthService extends _i1.Mock implements _i5.AuthService {
           as _i6.Future<void>);
 
   @override
-  _i6.Future<Map<String, dynamic>> forceRefreshClaims() =>
+  _i6.Future<Map<String, dynamic>> forceRefreshClaims({
+    bool? reconnect = true,
+  }) =>
       (super.noSuchMethod(
-            Invocation.method(#forceRefreshClaims, []),
+            Invocation.method(#forceRefreshClaims, [], {#reconnect: reconnect}),
             returnValue: _i6.Future<Map<String, dynamic>>.value(
               <String, dynamic>{},
             ),

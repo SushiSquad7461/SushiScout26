@@ -326,6 +326,23 @@ or fewer.
 - The repositories throw exceptions. There is no `Result` type.
 - After you merge branches, check `pubspec.yaml` for duplicate
   dependencies and for leftover conflict markers (`>>>>>>>`).
+- **The Firebase plugins are not complete on Windows.** Do not remove these
+  parts:
+  - `cloud_functions` has no Windows version, so each callable failed there.
+    `HttpFirebaseFunctions` (`lib/core/functions/`) replaces it on Windows and
+    calls the functions over HTTPS. The other code uses `FirebaseFunctions` on
+    all platforms.
+  - `getIdTokenResult` gives no claims on Windows. `AuthService` then reads
+    them from the token.
+  - Firestore keeps its connection with the old token after a refresh. So
+    `AuthService` turns its network off and on.
+  - A refreshed token is not stored. After a restart, the server refused each
+    waiting report of a new team, and the report was lost. So
+    `connectWithNewToken` connects Firestore only after a new token arrives.
+  - The Firebase SDK can crash when the process ends. So `main.cpp` stops the
+    process after the window closes.
+- **Do not change `ProductName` in `windows/runner/Runner.rc`.** The stored
+  settings are in a folder with this name.
 - Never hand-edit a generated file (`*.g.dart`, `*.mocks.dart`). Run
   codegen or mockito instead.
 - A Riverpod provider that must react to state changes needs
@@ -499,7 +516,7 @@ or fewer.
 ## Testing
 
 - Run `flutter test` from `frontend/` to run the full Dart suite
-  (currently 854 tests). The repository tests use `fake_cloud_firestore`.
+  (currently 882 tests). The repository tests use `fake_cloud_firestore`.
 - `flutter test` skips `test/core/web_error_text_web_test.dart`, because it
   needs a browser. CI runs it. To run it yourself, use this command from
   `frontend/`: `dart run test:test -p chrome

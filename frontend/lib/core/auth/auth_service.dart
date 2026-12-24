@@ -1,5 +1,8 @@
+import 'dart:convert';
+
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:flutter/foundation.dart' show mapEquals;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb, mapEquals;
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'auth_exceptions.dart';
@@ -84,11 +87,27 @@ class AuthService {
 
   /// Force-refreshes the ID token and returns its custom claims. Used after
   /// a team create/join so the new `teams` claim takes effect immediately.
-  Future<Map<String, dynamic>> forceRefreshClaims() async {
+  ///
+  /// A new connection makes other reads fail at that moment. Without
+  /// [reconnect], Firestore on Windows keeps the old one. That is enough if the
+  /// person only lost a team.
+  Future<Map<String, dynamic>> forceRefreshClaims({
+    bool reconnect = true,
+  }) async {
     final user = _auth.currentUser;
     if (user == null) return const {};
-    final result = await user.getIdTokenResult(true);
-    return result.claims ?? const {};
+    return _claimsOf(await _newToken(user, reconnect: reconnect));
+  }
+
+  /// The Windows plugin gives the token only, so this reads the claims from it.
+  /// The server checks the token, so the app does not have to.
+  static Map<String, dynamic> _claimsOf(IdTokenResult result) {
+    final claims = result.claims;
+    if (claims != null) return claims;
+    final parts = result.token?.split('.') ?? const [];
+    if (parts.length != 3) return const {};
+    final payload = base64Url.decode(base64Url.normalize(parts[1]));
+    return jsonDecode(utf8.decode(payload)) as Map<String, dynamic>;
   }
 
   /// Refreshes the ID token if its `teams` claim does not match
@@ -100,11 +119,28 @@ class AuthService {
   Future<void> refreshStaleClaims(Map<String, String> memberships) async {
     final user = _auth.currentUser;
     if (user == null) return;
-    final claims = (await user.getIdTokenResult()).claims;
-    final teams = Map<String, dynamic>.from((claims?['teams'] as Map?) ?? {});
+    final claims = _claimsOf(await user.getIdTokenResult());
+    final teams = Map<String, dynamic>.from((claims['teams'] as Map?) ?? {});
     if (!mapEquals<String, dynamic>(teams, memberships)) {
-      await user.getIdTokenResult(true);
+      await _newToken(user);
     }
+  }
+
+  /// On Windows, Firestore keeps its open connection with the old token, and
+  /// the server then refuses a new team. The other platforms connect again by
+  /// themselves.
+  Future<IdTokenResult> _newToken(User user, {bool reconnect = true}) async {
+    final result = await user.getIdTokenResult(true);
+    if (reconnect &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.windows) {
+      try {
+        await _firestore.disableNetwork();
+      } finally {
+        await _firestore.enableNetwork();
+      }
+    }
+    return result;
   }
 
   Future<UserProfile?> getUserProfile(

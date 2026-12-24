@@ -204,6 +204,71 @@ void main() {
       expect(state().userId, 'alice');
     });
 
+    // On Windows, the first read can come from the device after a slow start.
+    test('reloadProfile finds a team from another device', () async {
+      serverProfile();
+      await open();
+      expect(state().status, AuthStatus.needsTeamSelection);
+
+      serverProfile(currentTeamId: 'teamB', memberships: {'teamB': 'member'});
+      await notifier().reloadProfile();
+      expect(state().status, AuthStatus.authenticated);
+      expect(state().currentTeamId, 'teamB');
+    });
+
+    test('reloadProfile keeps a team that the person opens meanwhile', () async {
+      serverProfile(
+        currentTeamId: 'teamA',
+        memberships: {'teamA': 'admin', 'teamB': 'member'},
+      );
+      await open();
+
+      final slowRead = Completer<Team?>();
+      when(teamRepository.getTeam('teamA')).thenAnswer((_) => slowRead.future);
+      final reloaded = notifier().reloadProfile();
+      await pumpEventQueue();
+      await notifier().switchTeam('teamB');
+      slowRead.complete(team('teamA'));
+      await reloaded;
+      expect(state().currentTeamId, 'teamB');
+    });
+
+    // The team screen must not come back: a second tap makes a second team.
+    test('reloadProfile does not interrupt a create', () async {
+      serverProfile();
+      await open();
+
+      final created = Completer<Team>();
+      when(
+        teamRepository.createTeam(
+          name: anyNamed('name'),
+          createdBy: anyNamed('createdBy'),
+          isMasterTeam: anyNamed('isMasterTeam'),
+        ),
+      ).thenAnswer((_) => created.future);
+      tokenLists({'teamB': 'admin'});
+      final done = notifier().createTeam('B');
+      await notifier().reloadProfile();
+      expect(state().status, AuthStatus.loading);
+
+      serverProfile(currentTeamId: 'teamB', memberships: {'teamB': 'admin'});
+      created.complete(team('teamB'));
+      await done;
+      expect(state().currentTeamId, 'teamB');
+    });
+
+    test('reloadProfile keeps the app open if the read fails', () async {
+      serverProfile(currentTeamId: 'teamB', memberships: {'teamB': 'member'});
+      await open();
+      when(
+        authRepository.getCurrentUserProfile(),
+      ).thenAnswer((_) async => throw firestoreError('unavailable'));
+
+      await notifier().reloadProfile();
+      expect(state().status, AuthStatus.authenticated);
+      expect(state().currentTeamId, 'teamB');
+    });
+
     // A leave and a join at the same moment can store no active team.
     test('with no active team opens a team of the person', () async {
       serverProfile(memberships: {'teamB': 'member'});
@@ -986,7 +1051,7 @@ void main() {
         teamRepository.waitForUploads(),
         teamRepository.leaveTeam(teamId: 'teamA', userId: 'alice'),
         authRepository.updateCurrentTeamId('teamB'),
-        authService.forceRefreshClaims(),
+        authService.forceRefreshClaims(reconnect: false),
       ]);
       expect(state().currentTeamId, 'teamB');
       expect(state().teamMemberships, {'teamB': 'member'});
@@ -1092,6 +1157,9 @@ void main() {
       await notifier().leaveTeam('teamA');
       expect(state().currentTeamId, 'teamC');
       expect(state().teamMemberships.keys, ['teamB', 'teamC']);
+      // On Windows, the old connection does not know teamC.
+      verify(authService.forceRefreshClaims(reconnect: true)).called(1);
+      verifyNever(authService.forceRefreshClaims(reconnect: false));
     });
 
     // The status is "needs a team" after the leave.
@@ -1114,7 +1182,7 @@ void main() {
       expect(state().userId, 'alice');
       expect(state().currentTeamId, isNull);
       expect(state().teamMemberships, isEmpty);
-      verify(authService.forceRefreshClaims()).called(1);
+      verify(authService.forceRefreshClaims(reconnect: false)).called(1);
     });
 
     test('of a team that is not open keeps the open team', () async {
@@ -1129,7 +1197,7 @@ void main() {
     test('works if the token refresh fails', () async {
       await openIn({'teamA': 'admin', 'teamB': 'member'});
       when(
-        authService.forceRefreshClaims(),
+        authService.forceRefreshClaims(reconnect: false),
       ).thenAnswer((_) async => throw Exception('no network'));
       await notifier().leaveTeam('teamA');
 
@@ -1151,7 +1219,7 @@ void main() {
       );
       expect(seen, isEmpty);
       expect(state().currentTeamId, 'teamA');
-      verifyNever(authService.forceRefreshClaims());
+      verifyNever(authService.forceRefreshClaims(reconnect: false));
     });
 
     // The same rules as for a leave: open another team, or ask for one.
@@ -1163,7 +1231,7 @@ void main() {
 
         verifyInOrder([
           teamRepository.deleteTeam(teamId: 'teamA', typedNumber: '254'),
-          authService.forceRefreshClaims(),
+          authService.forceRefreshClaims(reconnect: false),
         ]);
         expect(state().currentTeamId, 'teamB');
         expect(state().teamMemberships, {'teamB': 'member'});

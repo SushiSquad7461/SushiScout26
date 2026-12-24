@@ -1,9 +1,12 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:sentry_flutter/sentry_flutter.dart';
+import 'core/auth/windows_token.dart';
+import 'core/functions/http_firebase_functions.dart';
 import 'core/sentry_config.dart';
 import 'core/tracing.dart';
 import 'core/web_error_text.dart';
@@ -26,8 +29,11 @@ import 'presentation/theme/team_brand.dart';
 // secrets above — no secret manager needed.
 const _sentryDsn = String.fromEnvironment('SENTRY_DSN');
 
-Future<SharedPreferences> _initServices() async {
+/// Also gives the connection to Firestore, if the app must open before it.
+Future<(SharedPreferences, Future<void>?)> _initServices() async {
+  Future<void>? lateConnection;
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  HttpFirebaseFunctions.registerOnWindows();
 
   FirebaseFirestore.instance.settings = const Settings(
     persistenceEnabled: true,
@@ -38,13 +44,31 @@ Future<SharedPreferences> _initServices() async {
     // a second tab often enough that single-tab is a real outage.
     webPersistentTabManager: WebPersistentMultipleTabManager(),
   );
-  return SharedPreferences.getInstance();
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+    // Without a network, the app opens and this goes on in the background.
+    final connection = connectWithNewToken(
+      FirebaseAuth.instance,
+      FirebaseFirestore.instance,
+    );
+    await connection.timeout(
+      const Duration(seconds: 3),
+      // Not `=>`: that returns the connection, and the app waits for it.
+      onTimeout: () {
+        lateConnection = connection;
+      },
+    );
+  }
+  return (await SharedPreferences.getInstance(), lateConnection);
 }
 
 Future<void> _startApp() async {
   WidgetsFlutterBinding.ensureInitialized();
   dropJavaScriptErrorText();
-  final prefs = await traced('app start', 'app.start', _initServices);
+  final (prefs, lateConnection) = await traced(
+    'app start',
+    'app.start',
+    _initServices,
+  );
 
   final container = ProviderContainer(
     overrides: [
@@ -63,6 +87,10 @@ Future<void> _startApp() async {
         );
       }),
     ],
+  );
+
+  lateConnection?.then(
+    (_) => container.read(authProvider.notifier).reloadProfile(),
   );
 
   runApp(
