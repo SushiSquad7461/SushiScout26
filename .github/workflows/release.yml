@@ -203,7 +203,9 @@ jobs:
             echo "::warning::The upload to Sentry failed."
 
   # The certificate is self-signed, so Windows still shows a warning. The
-  # signature shows that a file comes from this team and did not change.
+  # signature shows that an EXE or a DLL comes from this team and did not change.
+  # It does not cover the other files. `data/app.so` holds the Dart code of the
+  # app, and Windows cannot sign that format.
   sign-windows:
     needs: [android, windows]
     runs-on: windows-2022
