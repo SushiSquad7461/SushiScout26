@@ -320,7 +320,10 @@ void main() {
     group('connects Firestore again with the new token', () {
       tearDown(() => debugDefaultTargetPlatformOverride = null);
 
-      Future<List<String>> callsOn(TargetPlatform platform) async {
+      Future<List<String>> callsOn(
+        TargetPlatform platform, {
+        bool reconnect = true,
+      }) async {
         debugDefaultTargetPlatformOverride = platform;
         final network = _NetworkCalls();
         final token = MockIdTokenResult();
@@ -333,7 +336,7 @@ void main() {
         await AuthService(
           auth: mockAuth,
           firestore: network,
-        ).forceRefreshClaims();
+        ).forceRefreshClaims(reconnect: reconnect);
         return network.calls;
       }
 
@@ -342,6 +345,12 @@ void main() {
           'token',
           'disable',
           'enable',
+        ]);
+      });
+
+      test('not after a leave', () async {
+        expect(await callsOn(TargetPlatform.windows, reconnect: false), [
+          'token',
         ]);
       });
 

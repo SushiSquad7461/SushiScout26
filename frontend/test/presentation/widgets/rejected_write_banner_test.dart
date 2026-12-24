@@ -13,7 +13,9 @@ class _FakeAuthService extends Fake implements AuthService {
   Future<Map<String, dynamic>> Function() onRefresh = () async => {};
 
   @override
-  Future<Map<String, dynamic>> forceRefreshClaims() => onRefresh();
+  Future<Map<String, dynamic>> forceRefreshClaims({
+    bool reconnect = true,
+  }) => onRefresh();
 }
 
 void main() {

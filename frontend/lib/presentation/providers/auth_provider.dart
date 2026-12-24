@@ -83,6 +83,13 @@ class AuthNotifier extends Notifier<AuthState> {
     });
   }
 
+  /// Reads the profile again after a slow start without a network. The first
+  /// read then came from the device, and can be older than the last join.
+  Future<void> reloadProfile() async {
+    if (ref.read(authRepositoryProvider).currentUser == null) return;
+    await _loadUserProfile();
+  }
+
   Future<void> _loadUserProfile() async {
     _profileLoads++;
     final authRepo = ref.read(authRepositoryProvider);
@@ -433,7 +440,7 @@ class AuthNotifier extends Notifier<AuthState> {
 
   Future<void> _dropOldClaims() async {
     try {
-      await ref.read(authServiceProvider).forceRefreshClaims();
+      await ref.read(authServiceProvider).forceRefreshClaims(reconnect: false);
     } catch (e) {
       Loggers.auth.w('Token refresh without the team failed', error: e);
     }

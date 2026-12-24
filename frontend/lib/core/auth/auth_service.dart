@@ -87,10 +87,16 @@ class AuthService {
 
   /// Force-refreshes the ID token and returns its custom claims. Used after
   /// a team create/join so the new `teams` claim takes effect immediately.
-  Future<Map<String, dynamic>> forceRefreshClaims() async {
+  ///
+  /// A new connection makes other reads fail at that moment. Without
+  /// [reconnect], Firestore on Windows keeps the old one. That is enough if the
+  /// person only lost a team.
+  Future<Map<String, dynamic>> forceRefreshClaims({
+    bool reconnect = true,
+  }) async {
     final user = _auth.currentUser;
     if (user == null) return const {};
-    return _claimsOf(await _newToken(user));
+    return _claimsOf(await _newToken(user, reconnect: reconnect));
   }
 
   /// The Windows plugin gives the token only, so this reads the claims from it.
@@ -123,9 +129,11 @@ class AuthService {
   /// On Windows, Firestore keeps its open connection with the old token, and
   /// the server then refuses a new team. The other platforms connect again by
   /// themselves.
-  Future<IdTokenResult> _newToken(User user) async {
+  Future<IdTokenResult> _newToken(User user, {bool reconnect = true}) async {
     final result = await user.getIdTokenResult(true);
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+    if (reconnect &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.windows) {
       try {
         await _firestore.disableNetwork();
       } finally {

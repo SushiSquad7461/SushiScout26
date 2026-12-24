@@ -29,7 +29,9 @@ import 'presentation/theme/team_brand.dart';
 // secrets above — no secret manager needed.
 const _sentryDsn = String.fromEnvironment('SENTRY_DSN');
 
-Future<SharedPreferences> _initServices() async {
+/// Also gives the connection to Firestore, if the app must open before it.
+Future<(SharedPreferences, Future<void>?)> _initServices() async {
+  Future<void>? lateConnection;
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
   HttpFirebaseFunctions.registerOnWindows();
 
@@ -44,18 +46,29 @@ Future<SharedPreferences> _initServices() async {
   );
   if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
     // Without a network, the app opens and this goes on in the background.
-    await connectWithNewToken(
+    final connection = connectWithNewToken(
       FirebaseAuth.instance,
       FirebaseFirestore.instance,
-    ).timeout(const Duration(seconds: 3), onTimeout: () {});
+    );
+    await connection.timeout(
+      const Duration(seconds: 3),
+      // Not `=>`: that returns the connection, and the app waits for it.
+      onTimeout: () {
+        lateConnection = connection;
+      },
+    );
   }
-  return SharedPreferences.getInstance();
+  return (await SharedPreferences.getInstance(), lateConnection);
 }
 
 Future<void> _startApp() async {
   WidgetsFlutterBinding.ensureInitialized();
   dropJavaScriptErrorText();
-  final prefs = await traced('app start', 'app.start', _initServices);
+  final (prefs, lateConnection) = await traced(
+    'app start',
+    'app.start',
+    _initServices,
+  );
 
   final container = ProviderContainer(
     overrides: [
@@ -74,6 +87,10 @@ Future<void> _startApp() async {
         );
       }),
     ],
+  );
+
+  lateConnection?.then(
+    (_) => container.read(authProvider.notifier).reloadProfile(),
   );
 
   runApp(
