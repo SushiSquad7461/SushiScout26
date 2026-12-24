@@ -1,9 +1,12 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:sentry_flutter/sentry_flutter.dart';
+import 'core/auth/windows_token.dart';
+import 'core/functions/http_firebase_functions.dart';
 import 'core/sentry_config.dart';
 import 'core/tracing.dart';
 import 'core/web_error_text.dart';
@@ -28,6 +31,7 @@ const _sentryDsn = String.fromEnvironment('SENTRY_DSN');
 
 Future<SharedPreferences> _initServices() async {
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  HttpFirebaseFunctions.registerOnWindows();
 
   FirebaseFirestore.instance.settings = const Settings(
     persistenceEnabled: true,
@@ -38,6 +42,13 @@ Future<SharedPreferences> _initServices() async {
     // a second tab often enough that single-tab is a real outage.
     webPersistentTabManager: WebPersistentMultipleTabManager(),
   );
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+    // Without a network, the app opens and this goes on in the background.
+    await connectWithNewToken(
+      FirebaseAuth.instance,
+      FirebaseFirestore.instance,
+    ).timeout(const Duration(seconds: 3), onTimeout: () {});
+  }
   return SharedPreferences.getInstance();
 }
 
