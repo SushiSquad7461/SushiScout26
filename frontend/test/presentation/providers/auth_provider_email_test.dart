@@ -105,6 +105,26 @@ void main() {
       verify(mockAuthRepository.getCurrentUserProfile()).called(1);
     });
 
+    // The first try got no answer in time, so the person tried again. Then the
+    // late answer to the first try signs them in, and the second try fails.
+    test('a failure does not close an app that is signed in', () async {
+      final users = StreamController<User?>();
+      addTearDown(users.close);
+      when(mockAuthRepository.authStateChanges).thenAnswer((_) => users.stream);
+      when(mockAuthRepository.currentUser).thenReturn(_User());
+      when(
+        mockAuthRepository.getCurrentUserProfile(),
+      ).thenAnswer((_) async => null);
+      serviceAnswers(() async {
+        users.add(_User());
+        await pumpEventQueue();
+        throw const AuthExceptionNetworkError();
+      });
+      await notifier().signInWithEmailAndPassword('test@example.com', 'x');
+      expect(state().status, AuthStatus.needsTeamSelection);
+      expect(state().userId, 'alice');
+    });
+
     test('a refusal shows its message and stops the spinner', () async {
       serviceAnswers(() async => throw const AuthExceptionWrongPassword());
 

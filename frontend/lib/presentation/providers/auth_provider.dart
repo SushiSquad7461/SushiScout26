@@ -249,11 +249,15 @@ class AuthNotifier extends Notifier<AuthState> {
       }
       await _loadIfNoAuthEvent(loadsBefore);
     } on AuthException catch (e) {
+      // The late answer to an earlier try can sign the person in during this
+      // one. Keep the app open then.
+      if (state.userId != null) return;
       state = AuthState(
         status: AuthStatus.error,
         errorMessage: userMessageFor(e),
       );
     } catch (e) {
+      if (state.userId != null) return;
       state = AuthState(
         status: AuthStatus.error,
         errorMessage: 'Sign in failed: ${userMessageFor(e)}',
