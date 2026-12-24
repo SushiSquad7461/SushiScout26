@@ -364,6 +364,13 @@ class FirestoreRepository implements ScoutingRepository {
   }
 
   @override
+  Stream<Event?> watchEvent(String eventId) => _firestore
+      .collection('events')
+      .doc(eventId)
+      .snapshots()
+      .map((doc) => doc.exists ? Event.fromFirestore(doc) : null);
+
+  @override
   Future<List<Event>> getEvents() async {
     Query<Map<String, dynamic>> query = _firestore.collection('events');
     if (teamId != null && teamId!.isNotEmpty) {

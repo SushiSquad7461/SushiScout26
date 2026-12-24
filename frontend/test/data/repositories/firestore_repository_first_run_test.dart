@@ -1,3 +1,4 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/data/models/match_report.dart';
@@ -40,6 +41,24 @@ void main() {
 
     test('getEvents returns an empty list rather than throwing', () async {
       expect(await repo.getEvents(), isEmpty);
+    });
+
+    test('watchEvent reports an event that is created later', () async {
+      final ids = <String?>[];
+      final events = repo.watchEvent('teamA_evt').listen((e) => ids.add(e?.id));
+      addTearDown(events.cancel);
+      await pumpEventQueue();
+      expect(ids, [null]);
+
+      await fake.collection('events').doc('teamA_evt').set({
+        'name': 'evt',
+        'programType': 'FTC',
+        'tbaKey': 'evt',
+        'teamId': 'teamA',
+        'startDate': Timestamp.now(),
+      });
+      await pumpEventQueue();
+      expect(ids.last, 'teamA_evt');
     });
 
     test('getEvent returns null for a missing event', () async {

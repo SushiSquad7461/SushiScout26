@@ -233,7 +233,10 @@ class AuthNotifier extends Notifier<AuthState> {
 
   Future<void> signInWithEmailAndPassword(String email, String password) async {
     final loadsBefore = _profileLoads;
-    state = state.copyWith(status: AuthStatus.loading);
+    // Not "loading" yet: that replaces the form, and a wrong password then
+    // empties it. The form shows its own spinner. This also clears the last
+    // error.
+    state = const AuthState(status: AuthStatus.unauthenticated);
 
     try {
       final authService = ref.read(authServiceProvider);
@@ -241,13 +244,20 @@ class AuthNotifier extends Notifier<AuthState> {
         email: email,
         password: password,
       );
+      if (state.status == AuthStatus.unauthenticated) {
+        state = state.copyWith(status: AuthStatus.loading);
+      }
       await _loadIfNoAuthEvent(loadsBefore);
     } on AuthException catch (e) {
+      // The late answer to an earlier try can sign the person in during this
+      // one. Keep the app open then.
+      if (state.userId != null) return;
       state = AuthState(
         status: AuthStatus.error,
         errorMessage: userMessageFor(e),
       );
     } catch (e) {
+      if (state.userId != null) return;
       state = AuthState(
         status: AuthStatus.error,
         errorMessage: 'Sign in failed: ${userMessageFor(e)}',

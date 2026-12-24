@@ -69,7 +69,7 @@ class AuthExceptionInvalidEmail extends AuthException {
 }
 
 class AuthExceptionWrongPassword extends AuthException {
-  const AuthExceptionWrongPassword() : super('Incorrect password');
+  const AuthExceptionWrongPassword() : super('Incorrect email or password');
 }
 
 class AuthExceptionTooManyAttempts extends AuthException {

@@ -42,4 +42,38 @@ void main() {
       reason: 'BrandAppBar overflowed its allotted preferredSize',
     );
   });
+
+  // The bar is black in both themes.
+  for (final (name, theme) in [
+    ('light', AppTheme.light),
+    ('dark', AppTheme.dark),
+  ]) {
+    testWidgets('the back button is readable in the $name theme', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme(brand),
+          home: Scaffold(
+            appBar: BrandAppBar(
+              brand: brand,
+              title: 'Settings',
+              leading: IconButton(
+                icon: const Icon(Icons.arrow_back),
+                onPressed: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final icon = tester.widget<RichText>(
+        find.descendant(
+          of: find.byIcon(Icons.arrow_back),
+          matching: find.byType(RichText),
+        ),
+      );
+      expect(icon.text.style?.color, AppTheme.onChrome(brand));
+    });
+  }
 }

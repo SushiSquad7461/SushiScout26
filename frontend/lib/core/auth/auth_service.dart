@@ -9,6 +9,10 @@ import 'auth_exceptions.dart';
 import '../../data/models/user_profile.dart';
 
 class AuthService {
+  /// Without a network, the Windows plugin never answers. If the answer comes
+  /// after this limit, the app still signs the person in.
+  static const _answerLimit = Duration(seconds: 20);
+
   final FirebaseAuth _auth;
   final GoogleSignIn? _googleSignIn;
   final FirebaseFirestore _firestore;
@@ -167,8 +171,6 @@ class AuthService {
         return 'This account has been disabled';
       case 'operation-not-allowed':
         return 'Operation not allowed';
-      case 'invalid-credential':
-        return 'Invalid credentials';
       case 'network-request-failed':
         return 'Network error. Please check your connection';
       default:
@@ -191,15 +193,17 @@ class AuthService {
     }
 
     try {
-      final credential = await _auth.signInWithEmailAndPassword(
-        email: email,
-        password: password,
-      );
+      final credential = await _auth
+          .signInWithEmailAndPassword(email: email, password: password)
+          .timeout(_answerLimit);
 
       await _ensureUserDocument(credential.user!);
 
       return credential;
     } on FirebaseAuthException catch (e) {
+      // The Windows plugin does not know Firebase's answer to a wrong email or
+      // password, and sends this code instead. A missing network has its own.
+      if (e.code == 'unknown-error') throw const AuthExceptionWrongPassword();
       throw _mapFirebaseAuthException(e);
     } catch (e) {
       if (e is AuthException) rethrow;
@@ -215,9 +219,11 @@ class AuthService {
 
   AuthException _mapFirebaseAuthException(FirebaseAuthException e) {
     switch (e.code) {
+      // One message for all three, so it does not say which emails have an
+      // account.
       case 'user-not-found':
-        return const AuthExceptionUserNotFound();
       case 'wrong-password':
+      case 'invalid-credential':
         return const AuthExceptionWrongPassword();
       case 'too-many-requests':
         return const AuthExceptionTooManyAttempts();
@@ -236,7 +242,7 @@ class AuthService {
     }
 
     try {
-      await _auth.sendPasswordResetEmail(email: email);
+      await _auth.sendPasswordResetEmail(email: email).timeout(_answerLimit);
     } on FirebaseAuthException catch (e) {
       if (e.code == 'user-not-found') return;
       throw _mapFirebaseAuthException(e);

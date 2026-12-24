@@ -104,7 +104,12 @@ class BrandAppBar extends StatelessWidget implements PreferredSizeWidget {
               child: Row(
                 children: [
                   if (leading != null)
-                    leading!
+                    // This is not an AppBar, so without this a button here has
+                    // the dark icon color of a light surface.
+                    IconTheme.merge(
+                      data: IconThemeData(color: AppTheme.onChrome(brand)),
+                      child: leading!,
+                    )
                   else if (mark != null)
                     Padding(
                       padding: const EdgeInsets.only(left: 18, right: 11),

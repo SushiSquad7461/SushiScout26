@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/logger.dart';
 import '../../core/validation/form_validators.dart';
@@ -129,18 +131,22 @@ final currentEventIdProvider = Provider<String>((ref) {
 /// the scout's `programType` with the event's. Settings watches this so it can
 /// state that fact rather than offer a control that silently reverts.
 ///
+/// This is a live read: another scout's first report can create the event while
+/// this app is open. It listens only while a screen watches it, so a new visit
+/// to Settings also tries again after a failure.
+///
 /// Failures resolve to `null` rather than propagating. Offline or
 /// permission-denied means "no event document known", which leaves the control
 /// editable — the safe direction, since a wrong lock would strand a scout with
 /// no way to pick their program.
-final currentEventProvider = FutureProvider<Event?>((ref) async {
+final currentEventProvider = StreamProvider.autoDispose<Event?>((ref) {
   final eventId = ref.watch(currentEventIdProvider);
-  try {
-    return await ref
-        .read(firestoreRepositoryProvider)
-        .getEvent(eventId)
-        .timeout(const Duration(seconds: 5));
-  } catch (_) {
-    return null;
-  }
+  return ref
+      .watch(firestoreRepositoryProvider)
+      .watchEvent(eventId)
+      .transform(
+        StreamTransformer.fromHandlers(
+          handleError: (_, _, sink) => sink.add(null),
+        ),
+      );
 });

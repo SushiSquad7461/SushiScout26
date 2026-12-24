@@ -105,13 +105,52 @@ void main() {
       verify(mockAuthRepository.getCurrentUserProfile()).called(1);
     });
 
+    // The first try got no answer in time, so the person tried again. Then the
+    // late answer to the first try signs them in, and the second try fails.
+    test('a failure does not close an app that is signed in', () async {
+      final users = StreamController<User?>();
+      addTearDown(users.close);
+      when(mockAuthRepository.authStateChanges).thenAnswer((_) => users.stream);
+      when(mockAuthRepository.currentUser).thenReturn(_User());
+      when(
+        mockAuthRepository.getCurrentUserProfile(),
+      ).thenAnswer((_) async => null);
+      serviceAnswers(() async {
+        users.add(_User());
+        await pumpEventQueue();
+        throw const AuthExceptionNetworkError();
+      });
+      await notifier().signInWithEmailAndPassword('test@example.com', 'x');
+      expect(state().status, AuthStatus.needsTeamSelection);
+      expect(state().userId, 'alice');
+    });
+
     test('a refusal shows its message and stops the spinner', () async {
       serviceAnswers(() async => throw const AuthExceptionWrongPassword());
 
       await notifier().signInWithEmailAndPassword('test@example.com', 'wrong');
 
       expect(state().status, AuthStatus.error);
-      expect(state().errorMessage, 'Incorrect password');
+      expect(state().errorMessage, 'Incorrect email or password');
+    });
+
+    // "loading" replaces the login screen, and the typed email is lost.
+    test('keeps the login screen until the server answers', () async {
+      serviceAnswers(() async => throw const AuthExceptionWrongPassword());
+      await notifier().signInWithEmailAndPassword('test@example.com', 'wrong');
+
+      final answer = Completer<UserCredential>();
+      serviceAnswers(() => answer.future);
+      when(
+        mockAuthRepository.getCurrentUserProfile(),
+      ).thenAnswer((_) => Completer<Never>().future);
+      unawaited(notifier().signInWithEmailAndPassword('test@example.com', 'x'));
+      expect(state().status, AuthStatus.unauthenticated);
+      expect(state().errorMessage, isNull);
+
+      answer.complete(_Credential());
+      await pumpEventQueue();
+      expect(state().status, AuthStatus.loading);
     });
 
     test('an unexpected error stops the spinner', () async {

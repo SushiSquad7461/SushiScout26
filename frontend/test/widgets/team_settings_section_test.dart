@@ -45,13 +45,13 @@ void main() {
   late MockAuthService mockAuthService;
   late MockAuthRepository mockAuthRepository;
 
-  Team team(String id, {String? code}) => Team(
+  Team team(String id, {String? code, int memberCount = 3}) => Team(
     id: id,
     name: 'Team $id',
     inviteCode: code ?? 'CODE$id',
     createdBy: 'alice',
     createdAt: DateTime(2026, 1, 1),
-    memberCount: 3,
+    memberCount: memberCount,
   );
 
   setUp(() {
@@ -116,6 +116,19 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
   }
+
+  testWidgets('counts one person as "1 member"', (tester) async {
+    await grow(tester);
+    when(
+      mockTeamRepository.getUserTeams('alice'),
+    ).thenAnswer((_) async => [team('teamA', memberCount: 1), team('teamB')]);
+
+    await tester.pumpWidget(wrap(authedContainer()));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Owner · 1 member'), findsOneWidget);
+    expect(find.text('1 member'), findsOneWidget);
+  });
 
   testWidgets('shows current team name, member count and invite code', (
     tester,

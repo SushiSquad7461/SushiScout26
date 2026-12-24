@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -163,10 +164,13 @@ void main() {
     }
 
     for (final (code, message) in [
-      ('wrong-password', 'Incorrect password'),
+      ('wrong-password', 'Incorrect email or password'),
+      ('user-not-found', 'Incorrect email or password'),
       // What Firebase sends for a wrong email or password when email
       // enumeration protection is on.
-      ('invalid-credential', 'Invalid credentials'),
+      ('invalid-credential', 'Incorrect email or password'),
+      // What the Windows plugin sends for the same answer.
+      ('unknown-error', 'Incorrect email or password'),
       ('invalid-email', 'Please enter a valid email address'),
       ('user-disabled', 'This account has been disabled'),
       ('too-many-requests', 'Too many failed attempts. Please try again later'),
@@ -183,6 +187,17 @@ void main() {
         await expectLater(signIn(), throwsA(_authError(message)));
       });
     }
+
+    // The Windows plugin does this without a network.
+    testWidgets('no answer is a network error', (tester) async {
+      firebaseAnswers(() => Completer<UserCredential>().future);
+      Object? error;
+      unawaited(signIn().then((_) {}, onError: (Object e) => error = e));
+      await tester.pump(const Duration(seconds: 19));
+      expect(error, isNull);
+      await tester.pump(const Duration(seconds: 1));
+      expect(error, isA<AuthExceptionNetworkError>());
+    });
 
     test('any other failure is a network error', () async {
       firebaseAnswers(() async => throw Exception('socket closed'));
@@ -432,6 +447,20 @@ void main() {
         verifyNever(mockAuth.sendPasswordResetEmail(email: anyNamed('email')));
       });
     }
+
+    testWidgets('no answer is a network error', (tester) async {
+      when(
+        mockAuth.sendPasswordResetEmail(email: anyNamed('email')),
+      ).thenAnswer((_) => Completer<void>().future);
+      Object? error;
+      unawaited(
+        authService
+            .sendPasswordResetEmail('test@example.com')
+            .catchError((Object e) => error = e),
+      );
+      await tester.pump(const Duration(seconds: 20));
+      expect(error, isA<AuthExceptionNetworkError>());
+    });
 
     // An error here would tell a stranger which emails have an account.
     test('treats user-not-found like success', () async {
