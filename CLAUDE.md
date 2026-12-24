@@ -414,9 +414,12 @@ or fewer.
   stale-build failure mode.
 - **Android and Windows releases come from
   `.github/workflows/release.yml`.** The repository is public, and many people
-  can push to it. So do not add a checkout or a build step to the `sign` job:
-  it is the only job that can read the signing key. Do not remove the approval
-  or the `master` limit of the `release` environment.
+  can push to it. So do not add a checkout or a build step to the `sign` job
+  or the `sign-windows` job: only they can read a signing key. Do not remove
+  the approval or the `master` limit of the `release` environment.
+- **The Windows certificate is self-signed.** Its name is "Sushi Squad 7461".
+  No computer trusts it, so Windows still shows a warning for the app. The user
+  plans MSIX and the Microsoft Store for 2.0.0.
 - **The web app does NOT deploy automatically.** A push or merge to
   `master` does not update the live site. The GitHub Action
   `.github/workflows/deploy-web.yml` builds the site, and then waits. A person

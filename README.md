@@ -105,7 +105,7 @@ key:
 1. Set the new version in `frontend/pubspec.yaml`, and merge it into `master`.
 2. Open **Actions**, select **release**, and select **Run workflow**.
 3. Enter the tag, for example `v1.0.1`. It must match the version.
-4. Approve the `sign` job when GitHub asks you.
+4. Approve the `sign` and `sign-windows` jobs when GitHub asks you.
 5. Open the draft release, examine it, and publish it.
 
 Approve the job only if you started the run, or you know why it runs.
@@ -125,6 +125,11 @@ A new key needs three more steps:
 1. Put its SHA-256 fingerprint in `release.yml` and in the script.
 2. Add its SHA-1 and SHA-256 fingerprints to the Android app in Firebase.
 3. Download `google-services.json` again.
+
+The Windows app has a different key: a self-signed certificate with the name
+"Sushi Squad 7461". Its secrets are `WINDOWS_CERTIFICATE_BASE64` (the PFX file)
+and `WINDOWS_CERTIFICATE_PASSWORD`. For a new certificate, put its SHA-256
+fingerprint in `release.yml`.
 
 The workflow also uses the secret `SENTRY_AUTH_TOKEN` of that environment, and
 the repository variable `SENTRY_DSN`.
