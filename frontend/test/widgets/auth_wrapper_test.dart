@@ -35,12 +35,16 @@ class _SignedOutAuth extends AuthNotifier {
 
 class _RefusingAuthService extends Fake implements AuthService {
   final answer = Completer<UserCredential>();
+  int calls = 0;
 
   @override
   Future<UserCredential> signInWithEmailAndPassword({
     required String email,
     required String password,
-  }) => answer.future;
+  }) {
+    calls++;
+    return answer.future;
+  }
 }
 
 void main() {
@@ -145,6 +149,34 @@ void main() {
 
       expect(find.text('Incorrect email or password'), findsOneWidget);
       expect(find.text('alice@example.com'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'a second Enter does not start a second sign-in',
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    (tester) async {
+      final service = _RefusingAuthService();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authProvider.overrideWith(_SignedOutAuth.new),
+            authServiceProvider.overrideWithValue(service),
+          ],
+          child: const MaterialApp(home: AuthWrapper()),
+        ),
+      );
+      await tester.enterText(
+        find.byType(TextFormField).first,
+        'alice@example.com',
+      );
+      for (var i = 0; i < 2; i++) {
+        await tester.enterText(find.byType(TextFormField).last, 'secret$i');
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pump();
+      }
+
+      expect(service.calls, 1);
     },
   );
 }

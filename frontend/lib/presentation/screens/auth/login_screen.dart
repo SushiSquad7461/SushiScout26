@@ -370,6 +370,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   }
 
   Future<void> _signIn() async {
+    // Enter in the password field also comes here, and the form stays open
+    // during a sign-in. A second one could end the session of the first.
+    if (_isLoading) return;
     if (!_formKey.currentState!.validate()) return;
 
     setState(() => _isLoading = true);

@@ -9,6 +9,10 @@ import 'auth_exceptions.dart';
 import '../../data/models/user_profile.dart';
 
 class AuthService {
+  /// Without a network, the Windows plugin never answers. If the answer comes
+  /// after this limit, the app still signs the person in.
+  static const _answerLimit = Duration(seconds: 20);
+
   final FirebaseAuth _auth;
   final GoogleSignIn? _googleSignIn;
   final FirebaseFirestore _firestore;
@@ -189,10 +193,9 @@ class AuthService {
     }
 
     try {
-      final credential = await _auth.signInWithEmailAndPassword(
-        email: email,
-        password: password,
-      );
+      final credential = await _auth
+          .signInWithEmailAndPassword(email: email, password: password)
+          .timeout(_answerLimit);
 
       await _ensureUserDocument(credential.user!);
 
@@ -239,7 +242,7 @@ class AuthService {
     }
 
     try {
-      await _auth.sendPasswordResetEmail(email: email);
+      await _auth.sendPasswordResetEmail(email: email).timeout(_answerLimit);
     } on FirebaseAuthException catch (e) {
       if (e.code == 'user-not-found') return;
       throw _mapFirebaseAuthException(e);
