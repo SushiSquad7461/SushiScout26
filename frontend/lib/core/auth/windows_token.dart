@@ -27,6 +27,7 @@ Future<void> connectWithNewToken(
   FirebaseAuth auth,
   FirebaseFirestore firestore, {
   Duration retryDelay = const Duration(seconds: 5),
+  Duration tryLimit = const Duration(seconds: 15),
 }) async {
   final userId = auth.currentUser?.uid;
   if (userId == null) return;
@@ -40,7 +41,9 @@ Future<void> connectWithNewToken(
   while (!signedOut.isCompleted && auth.currentUser?.uid == userId) {
     try {
       await Future.any<void>([
-        auth.currentUser!.getIdToken(true),
+        // On a captive portal, a try can get no answer. Without a limit, the
+        // app stays offline after the network works again.
+        auth.currentUser!.getIdToken(true).timeout(tryLimit),
         signedOut.future,
       ]);
       break;

@@ -216,6 +216,59 @@ void main() {
       expect(state().currentTeamId, 'teamB');
     });
 
+    test('reloadProfile keeps a team that the person opens meanwhile', () async {
+      serverProfile(
+        currentTeamId: 'teamA',
+        memberships: {'teamA': 'admin', 'teamB': 'member'},
+      );
+      await open();
+
+      final slowRead = Completer<Team?>();
+      when(teamRepository.getTeam('teamA')).thenAnswer((_) => slowRead.future);
+      final reloaded = notifier().reloadProfile();
+      await pumpEventQueue();
+      await notifier().switchTeam('teamB');
+      slowRead.complete(team('teamA'));
+      await reloaded;
+      expect(state().currentTeamId, 'teamB');
+    });
+
+    // The team screen must not come back: a second tap makes a second team.
+    test('reloadProfile does not interrupt a create', () async {
+      serverProfile();
+      await open();
+
+      final created = Completer<Team>();
+      when(
+        teamRepository.createTeam(
+          name: anyNamed('name'),
+          createdBy: anyNamed('createdBy'),
+          isMasterTeam: anyNamed('isMasterTeam'),
+        ),
+      ).thenAnswer((_) => created.future);
+      tokenLists({'teamB': 'admin'});
+      final done = notifier().createTeam('B');
+      await notifier().reloadProfile();
+      expect(state().status, AuthStatus.loading);
+
+      serverProfile(currentTeamId: 'teamB', memberships: {'teamB': 'admin'});
+      created.complete(team('teamB'));
+      await done;
+      expect(state().currentTeamId, 'teamB');
+    });
+
+    test('reloadProfile keeps the app open if the read fails', () async {
+      serverProfile(currentTeamId: 'teamB', memberships: {'teamB': 'member'});
+      await open();
+      when(
+        authRepository.getCurrentUserProfile(),
+      ).thenAnswer((_) async => throw firestoreError('unavailable'));
+
+      await notifier().reloadProfile();
+      expect(state().status, AuthStatus.authenticated);
+      expect(state().currentTeamId, 'teamB');
+    });
+
     // A leave and a join at the same moment can store no active team.
     test('with no active team opens a team of the person', () async {
       serverProfile(memberships: {'teamB': 'member'});
@@ -1104,6 +1157,9 @@ void main() {
       await notifier().leaveTeam('teamA');
       expect(state().currentTeamId, 'teamC');
       expect(state().teamMemberships.keys, ['teamB', 'teamC']);
+      // On Windows, the old connection does not know teamC.
+      verify(authService.forceRefreshClaims(reconnect: true)).called(1);
+      verifyNever(authService.forceRefreshClaims(reconnect: false));
     });
 
     // The status is "needs a team" after the leave.

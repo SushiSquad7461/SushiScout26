@@ -87,18 +87,27 @@ class AuthNotifier extends Notifier<AuthState> {
   /// read then came from the device, and can be older than the last join.
   Future<void> reloadProfile() async {
     if (ref.read(authRepositoryProvider).currentUser == null) return;
-    await _loadUserProfile();
+    await _loadUserProfile(inBackground: true);
   }
 
-  Future<void> _loadUserProfile() async {
+  /// With [inBackground], the person can use the app during the load. A switch,
+  /// join, create, or leave that they do meanwhile wins over this answer.
+  Future<void> _loadUserProfile({bool inBackground = false}) async {
     _profileLoads++;
     final authRepo = ref.read(authRepositoryProvider);
     final firebaseUser = authRepo.currentUser;
+    final teamBefore = state.currentTeamId;
     // A late answer must not bring back a session that ended.
-    bool sessionEnded() => authRepo.currentUser?.uid != firebaseUser?.uid;
+    bool outdated() =>
+        authRepo.currentUser?.uid != firebaseUser?.uid ||
+        (inBackground &&
+            ((teamBefore != null && state.currentTeamId != teamBefore) ||
+                // A join or a create on the team screen. It loads the profile
+                // itself at the end.
+                (state.status == AuthStatus.loading && state.userId != null)));
     try {
       final profile = await authRepo.getCurrentUserProfile();
-      if (sessionEnded()) return;
+      if (outdated()) return;
 
       if (profile == null) {
         state = AuthState(
@@ -131,7 +140,7 @@ class AuthNotifier extends Notifier<AuthState> {
       }
       
       final team = await _readTeam(teamId);
-      if (sessionEnded()) return;
+      if (outdated()) return;
 
       state = AuthState(
         status: AuthStatus.authenticated,
@@ -146,7 +155,8 @@ class AuthNotifier extends Notifier<AuthState> {
       // Not awaited: this uses the network, and the app must open without it.
       unawaited(_refreshStaleClaims(profile.teamMemberships));
     } catch (e) {
-      if (sessionEnded()) return;
+      // The app already works, so keep it open.
+      if (outdated() || (inBackground && state.isAuthenticated)) return;
       state = AuthState(
         status: AuthStatus.error,
         errorMessage: userMessageFor(e),
@@ -404,6 +414,10 @@ class AuthNotifier extends Notifier<AuthState> {
     }
 
     final remaining = {...stored ?? state.teamMemberships}..remove(teamId);
+    // A join or a new role from another device. Firestore's connection does not
+    // know it yet.
+    final known = state.teamMemberships;
+    final gained = remaining.entries.any((e) => known[e.key] != e.value);
     if (state.currentTeamId != teamId) {
       state = state.copyWith(teamMemberships: remaining);
     } else {
@@ -422,7 +436,7 @@ class AuthNotifier extends Notifier<AuthState> {
     }
     // Not awaited: the old token names the team for up to an hour, but the
     // server refuses it, and a bad network must not keep the screen busy.
-    unawaited(_dropOldClaims());
+    unawaited(_dropOldClaims(reconnect: gained));
   }
 
   /// The profile on the server, or null if it does not answer in time.
@@ -438,9 +452,11 @@ class AuthNotifier extends Notifier<AuthState> {
     }
   }
 
-  Future<void> _dropOldClaims() async {
+  Future<void> _dropOldClaims({required bool reconnect}) async {
     try {
-      await ref.read(authServiceProvider).forceRefreshClaims(reconnect: false);
+      await ref
+          .read(authServiceProvider)
+          .forceRefreshClaims(reconnect: reconnect);
     } catch (e) {
       Loggers.auth.w('Token refresh without the team failed', error: e);
     }

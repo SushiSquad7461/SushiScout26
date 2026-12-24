@@ -56,6 +56,21 @@ void main() {
     expect(calls, ['disable', 'token', 'token', 'token', 'enable']);
   });
 
+  test('tries again if a try gets no answer', () async {
+    var tries = 0;
+    when(user.getIdToken(true)).thenAnswer((_) {
+      calls.add('token');
+      return ++tries < 2 ? Completer<String?>().future : Future.value('new');
+    });
+    await connectWithNewToken(
+      auth,
+      _Network(calls),
+      retryDelay: Duration.zero,
+      tryLimit: const Duration(milliseconds: 20),
+    ).timeout(const Duration(seconds: 5));
+    expect(calls, ['disable', 'token', 'token', 'enable']);
+  });
+
   // A password reset on a phone ends the session here. Each try then fails, and
   // the app said "offline" for ever.
   test('signs out if the server refuses the session', () async {
