@@ -361,6 +361,12 @@ class TestLeaveTeam(_MemberManagementCase):
                 self.assertEqual(stops, [])
                 self.assertNotEqual(self.db.docs, start)
 
+    def test_an_old_token_is_refused_after_a_leave(self):
+        """The app gets a new token, but another phone of the same person keeps
+        the old one for up to an hour. The rules check the marker."""
+        self.call('leave_team', 'bob', {'teamId': 'teamA'})
+        self.assertEqual(self.db.docs['teams/teamA/removedMembers/bob']['removedBy'], 'bob')
+
     def test_a_missing_team_is_refused(self):
         for team_id, error in ((None, 'INVALID_ARGUMENT'), ('gone', 'NOT_FOUND')):
             with self.subTest(team_id=team_id):
@@ -793,6 +799,36 @@ class TestDeleteTeam(_MemberManagementCase):
                 {'inviteCode': 'OLDCODE1'})):
             self.call('delete_team', 'alice', self.DATA)
         self.assertEqual(self.claims['carol'], {})
+
+    def test_a_person_who_joins_during_the_delete_is_removed_too(self):
+        """Their join passed the check of the code just before it was cleared,
+        and commits after the other members are gone."""
+        self.claims['carol'] = {}
+
+        def late_join():
+            self.db.docs['teams/teamA/members/carol'] = {'role': 'member'}
+            self.db.docs['users/carol'] = {'currentTeamId': 'teamA', 'teamMemberships': {'teamA': 'member'}}
+            self.db.docs['teams/teamA']['memberCount'] += 1
+            self.claims['carol'] = {'teamA': 'member'}
+        for helper in ('_delete_team_data', '_user_without_team'):
+            with self.subTest(during=helper):
+                self.setUp()
+                with self.during(helper, late_join):
+                    self.call('delete_team', 'alice', self.DATA)
+                self.assertEqual(self.of_team_a(), set())
+                self.assertEqual(self.claims['carol'], {})
+                self.assertEqual(self.db.docs['users/carol']['teamMemberships'], {})
+                self.assertIn('teams/teamA/removedMembers/carol', self.db.docs)
+
+    def test_a_transfer_during_the_delete_does_not_stop_a_second_try(self):
+        def fail(*_):
+            self.db.docs['teams/teamA']['ownerId'] = 'bob'
+            raise ServiceUnavailable('blip')
+        with patch('main._delete_team_data', side_effect=fail), \
+                self.assertRaises(ServiceUnavailable):
+            self.call('delete_team', 'alice', self.DATA)
+        self.call('delete_team', 'alice', self.DATA)
+        self.assertEqual(self.of_team_a(), set())
 
     def test_a_transfer_at_the_same_moment_wins(self):
         with self.during('_require_admin_of_team', lambda: self.call(

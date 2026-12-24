@@ -204,7 +204,12 @@ match list and the connection-status widgets share this subscription.
      upload reports that nobody can see.
   3. It deletes the reports and the events.
   4. It removes the owner and the team document in one commit. If a step
-     before that fails, the owner still has the team and can try again.
+     before that fails, the owner still has the team and can try again. If
+     somebody joined during the delete, it starts at step 2 again.
+
+  An empty `inviteCode` means that a delete runs. `set_team_sheet` refuses such
+  a team. An export reads the sheet id again after it loads the reports
+  (`_sheet_changed`). Both keep the rows in the sheet.
 - `list_team_members` — an admin-only callable that returns the names,
   email addresses, and roles of a team's members. Do not open it to plain
   members, because it returns email addresses.
@@ -487,13 +492,13 @@ or fewer.
 ## Testing
 
 - Run `flutter test` from `frontend/` to run the full Dart suite
-  (currently 876 tests). The repository tests use `fake_cloud_firestore`.
+  (currently 831 tests). The repository tests use `fake_cloud_firestore`.
 - `flutter test` skips `test/core/web_error_text_web_test.dart`, because it
   needs a browser. CI runs it. To run it yourself, use this command from
   `frontend/`: `dart run test:test -p chrome
   test/core/web_error_text_web_test.dart`.
 - Run `./venv/bin/python -m pytest tests/` from `functions/` to run the
-  Python suite (currently 271 tests). Twenty of these tests need the
+  Python suite (currently 289 tests). Twenty-two of these tests need the
   Firestore emulator, and pytest skips them without it. They make calls
   overlap, which the in-memory fakes cannot do. CI runs them in the
   `firestore-rules-test` job. After you change a membership callable or the

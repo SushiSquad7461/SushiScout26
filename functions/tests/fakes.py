@@ -59,10 +59,13 @@ class FakeDocument:
     def collection(self, name):
         return FakeQuery(self.db, f'{self.path}/{name}')
 
-    def get(self):
+    def get(self, transaction=None):
         with self.db.lock:
-            return FakeSnapshot(
+            found = FakeSnapshot(
                 self, self.db.docs.get(self.path), self.db.update_time(self.path))
+        if transaction is not None:
+            transaction.reads.append((lambda: [self.get()], _fingerprint([found])))
+        return found
 
     def _write(self, kind, *args, **kwargs):
         batch = self.db.batch()
@@ -98,6 +101,10 @@ class FakeQuery:
     def limit(self, count):
         return FakeQuery(self.db, self.path, self.filters, count)
 
+    def select(self, fields):
+        assert not list(fields), 'the fake selects no fields, only the ids'
+        return self
+
     def get(self, transaction=None):
         with self.db.lock:
             found = [
@@ -107,7 +114,7 @@ class FakeQuery:
                 and all(f in data and data[f] == v for f, v in self.filters)
             ][:self.count]
         if transaction is not None:
-            transaction.reads.append((self, _fingerprint(found)))
+            transaction.reads.append((self.get, _fingerprint(found)))
         return found
 
     def stream(self):
@@ -207,7 +214,7 @@ class FakeTransaction(FakeBatch):
 
     def commit(self):
         with self.db.lock:
-            if any(_fingerprint(query.get()) != found for query, found in self.reads):
+            if any(_fingerprint(read()) != found for read, found in self.reads):
                 return False
             super().commit()
             return True

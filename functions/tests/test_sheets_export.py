@@ -681,9 +681,31 @@ class TestLease(ExportTestCase):
 
     def test_a_failed_settings_read_is_not_taken_for_no_sheet(self):
         with patch.object(main, '_get_team_sheet_id',
-                          side_effect=[ServiceUnavailable('blip'), BOOK]):
+                          side_effect=[ServiceUnavailable('blip'), BOOK, BOOK]):
             self.export(self.save())
 
+        self.assertEqual(self.summary(), [(1, 254, '')])
+
+    def test_an_export_that_waits_does_not_delete_the_rows_of_a_deleted_team(self):
+        """delete_team disconnects the sheet and then deletes the reports. An
+        export that read the sheet id before that finds no report."""
+        self.export(self.save(1, 254))
+        event = self.save(1, 254, comments='edited')
+        load = main._load_reports
+
+        def delete_team_first(ids):
+            self.db.collection('teamSettings').document(TEAM).delete()
+            self.db.collection('matches').document(f'{EVENT}_qm1_254').delete()
+            return load(ids)
+        with patch.object(main, '_load_reports', delete_team_first):
+            self.export(event)
+        self.assertEqual(self.summary(), [(1, 254, '')])
+
+        # The same for a backfill, also for the reports that wait for it.
+        self.db.collection('teamSettings').document(TEAM).set({'googleSheetId': BOOK})
+        self._lease_doc().set({'pending': {f'{EVENT}_qm1_254': 'waits'}})
+        with patch.object(main, '_load_reports', delete_team_first):
+            self.backfill()
         self.assertEqual(self.summary(), [(1, 254, '')])
 
     def test_two_events_with_one_tab_keep_each_others_rows(self):

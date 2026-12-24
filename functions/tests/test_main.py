@@ -214,6 +214,7 @@ class TestSetTeamSheet(unittest.TestCase):
 
     def setUp(self):
         self.db = FakeFirestore({
+            'teams/t1': {'ownerId': 'u1', 'inviteCode': 'CODE1234'},
             'teams/t1/members/u1': {'role': 'admin'},
             'teamSettings/t1': {'defaultEventCode': 'waore'},
         })
@@ -284,6 +285,19 @@ class TestSetTeamSheet(unittest.TestCase):
         self.db.transaction = lambda: ours
         self.before['teamSettings/t2'] = {'googleSheetId': self.SHEET}
         self._refused('ALREADY_EXISTS')
+
+    def test_a_team_that_is_being_deleted_cannot_connect_a_sheet(self):
+        """delete_team disconnects the sheet first, so that its rows stay. A
+        sheet that comes back would lose the row of each deleted report. After
+        the delete, no other team could use that sheet."""
+        for team in ({'ownerId': 'u1', 'inviteCode': ''}, None):
+            with self.subTest(team=team):
+                if team:
+                    self.db.docs['teams/t1'] = team
+                else:
+                    self.db.docs.pop('teams/t1')
+                self.before = copy.deepcopy(self.db.docs)
+                self.assertIn('deleted', self._refused('FAILED_PRECONDITION'))
 
     def test_a_team_can_connect_its_own_sheet_again(self):
         self._call()

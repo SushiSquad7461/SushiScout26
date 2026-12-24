@@ -303,6 +303,18 @@ def _export_in_lease(spreadsheet_id: str, tab: str, export, *, budget: float,
                 logger.warn(f"Could not release the lease on tab {tab}: {e}")
 
 
+_NOTHING_EXPORTED = {'synced': 0, 'failed': 0, 'removed': 0}
+
+
+def _sheet_changed(team_id: str, spreadsheet_id: str) -> bool:
+    """True if the team disconnected the sheet while an export waited.
+
+    Call this after you load the reports. delete_team disconnects the sheet
+    first and then deletes the reports, so an export that finds no report also
+    finds no sheet. Without this check, it would delete the rows."""
+    return _get_team_sheet_id(team_id) != spreadsheet_id
+
+
 def sync_report_to_sheets(event_id: str, report_id: str, report_data: dict) -> None:
     """Bring a report's row in its team's spreadsheet up to date.
 
@@ -325,8 +337,11 @@ def sync_report_to_sheets(event_id: str, report_id: str, report_data: dict) -> N
     tab = _event_tab_name(event_id, team_id)
 
     def export(report_ids, check):
+        docs = _load_reports(report_ids)
+        if _sheet_changed(team_id, spreadsheet_id):
+            return _NOTHING_EXPORTED
         return _export_documents(
-            spreadsheet_id, tab, event_id, team_id, _load_reports(report_ids), check)
+            spreadsheet_id, tab, event_id, team_id, docs, check)
 
     try:
         result = _export_in_lease(
@@ -714,6 +729,10 @@ def leave_team(req: https_fn.CallableRequest) -> dict:
         batch.delete(member_ref, option=db.write_option(
             last_update_time=member_snap.update_time))
         batch.update(team_ref, {'memberCount': firestore.Increment(-1)})
+        # Another phone of this person keeps its old token for up to an hour. The
+        # rules refuse it because of this marker. join_team deletes the marker.
+        batch.set(team_ref.collection('removedMembers').document(uid),
+                  {'removedAt': firestore.SERVER_TIMESTAMP, 'removedBy': uid})
         batch.set(user_ref, user_update, merge=True)
         batch.commit()
         return user_update['currentTeamId']
@@ -1080,7 +1099,8 @@ def transfer_team_ownership(req: https_fn.CallableRequest) -> dict:
 def _delete_team_data(db, team_id: str) -> None:
     """Delete every report and event of a team."""
     for name in ('matches', 'events'):
-        query = db.collection(name).where('teamId', '==', team_id).limit(400)
+        # Only the ids: 400 full reports can need more memory than we have.
+        query = db.collection(name).where('teamId', '==', team_id).select([]).limit(400)
         while docs := list(query.get()):
             batch = db.batch()
             for doc in docs:
@@ -1111,7 +1131,9 @@ def delete_team(req: https_fn.CallableRequest) -> dict:
         on_match_written, which would delete its row from a connected sheet."""
         team_snap = team_ref.get()
         team = team_snap.to_dict() or {}
-        if _team_owner(team) != uid:
+        # `deletedBy` lets the owner finish, even if they transferred the team
+        # while the first call was running.
+        if uid not in (_team_owner(team), team.get('deletedBy')):
             raise https_fn.HttpsError(
                 https_fn.FunctionsErrorCode.PERMISSION_DENIED,
                 "Only the team owner can do that")
@@ -1120,7 +1142,8 @@ def delete_team(req: https_fn.CallableRequest) -> dict:
                 https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
                 "That is not the number of this team")
         batch = db.batch()
-        batch.update(team_ref, {'inviteCode': '', 'updatedAt': firestore.SERVER_TIMESTAMP},
+        batch.update(team_ref, {'inviteCode': '', 'deletedBy': uid,
+                                'updatedAt': firestore.SERVER_TIMESTAMP},
                      option=db.write_option(last_update_time=team_snap.update_time))
         batch.delete(settings_ref)
         batch.commit()
@@ -1139,18 +1162,28 @@ def delete_team(req: https_fn.CallableRequest) -> dict:
         remove(batch, user_id)
         batch.commit()
 
-    def finish() -> None:
+    def finish() -> bool:
+        """Remove the owner and the team. False if somebody joined meanwhile:
+        nobody could take that person out of a team that is gone."""
+        # Before the members. Each join changes the team document, so a join
+        # after this read makes the commit fail.
+        team_snap = team_ref.get()
+        if not team_snap.exists:
+            return True  # a double tap was faster
+        if any(doc.id != uid for doc in members.get()):
+            return False
         batch = db.batch()
         remove(batch, uid)
         batch.delete(settings_ref)
-        batch.delete(team_ref)
+        batch.delete(team_ref, option=db.write_option(
+            last_update_time=team_snap.update_time))
         batch.commit()
+        return True
 
     _retry_on_conflict(close)
-
-    # Again until the list is empty: a join can commit just after `close`.
-    while others := [doc.id for doc in members.get() if doc.id != uid]:
-        for user_id in others:
+    finished = False
+    while not finished:
+        for user_id in [doc.id for doc in members.get() if doc.id != uid]:
             # The claim first, as in remove_team_member. If this fails, the
             # person is still in the list, and the next call finds them.
             remaining = _user_memberships(db, user_id)
@@ -1158,9 +1191,8 @@ def delete_team(req: https_fn.CallableRequest) -> dict:
             _set_team_claims(user_id, remaining)
             _retry_on_conflict(lambda: remove_other(user_id))
             _sync_team_claims(db, user_id)
-
-    _delete_team_data(db, team_id)
-    _retry_on_conflict(finish)
+        _delete_team_data(db, team_id)
+        finished = _retry_on_conflict(finish)
     _sync_team_claims(db, uid)
     # A phone of the owner could still upload until `finish`.
     _delete_team_data(db, team_id)
@@ -1176,11 +1208,19 @@ def _claim_sheet_for_team(db, team_id: str, sheet_id: str) -> bool:
     probe proves only that WE can write to a sheet, not that the caller owns
     it. Uniqueness stops an admin of one team from exporting into another
     team's connected sheet. The check and the write share one transaction, so
-    two teams cannot claim the same sheet at the same moment."""
+    two teams cannot claim the same sheet at the same moment.
+
+    Refuses a team that delete_team closed. With the sheet connected again, each
+    deleted report would lose its row, and no other team could use that sheet."""
     settings = db.collection('teamSettings')
 
     @firestore.transactional
     def claim(transaction) -> bool:
+        team = db.collection('teams').document(team_id).get(transaction=transaction)
+        if not (team.to_dict() or {}).get('inviteCode'):
+            raise https_fn.HttpsError(
+                https_fn.FunctionsErrorCode.FAILED_PRECONDITION,
+                "This team is being deleted")
         holders = settings.where('googleSheetId', '==', sheet_id).get(
             transaction=transaction)
         if any(doc.id != team_id for doc in holders):
@@ -1379,6 +1419,8 @@ def backfill_event_to_sheets(req: https_fn.CallableRequest) -> dict:
             # A waiting report can be deleted already, so the query misses it.
             # Its row must still go, because this export clears its mark.
             docs = {**_load_reports([i for i in waiting if i not in docs]), **docs}
+            if _sheet_changed(event_team_id, spreadsheet_id):
+                return _NOTHING_EXPORTED
             return _export_documents(
                 spreadsheet_id, tab, event_id, event_team_id, docs, check)
 

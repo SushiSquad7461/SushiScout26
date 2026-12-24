@@ -197,6 +197,20 @@ class TestMembershipOnEmulator(unittest.TestCase):
             self.assertEqual(teams, {}, uid)
             self.assertFalse(self.db.collection('users').document(uid).get().get('teamMemberships'), uid)
 
+    def test_nobody_is_left_in_a_team_that_was_deleted(self):
+        """With few members the delete is fast, so a join can land inside it."""
+        for _ in range(25):
+            self.team_id, self.code = uuid.uuid4().hex, uuid.uuid4().hex[:8].upper()
+            self.team = self.db.collection('teams').document(self.team_id)
+            self.seed(alice='admin')
+            results = self.at_once(
+                ('delete_team', 'alice', {'teamId': self.team_id, 'name': '254'}),
+                *[('join_team', f'scout{i}', {'inviteCode': self.code}) for i in range(4)])
+            self.assertTrue(all(r == 'ok' or isinstance(r, Code) for r in results), results)
+            if results[0] == 'ok':
+                self.assertEqual([m.id for m in self.team.collection('members').get()], [])
+                self.assertFalse(self.team.get().exists)
+
     def test_promote_and_remove_at_once_agree(self):
         self.seed(alice='admin', bob='member')
         promoted, removed = self.at_once(
@@ -213,6 +227,8 @@ class TestMembershipOnEmulator(unittest.TestCase):
         into "try again"."""
         for _ in range(3):
             sheet, teams = uuid.uuid4().hex, [f'{n}-{uuid.uuid4().hex}' for n in range(4)]
+            for team in teams:
+                self.db.collection('teams').document(team).set({'inviteCode': 'CODE1234'})
             start, results = threading.Barrier(len(teams)), {}
 
             def connect(team):
