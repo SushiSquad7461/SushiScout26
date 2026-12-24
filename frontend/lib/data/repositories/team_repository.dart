@@ -61,14 +61,10 @@ class TeamRepository {
     }
   }
 
-  /// Leaves a team via the server-side `leave_team` callable.
-  ///
-  /// Waits for the uploads first. After the leave, the server refuses each
-  /// report that this person saved offline, and the only copy is lost.
-  Future<void> leaveTeam({
-    required String teamId,
-    required String userId,
-  }) async {
+  /// Waits until every saved report has arrived. Call this before a leave: the
+  /// server then refuses each report that this person saved offline, and the
+  /// only copy is lost.
+  Future<void> waitForUploads() async {
     try {
       await _firestore.waitForPendingWrites().timeout(
         const Duration(seconds: 10),
@@ -79,6 +75,13 @@ class TeamRepository {
         'wait for the upload, then leave the team.',
       );
     }
+  }
+
+  /// Leaves a team via the server-side `leave_team` callable.
+  Future<void> leaveTeam({
+    required String teamId,
+    required String userId,
+  }) async {
     try {
       final callable = _functions.httpsCallable('leave_team');
       await traced(

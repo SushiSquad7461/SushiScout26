@@ -21,7 +21,27 @@ class MatchDetailsScreen extends ConsumerWidget {
   /// the scouting wizard pre-loaded with this match. On a successful save,
   /// pops this screen too — it holds a frozen snapshot of `match`, so
   /// leaving it up would show stale data until the matches list catches up.
+  ///
+  /// The event read can take 5 s. A second tap in that time opened a second
+  /// form over the first one.
   Future<void> _openEditForm(BuildContext context, WidgetRef ref) async {
+    if (_openingForm) return;
+    _openingForm = true;
+    try {
+      await _readEventAndOpenForm(context, ref);
+    } finally {
+      _openingForm = false;
+    }
+  }
+
+  // Static, because this widget has no state. Only one of these screens is in
+  // front at a time.
+  static bool _openingForm = false;
+
+  Future<void> _readEventAndOpenForm(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
     // A pre-migration match can carry an empty eventId (see CLAUDE.md's
     // composite-id note). Both the event read below and updateMatch's own
     // read would target the invalid doc id `events/`, so fail loudly here
@@ -79,6 +99,7 @@ class MatchDetailsScreen extends ConsumerWidget {
       );
       return;
     }
+    _openingForm = false; // from here on, the form covers this screen
     final updated = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (context) =>
@@ -334,10 +355,7 @@ class MatchDetailsScreen extends ConsumerWidget {
         accentColor: allianceColor,
         children: [
           _DataRow(label: "Fuel Scored", value: "${match.autoFuel}"),
-          _DataRow(
-            label: "L1 Hang",
-            value: match.autoTowerL1 ? "Yes" : "No",
-          ),
+          _DataRow(label: "L1 Hang", value: match.autoTowerL1 ? "Yes" : "No"),
         ],
       ),
       const SizedBox(height: AppTheme.spacingMd),
@@ -473,9 +491,7 @@ class MatchDetailsScreen extends ConsumerWidget {
       _SectionCard(
         title: "endgame",
         accentColor: allianceColor,
-        children: [
-          _DataRow(label: "Park", value: yesNo(match.park)),
-        ],
+        children: [_DataRow(label: "Park", value: yesNo(match.park))],
       ),
       ..._buildPerformance(
         allianceColor,

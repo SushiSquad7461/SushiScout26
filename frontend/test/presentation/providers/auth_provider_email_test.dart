@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,6 +14,17 @@ import 'package:mockito/mockito.dart';
 import 'auth_provider_email_test.mocks.dart';
 
 class _Credential extends Fake implements UserCredential {}
+
+class _User extends Fake implements User {
+  @override
+  String get uid => 'alice';
+  @override
+  String? get email => 'alice@example.com';
+  @override
+  String? get displayName => 'Alice';
+  @override
+  String? get photoURL => null;
+}
 
 @GenerateNiceMocks([MockSpec<AuthService>(), MockSpec<AuthRepository>()])
 void main() {
@@ -71,6 +84,25 @@ void main() {
       ).thenAnswer((_) async => null);
       await notifier().signInWithEmailAndPassword('test@example.com', 'x');
       expect(state().status, AuthStatus.needsTeamSelection);
+    });
+
+    // The auth event already loaded the profile, and the person taps "create
+    // team" before the sign-in ends. A second load would show the form again.
+    test('a sign-in with an auth event loads the profile once', () async {
+      final user = _User();
+      final users = StreamController<User?>();
+      addTearDown(users.close);
+      when(mockAuthRepository.authStateChanges).thenAnswer((_) => users.stream);
+      when(
+        mockAuthRepository.getCurrentUserProfile(),
+      ).thenAnswer((_) async => null);
+      serviceAnswers(() async {
+        users.add(user);
+        await pumpEventQueue();
+        return _Credential();
+      });
+      await notifier().signInWithEmailAndPassword('test@example.com', 'x');
+      verify(mockAuthRepository.getCurrentUserProfile()).called(1);
     });
 
     test('a refusal shows its message and stops the spinner', () async {

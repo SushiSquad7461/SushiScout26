@@ -541,6 +541,17 @@ void _formTests(_Form form) {
     });
   });
 
+  // The keyboard would cover "next" at the bottom of the screen.
+  testWidgets('the keyboard stays closed after "keep editing"', (tester) async {
+    final driver = _FormDriver(tester, form);
+    await driver.open();
+    await driver.enter('match #', '12');
+    expect(tester.testTextInput.isVisible, isTrue);
+    await driver.pressBack();
+    await driver.tap(find.text('keep editing'));
+    expect(tester.testTextInput.isVisible, isFalse);
+  });
+
   group('saving', () {
     // A slow switch or join can end while the form is open. With the new team
     // and the old event, the server refuses the report, and it is lost.

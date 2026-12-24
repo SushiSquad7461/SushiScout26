@@ -124,27 +124,26 @@ void main() {
       expect(functions.calls.single.$2, {'teamId': 'teamA'});
     });
 
-    // After the leave, the server refuses each report that still waits, and the
-    // scout loses it.
-    test('leaveTeam waits until every saved report has arrived', () async {
+    test('waitForUploads ends when every saved report has arrived', () async {
       final uploads = Completer<void>();
       firestore.uploads = uploads.future;
-      final leaving = repo.leaveTeam(teamId: 'teamA', userId: 'kim');
+      var done = false;
+      unawaited(repo.waitForUploads().then((_) => done = true));
       await pumpEventQueue();
-      expect(functions.calls, isEmpty);
+      expect(done, isFalse);
 
       uploads.complete();
-      await leaving;
-      expect(functions.calls, hasLength(1));
+      await pumpEventQueue();
+      expect(done, isTrue);
     });
 
     // testWidgets has a fake clock.
-    testWidgets('leaveTeam does not leave if the reports cannot arrive', (
+    testWidgets('waitForUploads fails if the reports cannot arrive', (
       tester,
     ) async {
       firestore.uploads = Completer<void>().future;
       final refused = expectLater(
-        repo.leaveTeam(teamId: 'teamA', userId: 'kim'),
+        repo.waitForUploads(),
         throwsMessage(
           'Some reports are still waiting to upload. Connect to the internet, '
           'wait for the upload, then leave the team.',
@@ -152,7 +151,6 @@ void main() {
       );
       await tester.pump(const Duration(seconds: 10));
       await refused;
-      expect(functions.calls, isEmpty);
     });
 
     // A big team takes longer than the 60 second default.

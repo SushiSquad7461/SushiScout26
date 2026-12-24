@@ -9,7 +9,9 @@ import '../../core/auth/auth_exceptions.dart';
 import '../../core/auth/claims_refresher.dart';
 import '../../core/logger.dart';
 import '../../data/models/team.dart';
+import '../../data/models/user_profile.dart';
 import '../../data/repositories/auth_repository.dart';
+import '../../data/repositories/rejected_writes.dart';
 import '../../data/repositories/team_repository.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
@@ -82,6 +84,7 @@ class AuthNotifier extends Notifier<AuthState> {
   }
 
   Future<void> _loadUserProfile() async {
+    _profileLoads++;
     final authRepo = ref.read(authRepositoryProvider);
     final firebaseUser = authRepo.currentUser;
     // A late answer must not bring back a session that ended.
@@ -177,20 +180,27 @@ class AuthNotifier extends Notifier<AuthState> {
     }
   }
 
+  /// Counts the starts of [_loadUserProfile].
+  int _profileLoads = 0;
+
   /// Firebase sends no event if the same person signs in again. That happens
   /// when the first sign-in worked but the profile could not load. The app then
   /// showed the loading screen for ever.
-  Future<void> _loadIfNoAuthEvent() async {
-    if (state.status == AuthStatus.loading) await _loadUserProfile();
+  ///
+  /// Not a check of the status: after the event, the person can already create
+  /// a team, and that shows "loading" too.
+  Future<void> _loadIfNoAuthEvent(int loadsBefore) async {
+    if (_profileLoads == loadsBefore) await _loadUserProfile();
   }
 
   Future<void> signInWithGoogle() async {
+    final loadsBefore = _profileLoads;
     state = state.copyWith(status: AuthStatus.loading);
     
     try {
       final authRepo = ref.read(authRepositoryProvider);
       await authRepo.signInWithGoogle();
-      await _loadIfNoAuthEvent();
+      await _loadIfNoAuthEvent(loadsBefore);
     } on AuthException catch (e) {
       state = AuthState(
         status: AuthStatus.error,
@@ -205,6 +215,7 @@ class AuthNotifier extends Notifier<AuthState> {
   }
 
   Future<void> signInWithEmailAndPassword(String email, String password) async {
+    final loadsBefore = _profileLoads;
     state = state.copyWith(status: AuthStatus.loading);
 
     try {
@@ -213,7 +224,7 @@ class AuthNotifier extends Notifier<AuthState> {
         email: email,
         password: password,
       );
-      await _loadIfNoAuthEvent();
+      await _loadIfNoAuthEvent(loadsBefore);
     } on AuthException catch (e) {
       state = AuthState(
         status: AuthStatus.error,
@@ -334,49 +345,90 @@ class AuthNotifier extends Notifier<AuthState> {
 
   /// Leaves a team from the settings sheet. See [joinTeamInApp] for why this
   /// never sets a loading or error status: it throws, and then nothing changed.
-  Future<void> leaveTeam(String teamId) async {
-    final userId = state.userId;
-    if (userId == null) return;
-
-    await ref
-        .read(teamRepositoryProvider)
-        .leaveTeam(teamId: teamId, userId: userId);
-    await _closeTeam(teamId, userId);
-  }
+  Future<void> leaveTeam(String teamId) => _closeTeam(teamId, (userId) async {
+    final teamRepo = ref.read(teamRepositoryProvider);
+    final refused = ref.read(rejectedWritesProvider).length;
+    await teamRepo.waitForUploads();
+    if (ref.read(rejectedWritesProvider).length > refused) {
+      throw const AuthException(
+        'A report was not saved. Tap "Try again" on the dashboard before you '
+        'leave the team.',
+      );
+    }
+    await teamRepo.leaveTeam(teamId: teamId, userId: userId);
+  });
 
   /// Deletes a team that this person owns. Works like [leaveTeam] after that.
   /// The server compares [typedNumber] with the team number again.
-  Future<void> deleteTeam(String teamId, {required String typedNumber}) async {
+  Future<void> deleteTeam(String teamId, {required String typedNumber}) =>
+      _closeTeam(
+        teamId,
+        (_) => ref
+            .read(teamRepositoryProvider)
+            .deleteTeam(teamId: teamId, typedNumber: typedNumber),
+      );
+
+  /// Runs [close], which takes this person out of a team on the server. Then
+  /// opens another of their teams, or asks for one if there is none.
+  Future<void> _closeTeam(
+    String teamId,
+    Future<void> Function(String userId) close,
+  ) async {
     final userId = state.userId;
     if (userId == null) return;
 
-    await ref
-        .read(teamRepositoryProvider)
-        .deleteTeam(teamId: teamId, typedNumber: typedNumber);
-    await _closeTeam(teamId, userId);
-  }
-
-  /// The server took [userId] out of the team. Opens another of their teams, or
-  /// asks for one if there is none.
-  Future<void> _closeTeam(String teamId, String userId) async {
+    (Object, StackTrace)? failure;
+    try {
+      await close(userId);
+    } catch (e, stackTrace) {
+      failure = (e, stackTrace);
+    }
+    final profile = await _readProfile();
     if (state.userId != userId) return;
 
-    final remaining = {...state.teamMemberships}..remove(teamId);
+    // The answer of the server can get lost after it did the work. The profile
+    // then shows that this person is out.
+    final stored = profile?.teamMemberships;
+    if (failure != null && (stored == null || stored.containsKey(teamId))) {
+      Error.throwWithStackTrace(failure.$1, failure.$2);
+    }
+
+    final remaining = {...stored ?? state.teamMemberships}..remove(teamId);
     if (state.currentTeamId != teamId) {
       state = state.copyWith(teamMemberships: remaining);
     } else {
-      // At once, because the server now refuses the lists of the old team.
-      final next = remaining.keys.firstOrNull;
+      // The server chose the next team. Without an answer, choose one here.
+      final chosen = profile?.currentTeamId;
+      final next = remaining.containsKey(chosen)
+          ? chosen
+          : remaining.keys.firstOrNull;
       state = state.copyWith(
         status: next == null ? AuthStatus.needsTeamSelection : null,
         currentTeamId: next,
         teamMemberships: remaining,
         isMasterTeamMember: false,
       );
-      if (next != null) _storeActiveTeam(next);
+      if (next != null && next != chosen) _storeActiveTeam(next);
     }
+    // Not awaited: the old token names the team for up to an hour, but the
+    // server refuses it, and a bad network must not keep the screen busy.
+    unawaited(_dropOldClaims());
+  }
 
-    // The old token still names the team for up to an hour.
+  /// The stored profile, or null if the server does not answer in time.
+  Future<UserProfile?> _readProfile() async {
+    try {
+      return await ref
+          .read(authRepositoryProvider)
+          .getCurrentUserProfile()
+          .timeout(const Duration(seconds: 5));
+    } catch (e) {
+      Loggers.auth.w('Could not read the profile', error: e);
+      return null;
+    }
+  }
+
+  Future<void> _dropOldClaims() async {
     try {
       await ref.read(authServiceProvider).forceRefreshClaims();
     } catch (e) {
@@ -412,6 +464,9 @@ class AuthNotifier extends Notifier<AuthState> {
     _switchingTo = null;
 
     state = state.copyWith(
+      // A leave of the last team can end while a join runs, and the status is
+      // then "needs a team".
+      status: AuthStatus.authenticated,
       currentTeamId: teamId,
       isMasterTeamMember: team?.isMasterTeam ?? false,
     );

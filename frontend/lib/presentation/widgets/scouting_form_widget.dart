@@ -245,7 +245,9 @@ class _DiedTimeDialogState extends State<_DiedTimeDialog> {
   InputDecoration _decoration(String label, TextEditingController field) =>
       InputDecoration(
         labelText: label,
-        errorText: _showErrors && _number(field) == null ? 'numbers only' : null,
+        errorText: _showErrors && _number(field) == null
+            ? 'numbers only'
+            : null,
       );
 
   @override
@@ -416,6 +418,10 @@ mixin WizardStepMixin<T extends ScoutingFormWidget> on ConsumerState<T> {
   }
 }
 
+/// Takes the focus from a text field. Call this before a dialog: when it closes,
+/// Flutter gives the focus back, and the keyboard opens over the "next" button.
+void _hideKeyboard() => FocusManager.instance.primaryFocus?.unfocus();
+
 /// Asks before the scout leaves the form and loses what they entered.
 mixin UnsavedInputMixin<T extends ScoutingFormWidget> on WizardStepMixin<T> {
   late final List<Object?> _inputAtStart;
@@ -454,6 +460,7 @@ mixin UnsavedInputMixin<T extends ScoutingFormWidget> on WizardStepMixin<T> {
 
   Future<void> _leave() => runStep(() async {
     if (_inputChanged) {
+      _hideKeyboard();
       final discard = await showDialog<bool>(
         context: context,
         builder: (_) => _DiscardDialog(isEdit: widget.existingMatch != null),
@@ -556,6 +563,7 @@ mixin DuplicateReportMixin<T extends ScoutingFormWidget> on ConsumerState<T> {
       if (unasked.isEmpty) return true;
 
       final duplicate = unasked.first;
+      _hideKeyboard();
       final replace = await showDialog<bool>(
         context: context,
         builder: (_) => _DuplicateReportDialog(existing: duplicate),

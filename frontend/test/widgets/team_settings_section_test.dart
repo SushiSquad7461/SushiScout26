@@ -261,9 +261,9 @@ void main() {
       Map<String, String>? memberships,
     }) async {
       await grow(tester);
-      when(mockTeamRepository.getUserTeams('alice')).thenAnswer(
-        (_) async => [team('teamA'), team('teamB').ownedBy('kim')],
-      );
+      when(
+        mockTeamRepository.getUserTeams('alice'),
+      ).thenAnswer((_) async => [team('teamA'), team('teamB').ownedBy('kim')]);
       final c = authedContainer(current: current);
       if (memberships != null) {
         c.read(authProvider.notifier).state = c
@@ -373,13 +373,43 @@ void main() {
       await tester.tap(leave);
       await tester.pumpAndSettle();
       await tester.tap(confirm);
-      await tester.pumpAndSettle();
+      // Not pumpAndSettle: the progress dialog never settles.
+      await tester.pump(const Duration(seconds: 1));
 
       final busy = find.widgetWithText(TextButton, 'leaving…');
       expect(tester.widget<TextButton>(busy).onPressed, isNull);
       answer.complete();
       await tester.pumpAndSettle();
       verifyLeft(1);
+    });
+
+    // A report for the old team would be refused, and the scout loses it.
+    testWidgets('nothing else can start until the server answers', (
+      tester,
+    ) async {
+      final answer = Completer<void>();
+      when(
+        mockTeamRepository.leaveTeam(
+          teamId: anyNamed('teamId'),
+          userId: anyNamed('userId'),
+        ),
+      ).thenAnswer((_) => answer.future);
+      await open(tester);
+      await tester.tap(leave);
+      await tester.pumpAndSettle();
+      await tester.tap(confirm);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.textContaining('take a moment'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.textContaining('take a moment'), findsOneWidget);
+
+      answer.complete();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('take a moment'), findsNothing);
+      expect(find.byType(TeamSettingsSection), findsOneWidget);
     });
 
     // The app holds the only copy of a save that the server refused.
@@ -465,11 +495,7 @@ void main() {
       });
 
       testWidgets('closes the settings after the last team', (tester) async {
-        await open(
-          tester,
-          current: 'teamA',
-          memberships: {'teamA': 'admin'},
-        );
+        await open(tester, current: 'teamA', memberships: {'teamA': 'admin'});
         await tester.tap(delete);
         await tester.pumpAndSettle();
         await tester.enterText(number, 'Team teamA');
@@ -893,9 +919,9 @@ void main() {
       String owner = 'alice',
       String code = 'OLDCODE1',
     }) {
-      when(mockTeamRepository.getUserTeams('alice')).thenAnswer(
-        (_) async => [team('teamA', code: code).ownedBy(owner)],
-      );
+      when(
+        mockTeamRepository.getUserTeams('alice'),
+      ).thenAnswer((_) async => [team('teamA', code: code).ownedBy(owner)]);
       when(
         mockTeamRepository.listMembers('teamA'),
       ).thenAnswer((_) async => members);

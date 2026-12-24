@@ -10,6 +10,7 @@ import 'package:frontend/data/models/event.dart';
 import 'package:frontend/data/models/match_report.dart';
 import 'package:frontend/data/repositories/firestore_repository.dart';
 import 'package:frontend/data/repositories/providers.dart';
+import 'package:frontend/presentation/screens/frc_rebuilt_form.dart';
 import 'package:frontend/presentation/screens/ftc_biobuzz_form.dart';
 import 'package:frontend/presentation/screens/match_details.dart';
 import 'package:frontend/presentation/theme/app_theme.dart';
@@ -145,6 +146,26 @@ void main() {
 
   // The match list fills the cache, not the events, so an event can be missing
   // offline. The scout must still be able to correct the report.
+  // The second form would hide what the scout typed in the first one.
+  testWidgets('two taps on edit open one form', (tester) async {
+    final answer = Completer<Event?>();
+    await openDetails(
+      tester,
+      _frcMatch(),
+      repository: _EventReadRepository(() => answer.future),
+    );
+    await tester.tap(find.byIcon(Icons.edit_outlined));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.byIcon(Icons.edit_outlined));
+    answer.complete(null);
+    await tester.pumpAndSettle();
+    expect(find.byType(FrcRebuiltForm), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(FrcRebuiltForm), findsNothing);
+  });
+
   for (final (name, onGetEvent) in <(String, Future<Event?> Function())>[
     (
       'fails',

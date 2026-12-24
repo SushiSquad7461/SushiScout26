@@ -317,6 +317,15 @@ class MockTeamRepository extends _i1.Mock implements _i8.TeamRepository {
           as _i6.Future<_i4.Team?>);
 
   @override
+  _i6.Future<void> waitForUploads() =>
+      (super.noSuchMethod(
+            Invocation.method(#waitForUploads, []),
+            returnValue: _i6.Future<void>.value(),
+            returnValueForMissingStub: _i6.Future<void>.value(),
+          )
+          as _i6.Future<void>);
+
+  @override
   _i6.Future<void> leaveTeam({
     required String? teamId,
     required String? userId,

@@ -10,6 +10,7 @@ import 'package:frontend/core/auth/auth_state.dart';
 import 'package:frontend/data/models/team.dart';
 import 'package:frontend/data/models/user_profile.dart';
 import 'package:frontend/data/repositories/auth_repository.dart';
+import 'package:frontend/data/repositories/rejected_writes.dart';
 import 'package:frontend/data/repositories/team_repository.dart';
 import 'package:frontend/presentation/providers/auth_provider.dart';
 import 'package:mockito/annotations.dart';
@@ -949,6 +950,8 @@ void main() {
       await notifier().leaveTeam('teamA');
 
       verifyInOrder([
+        // After the leave, the server refuses each report that still waits.
+        teamRepository.waitForUploads(),
         teamRepository.leaveTeam(teamId: 'teamA', userId: 'alice'),
         authRepository.updateCurrentTeamId('teamB'),
         authService.forceRefreshClaims(),
@@ -957,6 +960,97 @@ void main() {
       expect(state().teamMemberships, {'teamB': 'member'});
       expect(container.read(isTeamAdminProvider), isFalse);
       expect(seen.toSet(), {AuthStatus.authenticated});
+    });
+
+    void leaveAnswers(Future<void> Function() answer) => when(
+      teamRepository.leaveTeam(
+        teamId: anyNamed('teamId'),
+        userId: anyNamed('userId'),
+      ),
+    ).thenAnswer((_) => answer());
+
+    test('does not leave if a report cannot upload', () async {
+      await openIn({'teamA': 'admin', 'teamB': 'member'});
+      when(
+        teamRepository.waitForUploads(),
+      ).thenAnswer((_) async => throw const AuthException('waiting'));
+
+      await expectLater(
+        notifier().leaveTeam('teamA'),
+        throwsA(isA<AuthException>()),
+      );
+      verifyNever(
+        teamRepository.leaveTeam(
+          teamId: anyNamed('teamId'),
+          userId: anyNamed('userId'),
+        ),
+      );
+    });
+
+    // "Try again" sends the report again, and that needs the team.
+    test('does not leave if the server refuses a report meanwhile', () async {
+      await openIn({'teamA': 'admin', 'teamB': 'member'});
+      when(teamRepository.waitForUploads()).thenAnswer(
+        (_) async => container
+            .read(rejectedWritesProvider.notifier)
+            .add(
+              RejectedWrite(
+                matchId: 'm1',
+                kind: MatchWriteKind.create,
+                message: 'x',
+                retry: () {},
+              ),
+            ),
+      );
+
+      await expectLater(
+        notifier().leaveTeam('teamA'),
+        throwsA(isA<AuthException>()),
+      );
+      expect(state().currentTeamId, 'teamA');
+
+      // The scout knows about that report now, so a second try goes ahead.
+      when(teamRepository.waitForUploads()).thenAnswer((_) async {});
+      await notifier().leaveTeam('teamA');
+      expect(state().currentTeamId, 'teamB');
+    });
+
+    test('works if only the answer of the server is lost', () async {
+      await openIn({'teamA': 'admin', 'teamB': 'member'});
+      leaveAnswers(() async {
+        serverProfile(currentTeamId: 'teamB', memberships: {'teamB': 'member'});
+        throw const AuthException('no answer');
+      });
+
+      await notifier().leaveTeam('teamA');
+      expect(state().currentTeamId, 'teamB');
+      expect(state().teamMemberships, {'teamB': 'member'});
+    });
+
+    // The person joined teamC on another device.
+    test('opens the team that the server chose', () async {
+      await openIn({'teamA': 'admin', 'teamB': 'member'});
+      leaveAnswers(
+        () async => serverProfile(
+          currentTeamId: 'teamC',
+          memberships: {'teamB': 'member', 'teamC': 'member'},
+        ),
+      );
+
+      await notifier().leaveTeam('teamA');
+      expect(state().currentTeamId, 'teamC');
+      expect(state().teamMemberships.keys, ['teamB', 'teamC']);
+    });
+
+    // The status is "needs a team" after the leave.
+    test('a join that ends after it opens the new team', () async {
+      await openIn({'teamA': 'member'});
+      await notifier().leaveTeam('teamA');
+      expect(state().status, AuthStatus.needsTeamSelection);
+
+      await notifier().switchTeam('teamB');
+      expect(state().status, AuthStatus.authenticated);
+      expect(state().currentTeamId, 'teamB');
     });
 
     test('with no other team asks for a team', () async {
@@ -1009,18 +1103,21 @@ void main() {
     });
 
     // The same rules as for a leave: open another team, or ask for one.
-    test('deleteTeam sends the typed number, then opens another team', () async {
-      await openIn({'teamA': 'admin', 'teamB': 'member'});
-      await notifier().deleteTeam('teamA', typedNumber: '254');
+    test(
+      'deleteTeam sends the typed number, then opens another team',
+      () async {
+        await openIn({'teamA': 'admin', 'teamB': 'member'});
+        await notifier().deleteTeam('teamA', typedNumber: '254');
 
-      verifyInOrder([
-        teamRepository.deleteTeam(teamId: 'teamA', typedNumber: '254'),
-        authService.forceRefreshClaims(),
-      ]);
-      expect(state().currentTeamId, 'teamB');
-      expect(state().teamMemberships, {'teamB': 'member'});
-      expect(seen.toSet(), {AuthStatus.authenticated});
-    });
+        verifyInOrder([
+          teamRepository.deleteTeam(teamId: 'teamA', typedNumber: '254'),
+          authService.forceRefreshClaims(),
+        ]);
+        expect(state().currentTeamId, 'teamB');
+        expect(state().teamMemberships, {'teamB': 'member'});
+        expect(seen.toSet(), {AuthStatus.authenticated});
+      },
+    );
 
     test('a refused deleteTeam throws and keeps the team', () async {
       await openIn({'teamA': 'admin'});

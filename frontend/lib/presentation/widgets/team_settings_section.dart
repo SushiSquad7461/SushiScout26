@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -149,6 +151,15 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
       _closing = true;
       _error = null;
     });
+    // Covers the app until the server answers. The scout could otherwise start
+    // a report for the team that they are leaving, and the server refuses it.
+    final navigator = Navigator.of(context);
+    final progress = DialogRoute<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const _ProgressDialog(),
+    );
+    unawaited(navigator.push(progress));
     try {
       await close();
       if (!mounted) return;
@@ -160,6 +171,7 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
     } catch (e) {
       if (mounted) setState(() => _error = userMessageFor(e));
     } finally {
+      if (progress.isActive) navigator.removeRoute(progress);
       if (mounted) setState(() => _closing = false);
     }
   }
@@ -440,7 +452,7 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
             ),
             const SizedBox(width: AppTheme.spacingSm),
             FilledButton(
-              onPressed: _joining ? null : _join,
+              onPressed: _joining || _closing ? null : _join,
               child: _joining
                   ? const SizedBox(
                       width: 18,
@@ -466,7 +478,7 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
             ),
             const SizedBox(width: AppTheme.spacingSm),
             OutlinedButton(
-              onPressed: _creating ? null : _create,
+              onPressed: _creating || _closing ? null : _create,
               child: _creating
                   ? const SizedBox(
                       width: 18,
@@ -478,6 +490,27 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
           ],
         ),
       ],
+    );
+  }
+}
+
+/// Has no button, and the back button does nothing: the server is at work.
+class _ProgressDialog extends StatelessWidget {
+  const _ProgressDialog();
+
+  @override
+  Widget build(BuildContext context) {
+    return const PopScope(
+      canPop: false,
+      child: AlertDialog(
+        content: Row(
+          children: [
+            CircularProgressIndicator(),
+            SizedBox(width: AppTheme.spacingMd),
+            Expanded(child: Text('This can take a moment…')),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -501,7 +534,8 @@ class _DeleteTeamDialogState extends State<_DeleteTeamDialog> {
     super.dispose();
   }
 
-  bool get _matches => _ctrl.text.trim() == widget.name;
+  bool get _matches =>
+      widget.name.trim().isNotEmpty && _ctrl.text.trim() == widget.name.trim();
 
   void _confirm() => Navigator.pop(context, widget.name);
 
