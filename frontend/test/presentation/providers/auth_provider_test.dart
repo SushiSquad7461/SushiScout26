@@ -59,15 +59,21 @@ void main() {
   void serverProfile({
     String? currentTeamId,
     Map<String, String> memberships = const {},
-  }) => when(authRepository.getCurrentUserProfile()).thenAnswer(
-    (_) async => UserProfile(
+  }) {
+    final profile = UserProfile(
       id: 'alice',
       email: 'alice@x.org',
       currentTeamId: currentTeamId,
       teamMemberships: memberships,
       createdAt: DateTime(2026, 1, 1),
-    ),
-  );
+    );
+    when(
+      authRepository.getCurrentUserProfile(),
+    ).thenAnswer((_) async => profile);
+    when(
+      authRepository.getCurrentUserProfile(fromServer: true),
+    ).thenAnswer((_) async => profile);
+  }
 
   void tokenLists(Map<String, String> teams) => when(
     authService.forceRefreshClaims(),
@@ -380,6 +386,23 @@ void main() {
       ]);
       expect(state().status, AuthStatus.authenticated);
       expect(container.read(isTeamAdminProvider), isTrue);
+    });
+
+    // The answer to the first try was lost on a bad network. Each new try said
+    // "already a member", and the person could not get into the app.
+    test('joinTeam opens the team if the person is in it already', () async {
+      await openWithNoTeam();
+      serverProfile(currentTeamId: 'teamB', memberships: {'teamB': 'member'});
+      when(
+        teamRepository.joinTeamByCode(
+          inviteCode: anyNamed('inviteCode'),
+          userId: anyNamed('userId'),
+        ),
+      ).thenAnswer((_) async => throw const AuthExceptionAlreadyInTeam());
+
+      await notifier().joinTeam('CODE');
+      expect(state().status, AuthStatus.authenticated);
+      expect(state().currentTeamId, 'teamB');
     });
 
     test('joinTeam works if the token refresh fails', () async {
@@ -1026,6 +1049,26 @@ void main() {
       expect(state().currentTeamId, 'teamB');
       expect(state().teamMemberships, {'teamB': 'member'});
     });
+
+    // The profile on the device can be older than a join. It then does not list
+    // the team, which looks like a leave that worked.
+    test(
+      'a failure offline is not a success because of an old profile',
+      () async {
+        await openIn({'teamA': 'admin', 'teamB': 'member'});
+        leaveAnswers(() async => throw const AuthException('offline'));
+        serverProfile(currentTeamId: 'teamB', memberships: {'teamB': 'member'});
+        when(
+          authRepository.getCurrentUserProfile(fromServer: true),
+        ).thenAnswer((_) async => throw firestoreError('unavailable'));
+
+        await expectLater(
+          notifier().leaveTeam('teamA'),
+          throwsA(isA<AuthException>()),
+        );
+        expect(state().currentTeamId, 'teamA');
+      },
+    );
 
     // The person joined teamC on another device.
     test('opens the team that the server chose', () async {

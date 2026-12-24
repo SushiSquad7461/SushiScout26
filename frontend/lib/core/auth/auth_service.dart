@@ -107,8 +107,18 @@ class AuthService {
     }
   }
 
-  Future<UserProfile?> getUserProfile(String uid) async {
-    final doc = await _firestore.collection('users').doc(uid).get();
+  Future<UserProfile?> getUserProfile(
+    String uid, {
+    bool fromServer = false,
+  }) async {
+    final doc = await _firestore
+        .collection('users')
+        .doc(uid)
+        .get(
+          GetOptions(
+            source: fromServer ? Source.server : Source.serverAndCache,
+          ),
+        );
     if (doc.exists) {
       return UserProfile.fromFirestore(doc);
     }

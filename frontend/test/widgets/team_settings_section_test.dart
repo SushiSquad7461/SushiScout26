@@ -412,6 +412,32 @@ void main() {
       expect(find.byType(TeamSettingsSection), findsOneWidget);
     });
 
+    // On a captive portal, a delete can wait for minutes.
+    testWidgets('a slow answer says that the app can be closed', (
+      tester,
+    ) async {
+      final answer = Completer<void>();
+      when(
+        mockTeamRepository.leaveTeam(
+          teamId: anyNamed('teamId'),
+          userId: anyNamed('userId'),
+        ),
+      ).thenAnswer((_) => answer.future);
+      await open(tester);
+      await tester.tap(leave);
+      await tester.pumpAndSettle();
+      await tester.tap(confirm);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 25));
+      expect(find.textContaining('close the app'), findsNothing);
+      await tester.pump(const Duration(seconds: 6));
+      expect(find.textContaining('close the app'), findsOneWidget);
+
+      answer.complete();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('close the app'), findsNothing);
+    });
+
     // The app holds the only copy of a save that the server refused.
     testWidgets('warns about reports that were not saved', (tester) async {
       final c = await open(tester);

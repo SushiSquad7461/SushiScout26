@@ -320,6 +320,9 @@ class AuthNotifier extends Notifier<AuthState> {
       }
 
       await _loadUserProfile();
+    } on AuthExceptionAlreadyInTeam {
+      // The answer to an earlier try was lost. That try worked.
+      await _loadUserProfile();
     } on AuthException catch (e) {
       state = AuthState(
         status: AuthStatus.error,
@@ -415,12 +418,12 @@ class AuthNotifier extends Notifier<AuthState> {
     unawaited(_dropOldClaims());
   }
 
-  /// The stored profile, or null if the server does not answer in time.
+  /// The profile on the server, or null if it does not answer in time.
   Future<UserProfile?> _readProfile() async {
     try {
       return await ref
           .read(authRepositoryProvider)
-          .getCurrentUserProfile()
+          .getCurrentUserProfile(fromServer: true)
           .timeout(const Duration(seconds: 5));
     } catch (e) {
       Loggers.auth.w('Could not read the profile', error: e);

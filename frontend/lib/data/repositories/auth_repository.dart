@@ -35,21 +35,12 @@ class AuthRepository {
     await _authService.signOut();
   }
 
-  Future<UserProfile?> getCurrentUserProfile() async {
+  /// With [fromServer], throws while offline. A profile from the device can be
+  /// older than the last join or leave.
+  Future<UserProfile?> getCurrentUserProfile({bool fromServer = false}) async {
     final user = _authService.currentUser;
     if (user == null) return null;
-    return _authService.getUserProfile(user.uid);
-  }
-
-  Future<UserProfile?> refreshUserProfile() async {
-    final user = _authService.currentUser;
-    if (user == null) return null;
-
-    final doc = await _firestore.collection('users').doc(user.uid).get();
-    if (doc.exists) {
-      return UserProfile.fromFirestore(doc);
-    }
-    return null;
+    return _authService.getUserProfile(user.uid, fromServer: fromServer);
   }
 
   /// Completes when the server has the write, so never while offline.

@@ -495,19 +495,50 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
 }
 
 /// Has no button, and the back button does nothing: the server is at work.
-class _ProgressDialog extends StatelessWidget {
+class _ProgressDialog extends StatefulWidget {
   const _ProgressDialog();
 
   @override
+  State<_ProgressDialog> createState() => _ProgressDialogState();
+}
+
+class _ProgressDialogState extends State<_ProgressDialog> {
+  bool _slow = false;
+  late final Timer _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    // On a captive portal, the answer can take minutes.
+    _timer = Timer(
+      const Duration(seconds: 30),
+      () => setState(() => _slow = true),
+    );
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return const PopScope(
+    return PopScope(
       canPop: false,
       child: AlertDialog(
         content: Row(
           children: [
-            CircularProgressIndicator(),
-            SizedBox(width: AppTheme.spacingMd),
-            Expanded(child: Text('This can take a moment…')),
+            const CircularProgressIndicator(),
+            const SizedBox(width: AppTheme.spacingMd),
+            Expanded(
+              child: Text(
+                _slow
+                    ? 'The network is slow. You can close the app, and look '
+                          'again later.'
+                    : 'This can take a moment…',
+              ),
+            ),
           ],
         ),
       ),
