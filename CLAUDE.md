@@ -591,3 +591,49 @@ all three run on the matching file edit. Editing a generated
 **CI**: `.github/workflows/test.yml` runs the Flutter tests, the pytest
 suite, and the Firestore rules suite on every push and pull request to
 `master`.
+
+### Code review before a merge
+
+Run `/code-review` on each pull request before you merge it. Do not wait for a
+request. Use this command, not the `requesting-code-review` skill:
+
+```
+/code-review <level> --fix --comment <PR number>
+```
+
+**Select the level.** If more than one level applies, use the highest. Judge
+the changed code, not the type in the title.
+
+| Level | When | Examples |
+| --- | --- | --- |
+| `low` | A chore that does not change how the app or the server behaves | A version number, docs, comments, a minor or patch dependency update |
+| `medium` | A normal or minor change | A bug fix, a small feature, a UI change, a refactor, tests, a major dependency update |
+| `high` | A major change, or the last check before a release | See the list below |
+
+Use `high` if one of these is true:
+
+- The change touches sign-in, team membership, or `firestore.rules`.
+- The change touches secrets, signing, or a workflow that reads a secret or
+  deploys (`release.yml`, `deploy-web.yml`).
+- The change can delete, move, or export data.
+- The change has more than 500 changed lines, or more than 15 files. Do not
+  count tests or generated files.
+- You are about to build or publish a release. Review all changes since the
+  last release tag.
+
+If you are not sure, use the higher level. Do not use `max` unless the user
+asks. Only the user can start `ultra`.
+
+**Do the review in this order.**
+
+1. Use a checkout of the branch of the pull request. On another branch, `--fix`
+   cannot apply the fixes. If another session uses that branch, wait.
+2. Run the command. `--comment` posts each finding on the pull request. The
+   repository is public, so a security finding is public before you fix it.
+3. Read each fix, because `--fix` does not commit it. Run the tests.
+4. Commit the fixes, push them, and wait for CI.
+5. Tell the user each finding that you did not fix, and why.
+
+`--comment` needs a pull request. A review of the changes since a release tag
+has none, so report its findings to the user. After a large change to a
+reviewed pull request, run the review again.
