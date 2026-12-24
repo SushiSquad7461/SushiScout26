@@ -1,6 +1,7 @@
 """Tests for the membership callables, and for the gate of every callable."""
 
 import copy
+import itertools
 import json
 import unittest
 from unittest.mock import Mock, patch
@@ -12,7 +13,8 @@ from firebase_functions import https_fn  # noqa: E402
 from google.api_core.exceptions import (  # noqa: E402
     Aborted, FailedPrecondition, ServiceUnavailable)
 
-from tests.fakes import FakeBatch, FakeFirestore, FakeQuery  # noqa: E402
+from tests.fakes import (  # noqa: E402
+    FakeBatch, FakeDocument, FakeFirestore, FakeQuery, FakeTransaction, transactional)
 
 
 def _req(uid, data):
@@ -861,6 +863,67 @@ class TestDeleteTeam(_MemberManagementCase):
             self.call('delete_team', 'alice', self.DATA)
         self.assertNotIn(True, connected)
         self.assertEqual(self.of_team_a(), set())
+
+    def test_a_closed_team_never_gets_a_sheet(self):
+        """An admin connects a sheet around each commit of the delete. `reopened`:
+        the admin made a new code just before that."""
+        for reopened, moment in itertools.product((False, True), ('first read', 'write')):
+            for step in range(30):
+                with self.subTest(reopened=reopened, moment=moment, step=step):
+                    self.setUp()
+                    commits = self.delete_while_a_sheet_connects(step, moment, reopened)
+                    self.assertEqual(self.of_team_a(), set())
+                if commits <= step:
+                    break
+            self.assertGreaterEqual(step, 5)
+
+    def delete_while_a_sheet_connects(self, step, moment, reopened):
+        """Commit number `step` of the delete lands right after the first read of
+        the connection, or right before its write. Returns the number of commits."""
+        commits, real_commit, real_get = [], FakeBatch.commit, FakeDocument.get
+
+        def connect(delete_commits):
+            sheet = self.db.transaction()
+            real_set = sheet.set
+
+            def set_later(*args, **kwargs):
+                delete_commits()
+                real_set(*args, **kwargs)
+
+            def get(ref, transaction=None):
+                found = real_get(ref, transaction)
+                if moment == 'first read':
+                    delete_commits()
+                return found
+            sheet.set = set_later
+            with patch.object(self.db, 'transaction', lambda **_: sheet), \
+                    patch.object(FakeDocument, 'get', get):
+                try:
+                    main._claim_sheet_for_team(self.db, 'teamA', 'sheet-new')
+                except https_fn.HttpsError as e:
+                    self.assertEqual(e.code, https_fn.FunctionsErrorCode.FAILED_PRECONDITION)
+            if not self.db.docs.get('teams/teamA', {}).get('inviteCode'):
+                self.assertNotIn('teamSettings/teamA', self.db.docs)
+
+        def commit(batch):
+            if isinstance(batch, FakeTransaction):
+                return real_commit(batch)
+            commits.append(batch)
+            waiting = [batch]
+
+            def commit_once():
+                if waiting:
+                    real_commit(waiting.pop())
+            if len(commits) == step + 1:
+                connect(commit_once)
+            commit_once()
+            if reopened and len(commits) == step and 'teams/teamA' in self.db.docs:
+                self.db.docs['teams/teamA']['inviteCode'] = 'NEWCODE1'
+
+        with patch.object(FakeBatch, 'commit', commit), \
+                patch('main.firestore.transactional', transactional):
+            self.call('delete_team', 'alice', self.DATA)
+        return len(commits)
 
     def test_a_transfer_at_the_same_moment_wins(self):
         with self.during('_require_admin_of_team', lambda: self.call(

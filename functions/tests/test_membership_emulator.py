@@ -222,9 +222,61 @@ class TestMembershipOnEmulator(unittest.TestCase):
         self.assertEqual(self.claims[self.uid('bob')], {})
         self.assertCountIsRight(1)
 
+    def connect_a_sheet(self, before_the_write):
+        """Connect a sheet to the team, and call `before_the_write` in each attempt,
+        between the reads of the transaction and its commit."""
+        db = _client()
+        real_transaction = db.transaction
+
+        def transaction(**kwargs):
+            result = real_transaction(**kwargs)
+            real_set = result.set
+
+            def set_later(*args, **kwargs):
+                before_the_write()
+                real_set(*args, **kwargs)
+            result.set = set_later
+            return result
+        db.transaction = transaction
+        return main._claim_sheet_for_team(db, self.team_id, f'sheet-{self.team_id}')
+
+    def test_a_whole_team_can_join_while_a_sheet_connects(self):
+        """Neither side may wait for the other one, or make it start again."""
+        self.seed(alice='admin')
+        attempts = []
+
+        def join():
+            attempts.append(self.at_once(
+                *[('join_team', f'scout{len(attempts)}-{i}', {'inviteCode': self.code})
+                  for i in range(15)]))
+        self.assertTrue(self.connect_a_sheet(join))
+        self.assertEqual(attempts, [['ok'] * 15])
+        self.assertCountIsRight(16)
+
+    def test_a_sheet_that_connects_during_a_delete_does_not_stay(self):
+        """The connection reads before the delete, and commits when the delete is
+        over, or waits for this transaction."""
+        self.seed(alice='admin')
+        deletes = []
+        thread = threading.Thread(target=lambda: deletes.extend(self.at_once(
+            ('delete_team', 'alice', {'teamId': self.team_id, 'name': '254'}))))
+
+        def delete():
+            if not deletes and not thread.is_alive():
+                thread.start()
+                thread.join(timeout=1)
+        try:
+            connected = self.connect_a_sheet(delete)
+        except https_fn.HttpsError as e:
+            connected = e.code
+        thread.join(timeout=60)
+        self.assertEqual(deletes, ['ok'])
+        self.assertIn(connected, (True, Code.FAILED_PRECONDITION))
+        self.assertFalse(self.team.get().exists)
+        self.assertFalse(self.db.collection('teamSettings').document(self.team_id).get().exists)
+
     def test_one_sheet_never_gets_two_teams(self):
-        """Some calls can fail with an error here. set_team_sheet turns those
-        into "try again"."""
+        """And each call gets an answer, not "try again"."""
         for _ in range(3):
             sheet, teams = uuid.uuid4().hex, [f'{n}-{uuid.uuid4().hex}' for n in range(4)]
             for team in teams:
@@ -247,7 +299,7 @@ class TestMembershipOnEmulator(unittest.TestCase):
             settings = self.db.collection('teamSettings')
             holders = {doc.id for doc in settings.where('googleSheetId', '==', sheet).get()}
             self.assertEqual(results.keys(), set(teams), 'a call did not finish')
-            self.assertLessEqual(len(holders), 1)
+            self.assertEqual(sorted(map(str, results.values())), ['False'] * 3 + ['True'])
             self.assertEqual(holders, {team for team, result in results.items() if result is True})
 
 
