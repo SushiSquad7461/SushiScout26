@@ -108,7 +108,7 @@ class AuthNotifier extends Notifier<AuthState> {
       // removed from that team. Open another one, as leave_team does.
       final memberships = profile.teamMemberships;
       final stored = profile.currentTeamId;
-      final teamId = stored == null || memberships.containsKey(stored)
+      final teamId = memberships.containsKey(stored)
           ? stored
           : memberships.keys.firstOrNull;
       if (teamId == null) {

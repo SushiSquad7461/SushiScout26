@@ -172,7 +172,7 @@ void main() {
       expect(state().userId, 'alice');
     });
 
-    test('with no active team asks for a team', () async {
+    test('with no team at all asks for a team', () async {
       serverProfile();
       await open();
 
@@ -202,6 +202,15 @@ void main() {
 
       expect(state().status, AuthStatus.needsTeamSelection);
       expect(state().userId, 'alice');
+    });
+
+    // A leave and a join at the same moment can store no active team.
+    test('with no active team opens a team of the person', () async {
+      serverProfile(memberships: {'teamB': 'member'});
+      await open();
+
+      expect(state().status, AuthStatus.authenticated);
+      expect(state().currentTeamId, 'teamB');
     });
 
     test('shows an error if the profile cannot be read', () async {
