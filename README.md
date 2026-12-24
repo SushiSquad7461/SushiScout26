@@ -33,7 +33,8 @@ creates them. A folder does not mean that the platform works.
 2. Download `sushiscout-windows-x64.zip` from the latest release, and unzip it.
 3. Run `frontend.exe`.
 
-The app has no code signature, so Windows can show "Windows protected your PC".
+Sushi Squad 7461 signs the app with its own certificate. Windows does not know
+this certificate, so it can show "Windows protected your PC".
 If you downloaded the file from the releases page of this repository, select
 **More info**, and then **Run anyway**. If Smart App Control blocks the app,
 use the web app.
