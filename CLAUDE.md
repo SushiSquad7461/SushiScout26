@@ -383,14 +383,28 @@ or fewer.
   `flutter build web --release` for every deploy, so never point
   `public` at a hand-built directory — that would bring back the
   stale-build failure mode.
+- **Android and Windows releases come from
+  `.github/workflows/release.yml`.** The repository is public, and many people
+  can push to it. So do not add a checkout or a build step to the `sign` job:
+  it is the only job that can read the signing key. Do not remove the approval
+  or the `master` limit of the `release` environment.
 - **The web app does NOT deploy automatically.** A push or merge to
   `master` does not update the live site. The GitHub Action
-  `.github/workflows/deploy-web.yml` does not work:
-  - The repository has no `FIREBASE_SERVICE_ACCOUNT` secret, so each run
-    failed at the deploy step.
-  - The workflow is disabled in GitHub.
+  `.github/workflows/deploy-web.yml` builds the site, and then waits. A person
+  must approve the `deploy` job in the `web` environment. Keep these rules:
+  - Do not add a Google key. The job uses Workload Identity Federation. Its
+    condition names the workflow file path, `master`, and `web`
+    (`scripts/deploy/setup_web_deploy.sh`). A new name for one of them stops
+    the deploy.
+  - Do not add a checkout or a build step to the `deploy` job. It is the only
+    job that can get a credential, and the repository is public.
+  - Do not remove the approval or the `master` limit of the `web`
+    environment.
+  - The job does not run the predeploy hook. The build job calls
+    `build_web.sh --keep-source-maps`. The `deploy` job sends the source maps
+    to Sentry, and deletes them. It takes the headers from `firebase.json`.
 
-  Deploy by hand:
+  To deploy by hand:
   1. Run `flutter analyze --no-fatal-infos` from `frontend/`.
   2. Run `flutter test` from `frontend/`.
   3. Run `firebase deploy --only hosting` from the repo root.
