@@ -6,7 +6,7 @@ SushiScout is a scouting app for FRC and FTC robotics competitions. It is built 
 
 ## Features
 
-- **Android and web.** Scouts use the Android app or the web app. An iPhone user installs the web app on the home screen. See [Supported platforms](#supported-platforms).
+- **Android, Windows, and web.** Scouts use the Android app, the Windows app, or the web app. An iPhone user installs the web app on the home screen. See [Supported platforms](#supported-platforms).
 - **Offline-first.** The app works fully without internet access. It syncs when the connection returns.
 - **FRC and FTC support.** The app shows a different scouting form for each program.
 - **Team isolation.** The server enforces this rule: a team's events and matches stay private to that team. Two teams can scout the same competition at the same time and not see each other's data.
@@ -18,7 +18,7 @@ SushiScout is a scouting app for FRC and FTC robotics competitions. It is built 
 |----------|--------|
 | Android | Released |
 | Web | Released. An iPhone or iPad uses this version from the home screen. |
-| Windows | For development only |
+| Windows | Released. Unzip the file, and run `frontend.exe`. Sign-in uses email and password only. |
 | macOS | Not tested and not released |
 | iOS (native app) | Does not work. The app has no URL scheme for Google sign-in. |
 | Linux | Does not work. The app has no Firebase configuration for Linux, so it stops when it starts. |
@@ -366,7 +366,7 @@ Firestore is the app's only data store, on every platform.
 | Database | Cloud Firestore, with on-disk offline persistence |
 | Backend | Python 3.11 Firebase Cloud Functions |
 | Sync | Google Sheets API |
-| Platforms | Android and web. Windows is for development. |
+| Platforms | Android, Windows, and web |
 
 ## Contributing
 
