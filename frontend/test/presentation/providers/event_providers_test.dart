@@ -25,13 +25,13 @@ class _EventListRepository extends FirestoreRepository {
 
 /// A repository whose event read is whatever the test needs it to be.
 class _EventRepository extends FirestoreRepository {
-  final Future<Event?> Function(String eventId) onGetEvent;
+  final Stream<Event?> Function(String eventId) onWatchEvent;
 
-  _EventRepository(this.onGetEvent)
+  _EventRepository(this.onWatchEvent)
     : super(FakeFirebaseFirestore(), teamId: 'teamA');
 
   @override
-  Future<Event?> getEvent(String eventId) => onGetEvent(eventId);
+  Stream<Event?> watchEvent(String eventId) => onWatchEvent(eventId);
 }
 
 /// Fails like the web build when the browser's storage is full or blocked.
@@ -73,7 +73,7 @@ void main() {
     var activeTeam = 'teamA';
 
     Future<ProviderContainer> containerWith(
-      Future<Event?> Function(String eventId) onGetEvent,
+      Stream<Event?> Function(String eventId) onWatchEvent,
     ) async {
       activeTeam = 'teamA';
       SharedPreferences.setMockInitialValues({PrefKeys.eventCode: '2026casj'});
@@ -83,7 +83,7 @@ void main() {
           sharedPreferencesProvider.overrideWithValue(prefs),
           currentTeamIdProvider.overrideWith((ref) => activeTeam),
           firestoreRepositoryProvider.overrideWithValue(
-            _EventRepository(onGetEvent),
+            _EventRepository(onWatchEvent),
           ),
         ],
       );
@@ -94,7 +94,7 @@ void main() {
     // Every match read and write uses this id. With the old team in it, the
     // app shows and saves reports for the wrong team.
     test('id follows the active team and the event code', () async {
-      final container = await containerWith((_) async => null);
+      final container = await containerWith((_) => Stream.value(null));
       expect(container.read(currentEventIdProvider), 'teamA_2026casj');
 
       activeTeam = 'teamB';
@@ -107,34 +107,58 @@ void main() {
     });
 
     test('document is read by its team-scoped id', () async {
-      final container = await containerWith((id) async => _event(id));
+      final container = await containerWith((id) => Stream.value(_event(id)));
+      container.listen(currentEventProvider, (_, _) {});
 
       final event = await container.read(currentEventProvider.future);
 
       expect(event?.id, 'teamA_2026casj');
     });
 
+    // Regression: the app read the event once and kept the answer. After another
+    // scout's first report, Settings still offered the FRC/FTC choice.
+    test('appears when another device creates it', () async {
+      final documents = StreamController<Event?>();
+      addTearDown(documents.close);
+      final container = await containerWith((_) => documents.stream);
+      container.listen(currentEventProvider, (_, _) {});
+
+      documents.add(null);
+      await pumpEventQueue();
+      expect(container.read(currentEventProvider).asData?.value, isNull);
+
+      documents.add(_event('teamA_2026casj'));
+      await pumpEventQueue();
+      expect(
+        container.read(currentEventProvider).asData?.value?.id,
+        'teamA_2026casj',
+      );
+    });
+
     // An unknown event leaves the program type editable. An error or an endless
     // load would leave the scout with no way to pick it.
     test('is unknown when the read is refused', () async {
       final container = await containerWith(
-        (_) async => throw FirebaseException(
-          plugin: 'cloud_firestore',
-          code: 'permission-denied',
+        (_) => Stream.error(
+          FirebaseException(
+            plugin: 'cloud_firestore',
+            code: 'permission-denied',
+          ),
         ),
       );
+      container.listen(currentEventProvider, (_, _) {});
 
       expect(await container.read(currentEventProvider.future), isNull);
     });
 
-    testWidgets('is unknown when the read never answers', (tester) async {
-      final container = await containerWith((_) => Completer<Event?>().future);
-      final events = <AsyncValue<Event?>>[];
-      container.listen(currentEventProvider, (_, next) => events.add(next));
+    test('is unknown while the read does not answer', () async {
+      final documents = StreamController<Event?>();
+      addTearDown(documents.close);
+      final container = await containerWith((_) => documents.stream);
+      container.listen(currentEventProvider, (_, _) {});
+      await pumpEventQueue();
 
-      await tester.pump(const Duration(seconds: 5));
-
-      expect(events, [const AsyncData<Event?>(null)]);
+      expect(container.read(currentEventProvider).asData?.value, isNull);
     });
   });
 

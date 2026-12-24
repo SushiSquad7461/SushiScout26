@@ -111,7 +111,26 @@ void main() {
       await notifier().signInWithEmailAndPassword('test@example.com', 'wrong');
 
       expect(state().status, AuthStatus.error);
-      expect(state().errorMessage, 'Incorrect password');
+      expect(state().errorMessage, 'Incorrect email or password');
+    });
+
+    // "loading" replaces the login screen, and the typed email is lost.
+    test('keeps the login screen until the server answers', () async {
+      serviceAnswers(() async => throw const AuthExceptionWrongPassword());
+      await notifier().signInWithEmailAndPassword('test@example.com', 'wrong');
+
+      final answer = Completer<UserCredential>();
+      serviceAnswers(() => answer.future);
+      when(
+        mockAuthRepository.getCurrentUserProfile(),
+      ).thenAnswer((_) => Completer<Never>().future);
+      unawaited(notifier().signInWithEmailAndPassword('test@example.com', 'x'));
+      expect(state().status, AuthStatus.unauthenticated);
+      expect(state().errorMessage, isNull);
+
+      answer.complete(_Credential());
+      await pumpEventQueue();
+      expect(state().status, AuthStatus.loading);
     });
 
     test('an unexpected error stops the spinner', () async {

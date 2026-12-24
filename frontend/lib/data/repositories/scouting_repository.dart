@@ -11,5 +11,6 @@ abstract class ScoutingRepository {
   Future<void> deleteMatch(String eventId, String matchId);
   Future<List<MatchReport>> getMatches(String eventId);
   Future<Event?> getEvent(String eventId);
+  Stream<Event?> watchEvent(String eventId);
   Future<List<Event>> getEvents();
 }

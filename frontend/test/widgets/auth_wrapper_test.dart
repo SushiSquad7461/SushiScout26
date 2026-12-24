@@ -1,7 +1,12 @@
+import 'dart:async';
+
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:frontend/core/auth/auth_exceptions.dart';
+import 'package:frontend/core/auth/auth_service.dart';
 import 'package:frontend/core/auth/auth_state.dart';
 import 'package:frontend/data/local/preferences.dart';
 import 'package:frontend/data/repositories/firestore_repository.dart';
@@ -20,6 +25,22 @@ class _FixedAuth extends AuthNotifier {
   final AuthState _state;
   @override
   AuthState build() => _state;
+}
+
+/// The real notifier, with nobody signed in and no Firebase.
+class _SignedOutAuth extends AuthNotifier {
+  @override
+  AuthState build() => const AuthState(status: AuthStatus.unauthenticated);
+}
+
+class _RefusingAuthService extends Fake implements AuthService {
+  final answer = Completer<UserCredential>();
+
+  @override
+  Future<UserCredential> signInWithEmailAndPassword({
+    required String email,
+    required String password,
+  }) => answer.future;
 }
 
 void main() {
@@ -95,4 +116,35 @@ void main() {
       }
     });
   }
+
+  testWidgets(
+    'a wrong password keeps the typed email',
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+    (tester) async {
+      final service = _RefusingAuthService();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authProvider.overrideWith(_SignedOutAuth.new),
+            authServiceProvider.overrideWithValue(service),
+          ],
+          child: const MaterialApp(home: AuthWrapper()),
+        ),
+      );
+      await tester.enterText(
+        find.byType(TextFormField).first,
+        'alice@example.com',
+      );
+      await tester.enterText(find.byType(TextFormField).last, 'wrong');
+      await tester.ensureVisible(find.text('Sign In'));
+      await tester.tap(find.text('Sign In'));
+      await tester.pump();
+      service.answer.completeError(const AuthExceptionWrongPassword());
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('Incorrect email or password'), findsOneWidget);
+      expect(find.text('alice@example.com'), findsOneWidget);
+    },
+  );
 }

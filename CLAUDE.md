@@ -339,6 +339,8 @@ or fewer.
   - A refreshed token is not stored. After a restart, the server refused each
     waiting report of a new team, and the report was lost. So
     `connectWithNewToken` connects Firestore only after a new token arrives.
+  - A wrong email or password gives the code `unknown-error`. `AuthService`
+    reads this code as a wrong password, at sign-in only.
   - The Firebase SDK can crash when the process ends. So `main.cpp` stops the
     process after the window closes.
 - **Do not change `ProductName` in `windows/runner/Runner.rc`.** The stored

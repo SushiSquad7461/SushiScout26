@@ -167,8 +167,6 @@ class AuthService {
         return 'This account has been disabled';
       case 'operation-not-allowed':
         return 'Operation not allowed';
-      case 'invalid-credential':
-        return 'Invalid credentials';
       case 'network-request-failed':
         return 'Network error. Please check your connection';
       default:
@@ -200,6 +198,9 @@ class AuthService {
 
       return credential;
     } on FirebaseAuthException catch (e) {
+      // The Windows plugin does not know Firebase's answer to a wrong email or
+      // password, and sends this code instead. A missing network has its own.
+      if (e.code == 'unknown-error') throw const AuthExceptionWrongPassword();
       throw _mapFirebaseAuthException(e);
     } catch (e) {
       if (e is AuthException) rethrow;
@@ -215,9 +216,11 @@ class AuthService {
 
   AuthException _mapFirebaseAuthException(FirebaseAuthException e) {
     switch (e.code) {
+      // One message for all three, so it does not say which emails have an
+      // account.
       case 'user-not-found':
-        return const AuthExceptionUserNotFound();
       case 'wrong-password':
+      case 'invalid-credential':
         return const AuthExceptionWrongPassword();
       case 'too-many-requests':
         return const AuthExceptionTooManyAttempts();

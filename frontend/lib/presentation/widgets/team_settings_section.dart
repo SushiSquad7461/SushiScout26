@@ -11,6 +11,9 @@ import '../providers/auth_provider.dart';
 import '../theme/app_theme.dart';
 import 'team_members_list.dart';
 
+String _memberCount(Team team) =>
+    team.memberCount == 1 ? '1 member' : '${team.memberCount} members';
+
 /// "Team" section of the settings sheet: shows the active team + invite code,
 /// lists all teams the user belongs to (tap to switch), and lets the user join
 /// or create another team inline. Join/create keep their loading + error state
@@ -314,7 +317,7 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
                 ? 'Owner'
                 : isAdmin
                 ? 'Admin'
-                : 'Member'} · ${current.memberCount} members',
+                : 'Member'} · ${_memberCount(current)}',
             style: theme.textTheme.bodySmall?.copyWith(
               color: colorScheme.onSurfaceVariant,
             ),
@@ -420,7 +423,7 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
               active ? Icons.check_box : Icons.check_box_outline_blank,
             ),
             title: Text(t.name),
-            subtitle: Text('${t.memberCount} members'),
+            subtitle: Text(_memberCount(t)),
             onTap: active ? null : () => _switch(t.id),
           );
         }),

@@ -359,7 +359,7 @@ void main() {
     await tester.pumpWidget(
       wrap([
         ...await baseOverrides(),
-        currentEventProvider.overrideWith((ref) async => null),
+        currentEventProvider.overrideWith((ref) => Stream.value(null)),
       ]),
     );
     await tester.pumpAndSettle();
@@ -817,7 +817,7 @@ void main() {
       await tester.pumpWidget(
         wrap([
           ...await baseOverrides(),
-          currentEventProvider.overrideWith((ref) async => frcEvent()),
+          currentEventProvider.overrideWith((ref) => Stream.value(frcEvent())),
         ]),
       );
       await tester.pumpAndSettle();
@@ -835,7 +835,7 @@ void main() {
       await tester.pumpWidget(
         wrap([
           ...await baseOverrides(),
-          currentEventProvider.overrideWith((ref) async => null),
+          currentEventProvider.overrideWith((ref) => Stream.value(null)),
         ]),
       );
       await tester.pumpAndSettle();
@@ -861,7 +861,7 @@ void main() {
         wrap([
           ...await baseOverrides(),
           currentEventProvider.overrideWith(
-            (ref) async => throw Exception('offline'),
+            (ref) => Stream.error(Exception('offline')),
           ),
         ]),
       );

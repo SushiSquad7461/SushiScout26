@@ -163,10 +163,13 @@ void main() {
     }
 
     for (final (code, message) in [
-      ('wrong-password', 'Incorrect password'),
+      ('wrong-password', 'Incorrect email or password'),
+      ('user-not-found', 'Incorrect email or password'),
       // What Firebase sends for a wrong email or password when email
       // enumeration protection is on.
-      ('invalid-credential', 'Invalid credentials'),
+      ('invalid-credential', 'Incorrect email or password'),
+      // What the Windows plugin sends for the same answer.
+      ('unknown-error', 'Incorrect email or password'),
       ('invalid-email', 'Please enter a valid email address'),
       ('user-disabled', 'This account has been disabled'),
       ('too-many-requests', 'Too many failed attempts. Please try again later'),
