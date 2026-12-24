@@ -7,7 +7,7 @@ import ssl
 import unittest
 from unittest.mock import Mock, patch
 
-from google.api_core.exceptions import Aborted
+from google.api_core.exceptions import Aborted, InvalidArgument
 from google.auth.exceptions import RefreshError, TransportError
 from google.cloud.firestore import Increment
 
@@ -326,6 +326,20 @@ class TestSetTeamSheet(unittest.TestCase):
             self.assertTrue(self._claim_with_contention(times=4)['success'])
         self.assertEqual(len(set(self.waits)), 4)
         self.assertLess(sum(self.waits), 5)
+
+    def test_a_transaction_that_expired_starts_again(self):
+        """The client library rolls back after an abort. If Firestore refuses
+        that, this error hides the abort."""
+        real, expired = self.db.transaction, [InvalidArgument('no longer valid')]
+
+        def transaction(**kwargs):
+            ours = real(**kwargs)
+            if expired:
+                ours.commit = Mock(side_effect=expired.pop())
+            return ours
+        self.db.transaction = transaction
+        self.assertTrue(self._call()['success'])
+        self.assertEqual(len(self.waits), 1)
 
     def test_contention_that_does_not_end_tells_the_admin_to_retry(self):
         with self.assertRaises(main.https_fn.HttpsError) as ctx:

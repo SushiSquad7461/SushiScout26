@@ -10,8 +10,8 @@ import time
 from firebase_functions import https_fn, firestore_fn, logger, options
 from firebase_admin import initialize_app, firestore, auth as fb_auth
 from google.api_core.exceptions import (
-    Aborted, AlreadyExists, FailedPrecondition, GoogleAPIError, NotFound,
-    RetryError, ServerError, TooManyRequests)
+    Aborted, AlreadyExists, FailedPrecondition, GoogleAPIError, InvalidArgument,
+    NotFound, RetryError, ServerError, TooManyRequests)
 from google.auth.exceptions import GoogleAuthError, TransportError
 from googleapiclient.errors import HttpError
 from httplib2 import ServerNotFoundError
@@ -1274,6 +1274,11 @@ def _claim_sheet_for_team(db, team_id: str, sheet_id: str) -> bool:
         except ValueError as e:
             # The client library's answer to a commit that Firestore aborted.
             raise e.__cause__ or e
+        except InvalidArgument as e:
+            # "The referenced transaction has expired or is no longer valid."
+            # The commit can say that. So can the rollback that the client
+            # library does after an abort, and that hides the abort.
+            raise Aborted(e.message) from e
 
     # Two connections at the same moment can lock each other out. The client
     # library starts a transaction again without a wait, so both would meet
