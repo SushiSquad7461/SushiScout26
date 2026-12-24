@@ -168,6 +168,26 @@ void _newReportTests(String program) {
       expect(find.text('pre-match'), findsNothing);
     });
 
+    testWidgets('two quick taps on next open one dialog', (tester) async {
+      await seedReport();
+      await openForm(tester, match: '7', team: '254');
+      await tester.tap(find.text('fix the numbers'));
+      await tester.pumpAndSettle();
+
+      // The second tap comes before the dialog can cover the button.
+      await tester.tap(find.text('next'));
+      await tester.tap(find.text('next'));
+      await tester.pumpAndSettle();
+      expect(dialog, findsOneWidget);
+
+      // Neither tap may leave the button locked.
+      await tester.tap(find.text('fix the numbers'));
+      await tester.pumpAndSettle();
+      expect(dialog, findsNothing);
+      await enterNumbers(tester, match: '8', team: '254');
+      expect(find.text('autonomous'), findsOneWidget);
+    });
+
     testWidgets('a tap outside the dialog replaces nothing', (tester) async {
       await seedReport();
       await openForm(tester, match: '7', team: '254');

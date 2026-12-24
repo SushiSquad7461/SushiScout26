@@ -74,9 +74,10 @@ void main() {
       await repo.trashMatch(eventId, match.id);
       await repo.restoreMatch(eventId, match.id);
 
-      final payloads = verify(mockMatchDocRef.set(captureAny, any)).captured;
-      expect(payloads, hasLength(4));
-      payloads.forEach(expectStamp);
+      final sets = verify(mockMatchDocRef.set(captureAny, any)).captured;
+      final updates = verify(mockMatchDocRef.update(captureAny)).captured;
+      expect((sets.length, updates.length), (3, 1));
+      [...sets, ...updates].forEach(expectStamp);
     });
 
     test('is on an event that the app creates', () async {
@@ -87,55 +88,15 @@ void main() {
     });
   });
 
-  group('write payloads', () {
-    test('createMatch does not write lastSyncSource', () async {
-      await repo.createMatch(eventId, match);
+  // Any other field here would put this device's copy of the report over an
+  // edit that another scout made.
+  test('trash and restore write no field of the report itself', () async {
+    await repo.trashMatch(eventId, match.id);
+    await repo.restoreMatch(eventId, match.id);
 
-      final captured = verify(mockMatchDocRef.set(captureAny, any)).captured.single
-          as Map<String, dynamic>;
-      expect(captured.containsKey('lastSyncSource'), isFalse);
-    });
-
-    test('updateMatch does not write lastSyncSource', () async {
-      await repo.updateMatch(eventId, match);
-
-      final captured = verify(mockMatchDocRef.set(captureAny, any)).captured.single
-          as Map<String, dynamic>;
-      expect(captured.containsKey('lastSyncSource'), isFalse);
-    });
-
-    test('trashMatch does not write lastSyncSource', () async {
-      await repo.trashMatch(eventId, match.id);
-
-      final captured = verify(mockMatchDocRef.set(captureAny, any)).captured.single
-          as Map<String, dynamic>;
-      expect(captured.containsKey('lastSyncSource'), isFalse);
-    });
-
-    test('restoreMatch does not write lastSyncSource', () async {
-      await repo.restoreMatch(eventId, match.id);
-
-      final captured = verify(mockMatchDocRef.set(captureAny, any)).captured.single
-          as Map<String, dynamic>;
-      expect(captured.containsKey('lastSyncSource'), isFalse);
-    });
-
-    test('trashMatch still backfills teamId so the create rule passes', () async {
-      // set+merge degrades to a CREATE when the doc was hard-deleted by
-      // another client; the matches/{id} create rule requires teamId.
-      await repo.trashMatch(eventId, 'never-created');
-
-      final captured = verify(mockMatchDocRef.set(captureAny, any)).captured.single
-          as Map<String, dynamic>;
-      expect(captured['teamId'], equals(teamId));
-    });
-
-    test('restoreMatch still backfills teamId', () async {
-      await repo.restoreMatch(eventId, 'never-created');
-
-      final captured = verify(mockMatchDocRef.set(captureAny, any)).captured.single
-          as Map<String, dynamic>;
-      expect(captured['teamId'], equals(teamId));
-    });
+    final payloads = verify(mockMatchDocRef.set(captureAny, any)).captured;
+    expect([
+      for (final p in payloads) (p as Map<String, dynamic>).keys.toSet(),
+    ], List.filled(2, {'isDeleted', 'teamId', 'syncVersion', 'syncedAt'}));
   });
 }

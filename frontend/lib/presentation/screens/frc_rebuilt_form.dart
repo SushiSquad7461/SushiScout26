@@ -6,7 +6,6 @@ import '../../core/errors/app_error.dart';
 import '../../core/errors/error_mapper.dart';
 import '../../core/validation/form_validators.dart';
 import '../../data/models/match_report.dart';
-import '../../data/repositories/providers.dart';
 import '../widgets/scouting_form_widget.dart';
 import '../widgets/match_timer.dart';
 import '../widgets/counter_card.dart';
@@ -26,12 +25,14 @@ class FrcRebuiltForm extends ScoutingFormWidget {
   @override
   ConsumerState<FrcRebuiltForm> createState() => _FrcRebuiltFormState();
 
-  @override
-  Map<String, dynamic> collectGameData() => {};
 }
 
 class _FrcRebuiltFormState extends ConsumerState<FrcRebuiltForm>
-    with KeyboardDismissMixin, DuplicateReportMixin {
+    with
+        KeyboardDismissMixin,
+        DuplicateReportMixin,
+        WizardStepMixin,
+        UnsavedInputMixin {
   final PageController _pageController = PageController();
   final MatchTimerController _timerController = MatchTimerController();
   final PhaseFlashController _phaseFlashController = PhaseFlashController();
@@ -108,7 +109,46 @@ class _FrcRebuiltFormState extends ConsumerState<FrcRebuiltForm>
       final settings = ref.read(settingsProvider);
       _scouterNameCtrl.text = settings[PrefKeys.scouterName] ?? '';
     }
+    rememberInput();
   }
+
+  /// The report data as Firestore stores it.
+  Map<String, dynamic> get _gameData => {
+    'auto_fuel': _autoFuel,
+    'auto_tower_l1': _autoTowerL1,
+    'teleop_fuel': _teleopFuel,
+    'teleop_tower_level': _teleopTower,
+    'defense_rating': _defense,
+    'defense_cause': _defenseCause,
+    'driver_skill': _skill,
+    'drivetrain_speed': _drivetrainSpeed,
+    'intake_speed': _intakeSpeed,
+    'shooter_speed': _shooterSpeed,
+    'robot_died': _died,
+    'died_at_seconds': _diedAtSeconds,
+    'died_reason': _diedReasonCtrl.text,
+    'trench_traverse': _trenchTraverse,
+    'bump_traverse': _bumpTraverse,
+    'shooting_range_close': _shootingRangeClose,
+    'shooting_range_mid': _shootingRangeMid,
+    'shooting_range_far': _shootingRangeFar,
+  };
+
+  @override
+  List<Object?> get currentInput => [
+    for (final field in textFields) field.text,
+    _alliance,
+    ..._gameData.values,
+  ];
+
+  @override
+  List<TextEditingController> get textFields => [
+    _scouterNameCtrl,
+    _matchNumberCtrl,
+    _teamNumberCtrl,
+    _diedReasonCtrl,
+    _commentsCtrl,
+  ];
 
   @override
   void dispose() {
@@ -125,8 +165,7 @@ class _FrcRebuiltFormState extends ConsumerState<FrcRebuiltForm>
 
   int get _pageCount => _isEditing ? 4 : 5;
 
-  Future<void> _nextPage() async {
-    if (_submitting) return;
+  Future<void> _nextPage() => runStep(() async {
     if (!_formKey.currentState!.validate()) {
       return;
     }
@@ -137,39 +176,37 @@ class _FrcRebuiltFormState extends ConsumerState<FrcRebuiltForm>
     }
 
     if (_currentPage < _pageCount - 1) {
-      _pageController.nextPage(
+      await _pageController.nextPage(
         duration: const Duration(milliseconds: 300),
         curve: Curves.easeInOut,
       );
     } else {
-      _submit();
+      await _submit();
     }
-  }
+  });
 
   Future<bool> _confirmNumbers() => confirmReplacingDuplicate(
     matchNumber: _matchNumber,
     teamNumber: _teamNumber,
   );
 
-  void _prevPage() {
+  Future<void> _prevPage() => runStep(() async {
     if (_currentPage > 0) {
-      _pageController.previousPage(
+      await _pageController.previousPage(
         duration: const Duration(milliseconds: 300),
         curve: Curves.easeInOut,
       );
     }
-  }
+  });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
-    return PopScope(
-      canPop: _currentPage == 0,
-      onPopInvokedWithResult: (didPop, result) {
-        if (!didPop) _prevPage();
-      },
+    return handleBack(
+      isFirstPage: _currentPage == 0,
+      onPreviousPage: _prevPage,
       child: dismissKeyboardOnTap(
         child: PhaseFlashOverlay(
           controller: _phaseFlashController,
@@ -240,7 +277,7 @@ class _FrcRebuiltFormState extends ConsumerState<FrcRebuiltForm>
           ScoutingWizardBottomSlot(
             child: _currentPage > 0
                 ? TextButton.icon(
-                    onPressed: _prevPage,
+                    onPressed: _submitting ? null : _prevPage,
                     icon: const Icon(Icons.arrow_back_rounded),
                     label: const Text("back"),
                   )
@@ -512,7 +549,10 @@ class _FrcRebuiltFormState extends ConsumerState<FrcRebuiltForm>
                   ),
                   child: RobotDiedTimeAndReason(
                     diedAtSeconds: _diedAtSeconds,
-                    liveSecondsRemaining: _timerController.secondsRemaining,
+                    liveSecondsRemaining: _isEditing
+                        ? null
+                        : _timerController.secondsRemaining,
+                    timing: MatchTiming.frc,
                     onDiedAtSecondsChanged: (s) =>
                         setState(() => _diedAtSeconds = s),
                     reasonController: _diedReasonCtrl,
@@ -835,7 +875,7 @@ class _FrcRebuiltFormState extends ConsumerState<FrcRebuiltForm>
     final canSave = await _confirmNumbers();
     if (!mounted) return;
     if (!canSave) {
-      _pageController.animateToPage(
+      await _pageController.animateToPage(
         0,
         duration: const Duration(milliseconds: 300),
         curve: Curves.easeInOut,
@@ -844,26 +884,7 @@ class _FrcRebuiltFormState extends ConsumerState<FrcRebuiltForm>
     }
 
     setState(() => _submitting = true);
-    final gameData = {
-      'auto_fuel': _autoFuel,
-      'auto_tower_l1': _autoTowerL1,
-      'teleop_fuel': _teleopFuel,
-      'teleop_tower_level': _teleopTower,
-      'defense_rating': _defense,
-      'defense_cause': _defenseCause,
-      'driver_skill': _skill,
-      'drivetrain_speed': _drivetrainSpeed,
-      'intake_speed': _intakeSpeed,
-      'shooter_speed': _shooterSpeed,
-      'robot_died': _died,
-      'died_at_seconds': _diedAtSeconds,
-      'died_reason': _diedReasonCtrl.text,
-      'trench_traverse': _trenchTraverse,
-      'bump_traverse': _bumpTraverse,
-      'shooting_range_close': _shootingRangeClose,
-      'shooting_range_mid': _shootingRangeMid,
-      'shooting_range_far': _shootingRangeFar,
-    };
+    final gameData = _gameData;
 
     final existing = widget.existingMatch;
     final report = existing != null
@@ -894,9 +915,7 @@ class _FrcRebuiltFormState extends ConsumerState<FrcRebuiltForm>
 
     try {
       if (existing != null) {
-        await ref
-            .read(firestoreRepositoryProvider)
-            .updateMatch(widget.eventId, report);
+        await repository.updateMatch(widget.eventId, report);
       } else {
         await createReplacingDuplicates(report);
       }

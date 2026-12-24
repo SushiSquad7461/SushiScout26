@@ -1,21 +1,31 @@
-"""Tests for Google Sheets service."""
+"""Tests for services/sheets_service.py: the cells of a report, the write probe,
+and the styling. How rows get into a tab is in test_sheets_export.py."""
 
-import unittest
-from unittest.mock import Mock, patch, MagicMock
 import json
+import re
+import unittest
 from datetime import datetime
+from pathlib import Path
+from unittest.mock import MagicMock, Mock, patch
 
-from google.auth.exceptions import TransportError
+from google.auth.exceptions import RefreshError, TransportError
 from googleapiclient.errors import HttpError
 
+import services.sheets_service as sheets_service
 from services.sheets_service import (
-    SheetsService, get_sheets_service, FRC_HEADERS, FTC_HEADERS,
-    ids_with_same_key, report_key, _col_letter, _rating, _row_keys)
+    SheetsCredentialsError, SheetsService, get_sheets_service, FRC_HEADERS, FTC_HEADERS,
+    ids_with_same_key, report_key, _a1, _cell, _col_letter, _rating, _row_keys)
 from tests.fakes import http_error
 
 
-class TestColLetter(unittest.TestCase):
-    """Test column letter helper."""
+def _service():
+    """A SheetsService without credentials, whose API is a mock."""
+    svc = SheetsService.__new__(SheetsService)
+    svc.service = MagicMock()
+    return svc
+
+
+class TestRanges(unittest.TestCase):
 
     def test_single_letters(self):
         self.assertEqual(_col_letter(1), 'A')
@@ -26,262 +36,133 @@ class TestColLetter(unittest.TestCase):
         self.assertEqual(_col_letter(27), 'AA')
         self.assertEqual(_col_letter(28), 'AB')
 
+    def test_a_quote_in_a_tab_name_is_doubled(self):
+        self.assertEqual(_a1("sam's", 'A:D'), "'sam''s'!A:D")
 
-class TestSheetsService(unittest.TestCase):
-    """Test cases for SheetsService."""
 
-    def setUp(self):
-        """Set up test fixtures."""
-        self.mock_credentials = json.dumps({
-            "type": "service_account",
-            "project_id": "test-project",
-            "private_key_id": "test-key-id",
-            "private_key": "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC5Z5Z5Z5Z5Z5Z5\n-----END PRIVATE KEY-----\n",
-            "client_email": "test@test-project.iam.gserviceaccount.com",
-            "client_id": "123456789",
-            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
-            "token_uri": "https://oauth2.googleapis.com/token"
-        })
+class TestInit(unittest.TestCase):
 
-    @patch('services.sheets_service.build')
-    @patch('services.sheets_service.service_account.Credentials')
-    def test_init(self, mock_creds_class, mock_build):
-        """Test SheetsService initialization."""
-        mock_creds = Mock()
-        mock_creds_class.from_service_account_info.return_value = mock_creds
-        mock_service = Mock()
-        mock_build.return_value = mock_service
+    def test_reads_the_service_account(self):
+        account = {'client_email': 'bot@x.iam', 'private_key': 'k'}
+        with patch('services.sheets_service.build') as build, \
+                patch('services.sheets_service.service_account.Credentials') as credentials:
+            service = SheetsService(json.dumps(account))
 
-        service = SheetsService(self.mock_credentials)
+        load = credentials.from_service_account_info
+        load.assert_called_once_with(
+            account, scopes=['https://www.googleapis.com/auth/spreadsheets'])
+        build.assert_called_once_with('sheets', 'v4', credentials=load.return_value)
+        self.assertEqual(service.service_account_email, 'bot@x.iam')
 
-        mock_creds_class.from_service_account_info.assert_called_once()
-        mock_build.assert_called_once_with('sheets', 'v4', credentials=mock_creds)
 
-    def test_frc_headers(self):
-        """Test that FRC headers match the 25-column schema."""
-        self.assertEqual(len(FRC_HEADERS), 25)
-        self.assertEqual(FRC_HEADERS[0], "Timestamp")
-        self.assertEqual(FRC_HEADERS[1], "Match ID")
-        self.assertEqual(FRC_HEADERS[6], "Auto Fuel")
-        self.assertEqual(FRC_HEADERS[13], "Trench Traverse")
-        self.assertEqual(FRC_HEADERS[18], "Drivetrain Speed (/5)")
-        self.assertEqual(FRC_HEADERS[19], "Intake Speed (/5)")
-        self.assertEqual(FRC_HEADERS[20], "Shooter Speed (/5)")
-        self.assertEqual(FRC_HEADERS[21], "Defense Cause")
-        self.assertEqual(FRC_HEADERS[22], "Died At")
-        self.assertEqual(FRC_HEADERS[23], "Died Reason")
-        self.assertEqual(FRC_HEADERS[24], "Comments")
+class TestReportRow(unittest.TestCase):
+    """The row of a report. A value under the wrong header is a wrong number that
+    nobody notices, so these tests change one field at a time and look at the
+    whole row."""
 
-    def test_ftc_headers(self):
-        """Test that FTC headers match the 24-column BioBuzz schema."""
-        self.assertEqual(FTC_HEADERS, [
-            "Timestamp", "Match ID", "Match #", "Team #", "Alliance", "Scouter",
-            "Leave", "Auto Hive Tips", "Teleop Hive Tips", "Flower Score",
-            "Flower Descore", "Pollen Shooter", "Nectar Shooter", "Park",
-            "Driver Quality (/5)", "Robot Died", "Defense Rating (/5)",
-            "Drivetrain Speed (/5)", "Intake Speed (/5)", "Shooter Speed (/5)",
-            "Defense Cause", "Died At", "Died Reason", "Comments",
-        ])
-        self.assertEqual(len(FTC_HEADERS), 24)
+    REPORT = {
+        'matchId': 't1_evt_qm1', 'matchNumber': 1, 'teamNumber': 254, 'alliance': 'Red',
+        'scouterName': 'Sam', 'comments': 'ok', 'createdAt': datetime(2026, 3, 1, 14, 5, 9),
+    }
+    FIRST_COLUMNS = {
+        'Timestamp': '2026-03-01 14:05:09', 'Match ID': 't1_evt_qm1', 'Match #': 1,
+        'Team #': 254, 'Alliance': 'Red', 'Scouter': 'Sam',
+    }
+    # Header: (the app's gameData key, a stored value, its cell, the cell without a
+    # value). A rating without a value is blank, so that it does not lower an average.
+    FRC = {
+        'Auto Fuel': ('auto_fuel', 5, 5, 0),
+        'Auto L1 Hang': ('auto_tower_l1', True, 'Yes', 'No'),
+        'Teleop Fuel': ('teleop_fuel', 15, 15, 0),
+        'Climb Level': ('teleop_tower_level', 3, 'Level 3', 'No Climb'),
+        'Defense Rating (/5)': ('defense_rating', 3, 3, ''),
+        'Driver Skill (/5)': ('driver_skill', 4, 4, ''),
+        'Robot Died': ('robot_died', True, 'Yes', 'No'),
+        'Trench Traverse': ('trench_traverse', True, 'Yes', 'No'),
+        'Bump Traverse': ('bump_traverse', True, 'Yes', 'No'),
+        'Shooting Close': ('shooting_range_close', True, 'Yes', 'No'),
+        'Shooting Mid': ('shooting_range_mid', True, 'Yes', 'No'),
+        'Shooting Far': ('shooting_range_far', True, 'Yes', 'No'),
+        'Drivetrain Speed (/5)': ('drivetrain_speed', 4, 4, ''),
+        'Intake Speed (/5)': ('intake_speed', 2, 2, ''),
+        'Shooter Speed (/5)': ('shooter_speed', 5, 5, ''),
+        'Defense Cause': ('defense_cause', 'broke', 'Robot Broke', ''),
+        'Died At': ('died_at_seconds', 65, '1:05', ''),
+        'Died Reason': ('died_reason', 'tipped over', 'tipped over', ''),
+    }
+    FTC = {
+        'Leave': ('leave', True, 'Yes', 'No'),
+        'Auto Hive Tips': ('hive_tips_auto', 3, 3, 0),
+        'Teleop Hive Tips': ('hive_tips_teleop', 8, 8, 0),
+        'Flower Score': ('flower_score', True, 'Yes', 'No'),
+        'Flower Descore': ('flower_descore', True, 'Yes', 'No'),
+        'Pollen Shooter': ('pollen_shooter', True, 'Yes', 'No'),
+        'Nectar Shooter': ('nectar_shooter', True, 'Yes', 'No'),
+        'Park': ('park', True, 'Yes', 'No'),
+        'Driver Quality (/5)': ('driver_quality', 4.0, 4, ''),
+        'Robot Died': ('robot_died', True, 'Yes', 'No'),
+        'Defense Rating (/5)': ('defense_rating', 2, 2, ''),
+        'Drivetrain Speed (/5)': ('drivetrain_speed', 3, 3, ''),
+        'Intake Speed (/5)': ('intake_speed', 3, 3, ''),
+        'Shooter Speed (/5)': ('shooter_speed', 3, 3, ''),
+        'Defense Cause': ('defense_cause', 'strategic', 'Strategic', ''),
+        'Died At': ('died_at_seconds', 5, '0:05', ''),
+        'Died Reason': ('died_reason', 'no battery', 'no battery', ''),
+    }
 
-    def test_transform_frc_report(self):
-        """Test transforming FRC match report to row format."""
-        with patch('services.sheets_service.build'), \
-             patch('services.sheets_service.service_account.Credentials'):
-            service = SheetsService(self.mock_credentials)
+    def cells(self, program, game_data, **fields):
+        """The row as header -> cell."""
+        headers = _service().get_headers(program)
+        row = _service().transform_match_report(
+            {**self.REPORT, 'programType': program, 'gameData': game_data, **fields})
+        self.assertEqual(len(row), len(headers))
+        return dict(zip(headers, row))
 
-        report_data = {
-            'matchId': 'qm1_254',
-            'matchNumber': 1,
-            'teamNumber': 254,
-            'alliance': 'Red',
-            'scouterName': 'Test Scouter',
-            'gameData': {
-                'auto_fuel': 5,
-                'auto_tower_l1': True,
-                'teleop_fuel': 15,
-                'teleop_tower_level': 3,
-                'defense_rating': 3,
-                'driver_skill': 4,
-                'robot_died': True,
-                'trench_traverse': True,
-                'bump_traverse': False,
-                'shooting_range_close': True,
-                'shooting_range_mid': False,
-                'shooting_range_far': False,
-                'drivetrain_speed': 4,
-                'intake_speed': 2,
-                'shooter_speed': 5,
-                'defense_cause': 'broke',
-                'died_at_seconds': 65,
-                'died_reason': 'tipped on the ramp',
-            },
-            'comments': 'Great performance',
-            'createdAt': datetime(2026, 2, 17, 10, 30, 0)
-        }
+    def test_the_columns_and_their_order(self):
+        for headers, columns in ((FRC_HEADERS, self.FRC), (FTC_HEADERS, self.FTC)):
+            self.assertEqual(headers, [*self.FIRST_COLUMNS, *columns, 'Comments'])
 
-        result = service.transform_match_report(report_data)
+    def test_each_game_field_changes_only_the_cell_under_its_header(self):
+        for program, columns in (('FRC', self.FRC), ('FTC', self.FTC)):
+            empty = {**self.FIRST_COLUMNS, 'Comments': 'ok',
+                     **{header: column[3] for header, column in columns.items()}}
+            self.assertEqual(self.cells(program, {}), empty)
+            for header, (key, value, cell, _) in columns.items():
+                with self.subTest(program=program, key=key):
+                    self.assertEqual(self.cells(program, {key: value}), {**empty, header: cell})
 
-        self.assertEqual(len(result), len(FRC_HEADERS))  # 25 columns
-        self.assertEqual(result[1], 'qm1_254')       # Match ID
-        self.assertEqual(result[2], 1)                 # Match #
-        self.assertEqual(result[3], 254)               # Team #
-        self.assertEqual(result[4], 'Red')             # Alliance
-        self.assertEqual(result[5], 'Test Scouter')    # Scouter
-        self.assertEqual(result[6], 5)                 # Auto Fuel
-        self.assertEqual(result[7], 'Yes')             # Auto L1 Hang
-        self.assertEqual(result[8], 15)                # Teleop Fuel
-        self.assertEqual(result[9], 'Level 3')         # Climb Level
-        self.assertEqual(result[10], 3)            # Defense Rating
-        self.assertEqual(result[11], 4)            # Driver Skill
-        self.assertEqual(result[12], 'Yes')            # Robot Died
-        self.assertEqual(result[13], 'Yes')            # Trench Traverse
-        self.assertEqual(result[14], 'No')             # Bump Traverse
-        self.assertEqual(result[15], 'Yes')            # Shooting Close
-        self.assertEqual(result[16], 'No')             # Shooting Mid
-        self.assertEqual(result[17], 'No')             # Shooting Far
-        self.assertEqual(result[18], 4)            # Drivetrain Speed
-        self.assertEqual(result[19], 2)            # Intake Speed
-        self.assertEqual(result[20], 5)            # Shooter Speed
-        self.assertEqual(result[21], 'Robot Broke')    # Defense Cause
-        self.assertEqual(result[22], '1:05')           # Died At
-        self.assertEqual(result[23], 'tipped on the ramp')  # Died Reason
-        self.assertEqual(result[24], 'Great performance')  # Comments
+    def test_each_report_field_changes_only_the_cell_under_its_header(self):
+        for program in ('FRC', 'FTC'):
+            before = self.cells(program, {})
+            for header, key, value in (
+                    ('Match ID', 'matchId', 't1_evt_qm2'), ('Match #', 'matchNumber', 2),
+                    ('Team #', 'teamNumber', 118), ('Alliance', 'alliance', 'Blue'),
+                    ('Scouter', 'scouterName', 'Alex'), ('Comments', 'comments', '=1+1')):
+                with self.subTest(program=program, key=key):
+                    self.assertEqual(self.cells(program, {}, **{key: value}),
+                                     {**before, header: value})
 
-    def test_transform_frc_report_without_a_defense_cause_or_death(self):
-        """Cause/died columns stay blank when the robot never died and no
-        cause was recorded — the common case, most matches have neither."""
-        with patch('services.sheets_service.build'), \
-             patch('services.sheets_service.service_account.Credentials'):
-            service = SheetsService(self.mock_credentials)
+    def test_the_app_saves_the_fields_that_the_sheet_shows(self):
+        """Nothing else ties the two together. If the app renames a field, the
+        sheet shows 0, "No", or a blank cell for every report, with no error."""
+        screens = Path(__file__).parents[2] / 'frontend/lib/presentation/screens'
+        for form, columns in (('frc_rebuilt_form.dart', self.FRC),
+                              ('ftc_biobuzz_form.dart', self.FTC)):
+            with self.subTest(form=form):
+                source = (screens / form).read_text(encoding='utf-8')
+                game_data = re.search(r'get _gameData => \{(.*?)\};', source, re.DOTALL)
+                self.assertIsNotNone(game_data, 'the form changed, so find its fields again')
+                self.assertEqual(set(re.findall(r"^\s*'(\w+)':", game_data[1], re.MULTILINE)),
+                                 {key for key, *_ in columns.values()})
 
-        report_data = {
-            'matchId': 'qm2_254',
-            'matchNumber': 2,
-            'teamNumber': 254,
-            'alliance': 'Red',
-            'scouterName': 'Test Scouter',
-            'gameData': {
-                'defense_rating': 0,
-                'robot_died': False,
-            },
-            'comments': '',
-            'createdAt': datetime(2026, 2, 17, 10, 30, 0)
-        }
-
-        result = service.transform_match_report(report_data)
-
-        self.assertEqual(result[21], '')  # Defense Cause
-        self.assertEqual(result[22], '')  # Died At
-        self.assertEqual(result[23], '')  # Died Reason
-
-    def test_transform_ftc_report(self):
-        """Test transforming FTC match report to row format."""
-        with patch('services.sheets_service.build'), \
-             patch('services.sheets_service.service_account.Credentials'):
-            service = SheetsService(self.mock_credentials)
-
-        report_data = {
-            'matchId': 'ftc_qm1_12345',
-            'matchNumber': 1,
-            'teamNumber': 12345,
-            'alliance': 'Blue',
-            'scouterName': 'FTC Scouter',
-            'programType': 'FTC',
-            'gameData': {
-                'leave': True,
-                'hive_tips_auto': 3,
-                'hive_tips_teleop': 8,
-                'flower_score': True,
-                'flower_descore': False,
-                'pollen_shooter': True,
-                'nectar_shooter': False,
-                'park': True,
-                'driver_quality': 4.0,
-                'robot_died': False,
-                'defense_rating': 2,
-                'drivetrain_speed': 3,
-                'intake_speed': 3,
-                'shooter_speed': 3,
-                'defense_cause': 'strategic',
-            },
-            'comments': 'Solid match',
-            'createdAt': datetime(2026, 3, 1, 14, 0, 0)
-        }
-
-        result = service.transform_match_report(report_data)
-
-        self.assertEqual(len(result), len(FTC_HEADERS))  # 24 columns
-        self.assertEqual(result[1], 'ftc_qm1_12345')  # Match ID
-        self.assertEqual(result[4], 'Blue')             # Alliance
-        self.assertEqual(result[6], 'Yes')              # Leave
-        self.assertEqual(result[7], 3)                  # Auto Hive Tips
-        self.assertEqual(result[8], 8)                  # Teleop Hive Tips
-        self.assertEqual(result[9], 'Yes')              # Flower Score
-        self.assertEqual(result[10], 'No')              # Flower Descore
-        self.assertEqual(result[11], 'Yes')             # Pollen Shooter
-        self.assertEqual(result[12], 'No')              # Nectar Shooter
-        self.assertEqual(result[13], 'Yes')             # Park
-        self.assertEqual(result[14], 4)             # Driver Quality
-        self.assertEqual(result[15], 'No')              # Robot Died
-        self.assertEqual(result[16], 2)             # Defense Rating
-        self.assertEqual(result[17], 3)             # Drivetrain Speed
-        self.assertEqual(result[18], 3)             # Intake Speed
-        self.assertEqual(result[19], 3)             # Shooter Speed
-        self.assertEqual(result[20], 'Strategic')       # Defense Cause
-        self.assertEqual(result[21], '')                # Died At (not set)
-        self.assertEqual(result[22], '')                # Died Reason (not set)
-        self.assertEqual(result[23], 'Solid match')     # Comments
-
-    def test_transform_ftc_report_defaults_missing_game_data(self):
-        """An empty gameData yields zeros and 'No', never an exception."""
-        with patch('services.sheets_service.build'), \
-             patch('services.sheets_service.service_account.Credentials'):
-            service = SheetsService(self.mock_credentials)
-
-        result = service.transform_match_report({
-            'matchId': 'ftc_qm2_1', 'matchNumber': 2, 'teamNumber': 1,
-            'alliance': 'Red', 'programType': 'FTC', 'gameData': {},
-            'createdAt': datetime(2026, 3, 1, 14, 0, 0),
-        })
-
-        self.assertEqual(len(result), len(FTC_HEADERS))
-        self.assertEqual(result[6:8], ['No', 0])
-        self.assertEqual(result[8], 0)
-        self.assertEqual(result[9:14], ['No'] * 5)
-
-    def test_transform_frc_robot_died_true(self):
-        """Test robot died field reads from gameData.robot_died."""
-        with patch('services.sheets_service.build'), \
-             patch('services.sheets_service.service_account.Credentials'):
-            service = SheetsService(self.mock_credentials)
-
-        report_data = {
-            'matchId': 'qm2_254',
-            'matchNumber': 2,
-            'teamNumber': 254,
-            'alliance': 'Blue',
-            'scouterName': 'Test',
-            'gameData': {
-                'auto_fuel': 0,
-                'auto_tower_l1': False,
-                'teleop_fuel': 0,
-                'teleop_tower_level': 0,
-                'defense_rating': 0,
-                'driver_skill': 0,
-                'robot_died': True,
-                'trench_traverse': False,
-                'bump_traverse': False,
-                'shooting_range_close': False,
-                'shooting_range_mid': False,
-                'shooting_range_far': False,
-            },
-            'comments': 'Mechanical failure',
-            'createdAt': datetime(2026, 2, 17, 11, 0, 0)
-        }
-
-        result = service.transform_match_report(report_data)
-        self.assertEqual(result[12], 'Yes')  # Robot Died
+    def test_values_that_need_a_label(self):
+        for header, key, labels in (
+                ('Climb Level', 'teleop_tower_level', {0: 'No Climb', 1: 'Level 1', 2: 'Level 2'}),
+                ('Died At', 'died_at_seconds', {0: '0:00', 59: '0:59', 60: '1:00', 150: '2:30'}),
+                ('Defense Cause', 'defense_cause', {'strategic': 'Strategic', 'new': '', None: ''})):
+            for value, label in labels.items():
+                with self.subTest(key=key, value=value):
+                    self.assertEqual(self.cells('FRC', {key: value})[header], label)
 
 
 class TestReportKeys(unittest.TestCase):
@@ -319,168 +200,85 @@ class TestReportKeys(unittest.TestCase):
             self.assertEqual(_row_keys(row), set())
 
 
+@patch.object(sheets_service, '_sheets_service', None)
 class TestGetSheetsService(unittest.TestCase):
-    """Test cases for get_sheets_service singleton."""
 
     @patch.dict('os.environ', {'GOOGLE_SHEETS_CREDENTIALS': '{"test": "credentials"}'})
     @patch('services.sheets_service.SheetsService')
-    def test_singleton_pattern(self, mock_service_class):
-        """Test that get_sheets_service returns singleton."""
-        mock_instance = Mock()
-        mock_service_class.return_value = mock_instance
-
-        # Reset singleton for test
-        import services.sheets_service as ss
-        ss._sheets_service = None
-
-        service1 = get_sheets_service()
-        mock_service_class.assert_called_once()
-
-        service2 = get_sheets_service()
-        mock_service_class.assert_called_once()
-
-        self.assertEqual(service1, service2)
+    def test_one_instance_is_reused(self, service_class):
+        """A new one for each report would build a client and a connection."""
+        self.assertIs(get_sheets_service(), service_class.return_value)
+        self.assertIs(get_sheets_service(), service_class.return_value)
+        service_class.assert_called_once_with('{"test": "credentials"}')
 
     @patch.dict('os.environ', {}, clear=True)
     def test_missing_credentials(self):
-        """Test error when credentials not set."""
-        import services.sheets_service as ss
-        ss._sheets_service = None
-
-        with self.assertRaises(ValueError) as context:
+        with self.assertRaisesRegex(ValueError, 'GOOGLE_SHEETS_CREDENTIALS not set'):
             get_sheets_service()
-
-        self.assertIn("GOOGLE_SHEETS_CREDENTIALS not set", str(context.exception))
 
 
 class TestVerifyWriteAccess(unittest.TestCase):
     """The write probe is what turns a competition-day mystery into an
     actionable 'share the sheet' message at configure time."""
 
-    def _service(self):
-        from services.sheets_service import SheetsService
-        svc = SheetsService.__new__(SheetsService)
-        svc.service = MagicMock()
-        return svc
+    def setUp(self):
+        self.svc = _service()
+        api = self.svc.service.spreadsheets.return_value
+        self.read, self.write = api.get, api.batchUpdate
+        self.read.return_value.execute.return_value = {'properties': {'title': 'Scouting'}}
 
-    def test_true_when_title_read_and_rewritten_successfully(self):
-        svc = self._service()
-        svc.service.spreadsheets.return_value.get.return_value.execute.return_value = {
-            'properties': {'title': 'Scouting'},
-        }
-        batch_update = svc.service.spreadsheets.return_value.batchUpdate
+    def probe(self):
+        return self.svc.verify_write_access('sheet-abc')
 
-        self.assertTrue(svc.verify_write_access('sheet-abc'))
+    def test_writes_the_current_title_back_and_nothing_else(self):
+        self.assertTrue(self.probe())
+        self.read.assert_called_once_with(spreadsheetId='sheet-abc', fields='properties.title')
+        self.write.assert_called_once_with(spreadsheetId='sheet-abc', body={'requests': [
+            {'updateSpreadsheetProperties': {
+                'properties': {'title': 'Scouting'}, 'fields': 'title'}}]})
+        self.write.return_value.execute.assert_called_once_with()
 
-        batch_update.assert_called_once()
-        _, kwargs = batch_update.call_args
-        self.assertEqual(kwargs['spreadsheetId'], 'sheet-abc')
-        sent_title = kwargs['body']['requests'][0][
-            'updateSpreadsheetProperties'
-        ]['properties']['title']
-        self.assertEqual(sent_title, 'Scouting')
+    def test_a_viewer_can_read_but_has_no_write_access(self):
+        self.write.return_value.execute.side_effect = http_error(403)
+        self.assertFalse(self.probe())
 
-    def test_false_on_http_error_from_initial_read(self):
-        from googleapiclient.errors import HttpError
-        svc = self._service()
-        resp = MagicMock()
-        resp.status = 403
-        svc.service.spreadsheets.return_value.get.return_value.execute.side_effect = (
-            HttpError(resp, b'forbidden')
-        )
-
-        self.assertFalse(svc.verify_write_access('sheet-abc'))
-        svc.service.spreadsheets.return_value.batchUpdate.assert_not_called()
-
-    def test_false_on_http_error_from_write_viewer_share(self):
-        """Regression test: a Viewer-level share can read metadata but is
-        denied the write. This must fail against a read-only probe."""
-        from googleapiclient.errors import HttpError
-        svc = self._service()
-        svc.service.spreadsheets.return_value.get.return_value.execute.return_value = {
-            'properties': {'title': 'Scouting'},
-        }
-        resp = MagicMock()
-        resp.status = 403
-        svc.service.spreadsheets.return_value.batchUpdate.return_value.execute.side_effect = (
-            HttpError(resp, b'forbidden')
-        )
-
-        self.assertFalse(svc.verify_write_access('sheet-abc'))
-
-    def test_false_only_for_no_access_and_not_found(self):
-        svc = self._service()
-        execute = svc.service.spreadsheets.return_value.get.return_value.execute
+    def test_only_no_access_and_not_found_mean_false(self):
+        """To share the sheet again fixes these two, and no other error."""
+        execute = self.read.return_value.execute
         for status in (403, 404):
             execute.side_effect = http_error(status)
-            self.assertFalse(svc.verify_write_access('sheet-abc'))
+            self.assertFalse(self.probe())
+        self.write.assert_not_called()
         for error in (http_error(429), http_error(500), http_error(503), http_error(400),
                       http_error(403, reason='rateLimitExceeded')):
             execute.side_effect = error
             with self.assertRaises(HttpError):
-                svc.verify_write_access('sheet-abc')
+                self.probe()
 
-    def test_a_network_error_is_not_a_credentials_error(self):
-        svc = self._service()
-        svc.service.spreadsheets.return_value.get.return_value.execute.side_effect = (
-            TransportError('connection reset'))
-        with self.assertRaises(TransportError):
-            svc.verify_write_access('sheet-abc')
+    def test_a_bad_key_is_not_a_sharing_problem(self):
+        """It is the operator's to fix. "Share your sheet" sends the admin to a
+        setting that is right already."""
+        for call in (self.write, self.read):
+            call.return_value.execute.side_effect = RefreshError('invalid_grant')
+            with self.assertRaises(SheetsCredentialsError):
+                self.probe()
+
+    def test_a_network_error_is_not_a_bad_key(self):
+        for error in (TransportError('connection reset'), RefreshError('busy', retryable=True)):
+            self.read.return_value.execute.side_effect = error
+            with self.assertRaises(type(error)):
+                self.probe()
 
 
-if __name__ == '__main__':
-    unittest.main()
+class TestCell(unittest.TestCase):
+    """The API rejects a whole batch for one value that it cannot read."""
 
-
-class TestVerifyWriteAccessCredentialFailures(unittest.TestCase):
-    """A bad/rotated service-account credential is an OPERATOR problem, not a
-    sharing problem. It must not be reported as 'share your sheet' — that
-    sends the admin chasing a setting they already got right."""
-
-    def _service(self):
-        from services.sheets_service import SheetsService
-        svc = SheetsService.__new__(SheetsService)
-        svc.service = MagicMock()
-        return svc
-
-    def test_raises_credentials_error_when_read_auth_fails(self):
-        from google.auth.exceptions import RefreshError
-        from services.sheets_service import SheetsCredentialsError
-
-        svc = self._service()
-        svc.service.spreadsheets.return_value.get.return_value.execute.side_effect = (
-            RefreshError('invalid_grant')
-        )
-
-        with self.assertRaises(SheetsCredentialsError):
-            svc.verify_write_access('sheet-abc')
-
-    def test_raises_credentials_error_when_write_auth_fails(self):
-        from google.auth.exceptions import RefreshError
-        from services.sheets_service import SheetsCredentialsError
-
-        svc = self._service()
-        svc.service.spreadsheets.return_value.get.return_value.execute.return_value = {
-            'properties': {'title': 'Scouting'},
-        }
-        svc.service.spreadsheets.return_value.batchUpdate.return_value.execute.side_effect = (
-            RefreshError('invalid_grant')
-        )
-
-        with self.assertRaises(SheetsCredentialsError):
-            svc.verify_write_access('sheet-abc')
-
-    def test_http_error_still_returns_false_not_raises(self):
-        """The sharing path must be unaffected by the credentials handling."""
-        from googleapiclient.errors import HttpError
-        svc = self._service()
-        resp = MagicMock()
-        resp.status = 403
-        svc.service.spreadsheets.return_value.get.return_value.execute.side_effect = (
-            HttpError(resp, b'forbidden')
-        )
-
-        self.assertFalse(svc.verify_write_access('sheet-abc'))
+    def test_only_values_that_the_api_accepts(self):
+        for value, cell in ((None, ''), (float('nan'), ''), (float('inf'), ''), (1.5, 1.5),
+                            (0, 0), (False, False), ('=1+1', '=1+1'), ({'a': 1}, "{'a': 1}")):
+            with self.subTest(value=value):
+                self.assertEqual(_cell(value), cell)
+        self.assertEqual(len(_cell('x' * 60_000)), 50_000)
 
 
 class TestRating(unittest.TestCase):
@@ -498,16 +296,11 @@ class TestRating(unittest.TestCase):
 class TestSheetStyling(unittest.TestCase):
     """_style_sheet is formatting only and must never break a sync."""
 
-    def _service(self):
-        svc = SheetsService.__new__(SheetsService)
-        svc.service = MagicMock()
-        return svc
-
     def _requests(self, svc):
         return svc.service.spreadsheets().batchUpdate.call_args.kwargs['body']['requests']
 
     def test_freezes_header_filters_and_bands_in_one_batch(self):
-        svc = self._service()
+        svc = _service()
         svc._style_sheet('sid', 7, 'FRC')
         self.assertEqual(svc.service.spreadsheets().batchUpdate.call_count, 1)
         kinds = [next(iter(r)) for r in self._requests(svc)]
@@ -515,7 +308,7 @@ class TestSheetStyling(unittest.TestCase):
             self.assertIn(kind, kinds)
 
     def test_never_writes_cell_values(self):
-        svc = self._service()
+        svc = _service()
         svc._style_sheet('sid', 7, 'FTC')
         self.assertFalse(svc.service.spreadsheets().values.called)
         for r in self._requests(svc):
@@ -523,14 +316,14 @@ class TestSheetStyling(unittest.TestCase):
 
     def test_sets_a_width_for_every_column(self):
         for program, headers in (('FRC', FRC_HEADERS), ('FTC', FTC_HEADERS)):
-            svc = self._service()
+            svc = _service()
             svc._style_sheet('sid', 7, program)
             widths = [r for r in self._requests(svc)
                       if r.get('updateDimensionProperties', {}).get('range', {}).get('dimension') == 'COLUMNS']
             self.assertEqual(len(widths), len(headers))
 
     def test_highlight_rules_point_at_the_right_columns(self):
-        svc = self._service()
+        svc = _service()
         svc._style_sheet('sid', 7, 'FRC')
         rules = [r['addConditionalFormatRule']['rule'] for r in self._requests(svc)
                  if 'addConditionalFormatRule' in r]
@@ -541,12 +334,12 @@ class TestSheetStyling(unittest.TestCase):
         self.assertIn(f'=LOWER(${alliance_col}2)="red"', formulas)
 
     def test_styling_failure_is_swallowed(self):
-        svc = self._service()
+        svc = _service()
         svc.service.spreadsheets().batchUpdate().execute.side_effect = Exception('boom')
         svc._style_sheet('sid', 7, 'FRC')  # must not raise
 
     def test_existing_unstyled_tab_gets_styled_once(self):
-        svc = self._service()
+        svc = _service()
         svc._style_existing_sheet = Mock()
         get = svc.service.spreadsheets().get
         get().execute.return_value = {'sheets': [{'properties': {
@@ -561,33 +354,25 @@ class TestSheetStyling(unittest.TestCase):
         svc.get_or_create_sheet('sid', 'evt', 'FRC')
         svc._style_existing_sheet.assert_not_called()
 
-    def _legacy(self, row1):
-        svc = self._service()
-        svc._style_sheet = Mock()
-        svc._write_headers = Mock()
-        svc.service.spreadsheets().values().get().execute.return_value = {'values': [row1]}
-        svc._style_existing_sheet('sid', 'evt', 3, 'FRC', [11])
-        return svc
-
-    def test_legacy_tab_same_layout_gets_new_headers_and_highlights(self):
-        svc = self._legacy([h.replace(' (/5)', '') for h in FRC_HEADERS])
-        svc._write_headers.assert_called_once()
-        svc._style_sheet.assert_called_once_with('sid', 3, 'FRC', [11], highlight=True)
-
-    def test_legacy_tab_other_layout_keeps_headers_and_skips_highlights(self):
-        svc = self._legacy(['Timestamp', 'Match ID', 'Match #'])
-        svc._write_headers.assert_not_called()
-        svc._style_sheet.assert_called_once_with('sid', 3, 'FRC', [11], highlight=False)
+    def test_highlights_need_the_current_layout(self):
+        """They address columns by letter. test_sheets_export.py checks what
+        happens to the headers of such a tab."""
+        for row1, highlight in ((FRC_HEADERS, True), (['Timestamp', 'Match ID', 'Match #'], False)):
+            svc = _service()
+            svc._style_sheet = Mock()
+            svc.service.spreadsheets().values().get().execute.return_value = {'values': [row1]}
+            svc._style_existing_sheet('sid', 'evt', 3, 'FRC', [11])
+            svc._style_sheet.assert_called_once_with('sid', 3, 'FRC', [11], highlight=highlight)
 
     def test_existing_banding_is_deleted_before_adding(self):
-        svc = self._service()
+        svc = _service()
         svc._style_sheet('sid', 3, 'FRC', existing_banding_ids=[11])
         kinds = [next(iter(r)) for r in self._requests(svc)]
         self.assertLess(kinds.index('deleteBanding'), kinds.index('addBanding'))
 
     def test_match_id_is_hidden_not_removed(self):
         for program, headers in (('FRC', FRC_HEADERS), ('FTC', FTC_HEADERS)):
-            svc = self._service()
+            svc = _service()
             svc._style_sheet('sid', 7, program)
             col = headers.index('Match ID')
             self.assertEqual(col, 1)  # _row_keys reads column B
@@ -596,7 +381,7 @@ class TestSheetStyling(unittest.TestCase):
             self.assertEqual([h['range']['startIndex'] for h in hidden], [col])
 
     def test_unfrozen_tab_with_our_color_is_not_restyled(self):
-        svc = self._service()
+        svc = _service()
         svc._style_existing_sheet = Mock()
         svc.service.spreadsheets().get().execute.return_value = {'sheets': [{'properties': {
             'title': 'evt', 'sheetId': 3,
@@ -607,7 +392,7 @@ class TestSheetStyling(unittest.TestCase):
         svc._style_existing_sheet.assert_not_called()
 
     def test_a_foreign_tab_color_does_not_count_as_styled(self):
-        svc = self._service()
+        svc = _service()
         svc._style_existing_sheet = Mock()
         svc.service.spreadsheets().get().execute.return_value = {'sheets': [{'properties': {
             'title': 'evt', 'sheetId': 3,
@@ -618,10 +403,13 @@ class TestSheetStyling(unittest.TestCase):
         svc._style_existing_sheet.assert_called_once()
 
     def test_styling_sets_the_tab_color_marker(self):
-        svc = self._service()
+        svc = _service()
         svc._style_sheet('sid', 7, 'FRC')
         props = [r['updateSheetProperties'] for r in self._requests(svc)
                  if 'updateSheetProperties' in r][0]
         self.assertIn('tabColorStyle', props['properties'])
         self.assertIn('tabColorStyle', props['fields'])
 
+
+if __name__ == '__main__':
+    unittest.main()

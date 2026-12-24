@@ -144,11 +144,6 @@ class FirestoreRepository implements ScoutingRepository {
     return snapshot.docs.map((doc) => MatchReport.fromFirestore(doc)).toList();
   }
 
-  Future<List<MatchReport>> getDeletedMatches(String eventId) async {
-    final snapshot = await _matchesQuery(eventId, isDeleted: true).get();
-    return snapshot.docs.map((doc) => MatchReport.fromFirestore(doc)).toList();
-  }
-
   @override
   Future<void> createMatch(String eventId, MatchReport match) async {
     _logger.d('Writing match to: matches/${match.id}');
@@ -177,13 +172,12 @@ class FirestoreRepository implements ScoutingRepository {
     );
   }
 
-  /// Backfill teamId when it isn't already in the payload, so trash/restore
-  /// writes that race a hard-delete (the doc no longer exists, so set+merge
-  /// becomes a CREATE carrying only {isDeleted: ...}) still satisfy the
-  /// matches/{id} create rule's isValidTeamId() check. createMatch and
-  /// updateMatch already include teamId via _prepareForFirestore.
+  /// Adds the sync stamp, so send every match payload through this. Adds the
+  /// teamId too, if the payload has none (trash and restore).
   ///
-  /// Adds the sync stamp too, so send every match payload through this.
+  /// The teamId does not let a trash or a restore bring back a report that
+  /// another device deleted for good. That write is then a create, and the
+  /// create rule refuses it, because it has no eventId.
   Map<String, dynamic> _stamped(Map<String, dynamic> data) {
     final stamped = <String, dynamic>{...data, ...syncStamp()};
     if (!stamped.containsKey('teamId') &&
@@ -301,17 +295,20 @@ class FirestoreRepository implements ScoutingRepository {
     // Editing a match only ever carries a frozen isDeleted snapshot from
     // whenever the scout opened the wizard (see match_details.dart's
     // _openEditForm doc comment). Omitting it from the write payload — with
-    // merge:true leaving the field untouched server-side — stops a slow
+    // an update leaving the field untouched server-side — stops a slow
     // edit from silently resurrecting a match another scout trashed in the
     // meantime; trashMatch/restoreMatch remain the only writers of isDeleted.
     final payload = _stamped(prepared.toFirestore()..remove('isDeleted'));
+    // An update, not a set with merge. If another device deleted the report for
+    // good, the server refuses the update and the scout gets a warning. A set
+    // would make a new document without isDeleted, which no list shows.
+    //
+    // An update replaces the whole gameData map. So the forms copy the keys
+    // that they do not know from the stored report.
     _fireReportWrite(
       match.id,
       MatchWriteKind.update,
-      () => _firestore
-          .collection('matches')
-          .doc(match.id)
-          .set(payload, SetOptions(merge: true)),
+      () => _firestore.collection('matches').doc(match.id).update(payload),
       failure: 'Changes to ${_reportLabel(match)} were not saved',
     );
   }
@@ -319,10 +316,8 @@ class FirestoreRepository implements ScoutingRepository {
   @override
   Future<void> trashMatch(String eventId, String matchId) async {
     _logger.d('Trashing match: $matchId');
-    // set+merge so this doesn't throw NOT_FOUND when the matching create
-    // op hasn't synced yet (offline queue) or when another client just
-    // hard-deleted the doc. The on_match_written trigger keys off
-    // isDeleted, so a self-healing re-creation here is acceptable.
+    // If another device just deleted the report for good, the rules refuse
+    // this write, and the report stays deleted (see _stamped).
     _fireWrite(
       () => _firestore
           .collection('matches')

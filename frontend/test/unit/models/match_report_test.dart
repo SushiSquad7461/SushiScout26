@@ -1,52 +1,213 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/data/models/match_report.dart';
 
+/// Every number, yes/no value and text that a form stores in gameData.
+const _countKeys = [
+  'auto_fuel',
+  'teleop_fuel',
+  'teleop_tower_level',
+  'defense_rating',
+  'driver_skill',
+  'drivetrain_speed',
+  'intake_speed',
+  'shooter_speed',
+  'hive_tips_auto',
+  'hive_tips_teleop',
+  'driver_quality',
+];
+List<num> _counts(MatchReport r) => [
+  r.autoFuel,
+  r.teleopFuel,
+  r.teleopTowerLevel,
+  r.defenseRating,
+  r.driverSkill,
+  r.drivetrainSpeed,
+  r.intakeSpeed,
+  r.shooterSpeed,
+  r.hiveTipsAuto,
+  r.hiveTipsTeleop,
+  r.driverQuality,
+];
+
+const _flagKeys = [
+  'robot_died',
+  'auto_tower_l1',
+  'trench_traverse',
+  'bump_traverse',
+  'shooting_range_close',
+  'shooting_range_mid',
+  'shooting_range_far',
+  'leave',
+  'flower_score',
+  'flower_descore',
+  'pollen_shooter',
+  'nectar_shooter',
+  'park',
+];
+List<bool> _flags(MatchReport r) => [
+  r.robotDied,
+  r.autoTowerL1,
+  r.trenchTraverse,
+  r.bumpTraverse,
+  r.shootingRangeClose,
+  r.shootingRangeMid,
+  r.shootingRangeFar,
+  r.leave,
+  r.flowerScore,
+  r.flowerDescore,
+  r.pollenShooter,
+  r.nectarShooter,
+  r.park,
+];
+
+MatchReport _withGameData(Map<String, dynamic> gameData) => MatchReport(
+  id: 'm1',
+  matchId: 'qm1',
+  matchNumber: 1,
+  teamNumber: 254,
+  alliance: 'Red',
+  scouterName: 'Scouter',
+  gameData: gameData,
+  createdAt: DateTime(2026),
+);
+
 void main() {
   group('MatchReport', () {
-    test('should create MatchReport with all required fields', () {
-      final report = MatchReport(
-        id: 'match123',
-        matchId: 'qm1_254',
-        matchNumber: 1,
-        teamNumber: 254,
-        alliance: 'Red',
-        scouterName: 'Test Scouter',
-        gameData: {'auto_fuel': 5, 'teleop_fuel': 10},
-        createdAt: DateTime(2026, 3, 15, 14, 30),
-      );
+    group('Firestore document', () {
+      late DocumentReference<Map<String, dynamic>> doc;
 
-      expect(report.id, 'match123');
-      expect(report.matchId, 'qm1_254');
-      expect(report.matchNumber, 1);
-      expect(report.teamNumber, 254);
-      expect(report.alliance, 'Red');
-      expect(report.scouterName, 'Test Scouter');
-      expect(report.gameData, {'auto_fuel': 5, 'teleop_fuel': 10});
-      expect(report.robotDied, false);
-      expect(report.comments, '');
-      expect(report.isSynced, false);
-      expect(report.isDeleted, false);
+      setUp(() {
+        doc = FakeFirebaseFirestore()
+            .collection('matches')
+            .doc('teamA_2026casj_qm12_7461');
+      });
+
+      test('holds every field, and reads back the same', () async {
+        const gameData = {
+          'auto_fuel': 3,
+          'auto_tower_l1': true,
+          'died_at_seconds': null,
+        };
+        final report = MatchReport(
+          id: 'teamA_2026casj_qm12_7461',
+          matchId: 'teamA_2026casj_qm12',
+          matchNumber: 12,
+          teamNumber: 7461,
+          alliance: 'Blue',
+          scouterName: 'Zoë',
+          gameData: gameData,
+          comments: 'fast',
+          createdAt: DateTime(2026, 3, 15, 14, 30),
+          isDeleted: true,
+          eventId: 'teamA_2026casj',
+          teamId: 'teamA',
+          programType: 'FTC',
+        );
+        await doc.set(report.toFirestore());
+        final stored = await doc.get();
+
+        // The Cloud Functions read these names.
+        expect(stored.data(), {
+          'matchId': 'teamA_2026casj_qm12',
+          'matchNumber': 12,
+          'teamNumber': 7461,
+          'alliance': 'Blue',
+          'scouterName': 'Zoë',
+          'gameData': gameData,
+          'comments': 'fast',
+          'createdAt': Timestamp.fromDate(DateTime(2026, 3, 15, 14, 30)),
+          'isDeleted': true,
+          'eventId': 'teamA_2026casj',
+          'teamId': 'teamA',
+          'programType': 'FTC',
+        });
+        final read = MatchReport.fromFirestore(stored);
+        expect(read.id, report.id);
+        expect(read.toFirestore(), report.toFirestore());
+      });
+
+      // One report that cannot be read stops the whole match list.
+      test('with no fields still reads', () async {
+        await doc.set({});
+
+        final read = MatchReport.fromFirestore(await doc.get());
+
+        expect(read.matchNumber, 0);
+        expect(read.teamNumber, 0);
+        expect(read.scouterName, '');
+        expect(read.comments, '');
+        expect(read.gameData, isEmpty);
+        expect(read.robotDied, isFalse);
+        expect(read.isDeleted, isFalse);
+        expect(read.programType, 'FRC');
+      });
+
+      // The app never writes a wrong type, but an edit in the Firebase console
+      // can.
+      test('with a wrong type in any field still reads', () async {
+        final valid = _withGameData(const {}).toFirestore();
+        for (final field in valid.keys) {
+          for (final odd in <Object>[
+            'x',
+            3.5,
+            double.nan,
+            true,
+            [1],
+            {'a': 1},
+          ]) {
+            await doc.set({...valid, field: odd});
+            final read = MatchReport.fromFirestore(await doc.get());
+
+            if (field != 'teamNumber') expect(read.teamNumber, 254);
+            if (field != 'scouterName') expect(read.scouterName, 'Scouter');
+          }
+        }
+      });
+
+      test('keeps a value that is only stored as another type', () async {
+        await doc.set({
+          'matchNumber': '12',
+          'teamNumber': 254.0,
+          'scouterName': 971,
+          'createdAt': '2026-03-15T14:30:00',
+        });
+        final read = MatchReport.fromFirestore(await doc.get());
+
+        expect(read.matchNumber, 12);
+        expect(read.teamNumber, 254);
+        expect(read.scouterName, '971');
+        expect(read.createdAt, DateTime(2026, 3, 15, 14, 30));
+      });
     });
 
-    test('should create MatchReport with optional fields', () {
-      final report = MatchReport(
-        id: 'match456',
-        matchId: 'qm2_118',
-        matchNumber: 2,
-        teamNumber: 118,
-        alliance: 'Blue',
-        scouterName: 'Another Scouter',
-        gameData: {'auto_fuel': 3, 'robot_died': true},
-        comments: 'Robot had mechanical issues',
-        createdAt: DateTime(2026, 3, 15, 15, 0),
-        isSynced: true,
-        isDeleted: true,
-      );
+    test('a game value with a wrong type gives its value or the default', () {
+      for (final (stored, count, flag) in <(Object, num, bool)>[
+        (3.0, 3, false),
+        ('12', 12, false),
+        ('true', 0, true),
+        ('x', 0, false),
+        (double.infinity, 0, false),
+        ([1], 0, false),
+      ]) {
+        final report = _withGameData({
+          for (final key in [
+            ..._countKeys,
+            ..._flagKeys,
+            'died_at_seconds',
+            'died_reason',
+            'defense_cause',
+          ])
+            key: stored,
+        });
 
-      expect(report.robotDied, true);
-      expect(report.comments, 'Robot had mechanical issues');
-      expect(report.isSynced, true);
-      expect(report.isDeleted, true);
+        expect(_counts(report), everyElement(count), reason: '$stored');
+        expect(_flags(report), everyElement(flag), reason: '$stored');
+        expect(report.diedAtSeconds ?? 0, count, reason: '$stored');
+        expect(report.diedReason, stored is List ? '' : '$stored');
+        expect(report.defenseCause, stored is List ? isNull : '$stored');
+      }
     });
 
     test(
@@ -137,241 +298,6 @@ void main() {
       },
     );
 
-    test('should support different alliances', () {
-      final redAlliance = MatchReport(
-        id: 'red123',
-        matchId: 'qm1',
-        matchNumber: 1,
-        teamNumber: 1,
-        alliance: 'Red',
-        scouterName: 'Scouter',
-        gameData: {},
-        createdAt: DateTime.now(),
-      );
-
-      final blueAlliance = MatchReport(
-        id: 'blue123',
-        matchId: 'qm2',
-        matchNumber: 2,
-        teamNumber: 2,
-        alliance: 'Blue',
-        scouterName: 'Scouter',
-        gameData: {},
-        createdAt: DateTime.now(),
-      );
-
-      expect(redAlliance.alliance, 'Red');
-      expect(blueAlliance.alliance, 'Blue');
-    });
-
-    test('should handle empty game data', () {
-      final report = MatchReport(
-        id: 'empty123',
-        matchId: 'qm3',
-        matchNumber: 3,
-        teamNumber: 3,
-        alliance: 'Red',
-        scouterName: 'Scouter',
-        gameData: {},
-        createdAt: DateTime.now(),
-      );
-
-      expect(report.gameData, isEmpty);
-    });
-
-    test('should handle complex game data', () {
-      final complexData = {
-        'auto_fuel': 5,
-        'teleop_fuel': 15,
-        'defense_rating': 4,
-        'driver_skill': 5,
-        'hive_tips_auto': 3,
-        'hive_tips_teleop': 8,
-        'climbed': true,
-        'parked': false,
-      };
-
-      final report = MatchReport(
-        id: 'complex123',
-        matchId: 'qm4',
-        matchNumber: 4,
-        teamNumber: 4,
-        alliance: 'Blue',
-        scouterName: 'Scouter',
-        gameData: complexData,
-        createdAt: DateTime.now(),
-      );
-
-      expect(report.gameData['auto_fuel'], 5);
-      expect(report.gameData['defense_rating'], 4);
-      expect(report.gameData['climbed'], true);
-      expect(report.gameData.length, 8);
-    });
-
-    test('should handle multiline comments', () {
-      final report = MatchReport(
-        id: 'comment123',
-        matchId: 'qm5',
-        matchNumber: 5,
-        teamNumber: 5,
-        alliance: 'Red',
-        scouterName: 'Scouter',
-        gameData: {},
-        comments: 'Line 1\nLine 2\nLine 3',
-        createdAt: DateTime.now(),
-      );
-
-      expect(report.comments, 'Line 1\nLine 2\nLine 3');
-    });
-
-    test('should handle special characters in comments', () {
-      final report = MatchReport(
-        id: 'special123',
-        matchId: 'qm6',
-        matchNumber: 6,
-        teamNumber: 6,
-        alliance: 'Blue',
-        scouterName: 'Scouter',
-        gameData: {},
-        comments: 'Special chars: !@#\$%^&*()_+-=[]{}|;\':",./<>?',
-        createdAt: DateTime.now(),
-      );
-
-      expect(report.comments.contains('!@#'), true);
-    });
-
-    group('default values', () {
-      test('should have correct default values', () {
-        final report = MatchReport(
-          id: 'defaults123',
-          matchId: 'qm7',
-          matchNumber: 7,
-          teamNumber: 7,
-          alliance: 'Red',
-          scouterName: 'Scouter',
-          gameData: {},
-          createdAt: DateTime.now(),
-        );
-
-        expect(report.robotDied, false);
-        expect(report.comments, '');
-        expect(report.isSynced, false);
-        expect(report.isDeleted, false);
-      });
-    });
-
-    group('sync status', () {
-      test('should track synced status', () {
-        final unsyncedReport = MatchReport(
-          id: 'unsynced',
-          matchId: 'qm8',
-          matchNumber: 8,
-          teamNumber: 8,
-          alliance: 'Red',
-          scouterName: 'Scouter',
-          gameData: {},
-          createdAt: DateTime.now(),
-          isSynced: false,
-        );
-
-        final syncedReport = MatchReport(
-          id: 'synced',
-          matchId: 'qm9',
-          matchNumber: 9,
-          teamNumber: 9,
-          alliance: 'Blue',
-          scouterName: 'Scouter',
-          gameData: {},
-          createdAt: DateTime.now(),
-          isSynced: true,
-        );
-
-        expect(unsyncedReport.isSynced, false);
-        expect(syncedReport.isSynced, true);
-      });
-    });
-
-    group('trash status', () {
-      test('should track deleted status', () {
-        final activeReport = MatchReport(
-          id: 'active',
-          matchId: 'qm10',
-          matchNumber: 10,
-          teamNumber: 10,
-          alliance: 'Red',
-          scouterName: 'Scouter',
-          gameData: {},
-          createdAt: DateTime.now(),
-          isDeleted: false,
-        );
-
-        final deletedReport = MatchReport(
-          id: 'deleted',
-          matchId: 'qm11',
-          matchNumber: 11,
-          teamNumber: 11,
-          alliance: 'Blue',
-          scouterName: 'Scouter',
-          gameData: {},
-          createdAt: DateTime.now(),
-          isDeleted: true,
-        );
-
-        expect(activeReport.isDeleted, false);
-        expect(deletedReport.isDeleted, true);
-      });
-    });
-    group('JSON serialization', () {
-      test('should serialize to JSON correctly', () {
-        final report = MatchReport(
-          id: 'json123',
-          matchId: 'qm12',
-          matchNumber: 12,
-          teamNumber: 12,
-          alliance: 'Red',
-          scouterName: 'Scouter',
-          gameData: {'fuel': 10},
-          createdAt: DateTime(2026, 3, 15, 16, 0),
-          isSynced: true,
-          isDeleted: false,
-        );
-
-        final json = report.toJson();
-
-        expect(json['id'], 'json123');
-        expect(json['matchId'], 'qm12');
-        expect(json['matchNumber'], 12);
-        expect(json['gameData'], {'fuel': 10});
-        expect(json['createdAt'], report.createdAt.toIso8601String());
-        expect(json['isSynced'], true);
-      });
-
-      test('should deserialize from JSON correctly', () {
-        final json = {
-          'id': 'json456',
-          'matchId': 'qm13',
-          'matchNumber': 13,
-          'teamNumber': 13,
-          'alliance': 'Blue',
-          'scouterName': 'Scouter',
-          'gameData': {'fuel': 20},
-          'createdAt': DateTime(2026, 3, 15, 17, 0).toIso8601String(),
-          'isSynced': false,
-          'isDeleted': true,
-        };
-
-        final report = MatchReport.fromJson(json);
-
-        expect(report.id, 'json456');
-        expect(report.matchId, 'qm13');
-        expect(report.matchNumber, 13);
-        expect(report.gameData, {'fuel': 20});
-        expect(report.createdAt, DateTime(2026, 3, 15, 17, 0));
-        expect(report.isSynced, false);
-        expect(report.isDeleted, true);
-      });
-    });
-
     group('FTC BIOBUZZ', () {
       MatchReport build(
         Map<String, dynamic> gameData, {
@@ -424,6 +350,7 @@ void main() {
 
       test('a num stored as a double still reads as an int count', () {
         expect(build({'hive_tips_auto': 2.0}).hiveTipsAuto, 2);
+        expect(build({'hive_tips_teleop': 4.0}).hiveTipsTeleop, 4);
       });
 
       test('isFtc is true for a hive_tips_auto map', () {

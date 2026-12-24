@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:math';
+
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import '../../core/animations.dart';
 import '../theme/app_theme.dart';
@@ -27,11 +30,12 @@ class MatchTiming {
     required this.endgameSeconds,
   });
 
-  /// FRC: 15s auto, 3s transition, 2:15 teleop, last 30s is endgame.
+  /// FRC 2026 REBUILT (game manual 6.4): 20s auto, 3s delay, 2:20 teleop, last
+  /// 30s is endgame. Check these numbers for each new game.
   static const MatchTiming frc = MatchTiming(
-    autoSeconds: 15,
+    autoSeconds: 20,
     transitionSeconds: 3,
-    teleopSeconds: 135,
+    teleopSeconds: 140,
     endgameSeconds: 30,
   );
 
@@ -78,7 +82,7 @@ class MatchTiming {
 /// `brand.ink` = black) came out as an empty black box.
 ///
 /// All timer behaviour below — durations, phase thresholds, haptics, the
-/// controller, `onMatchFinished` — is unchanged.
+/// controller — is unchanged.
 class MatchTimerController extends ChangeNotifier {
   /// The timer's live countdown, updated every tick. Lets an owning form
   /// read "how much time is left" on demand — for example to timestamp the
@@ -87,7 +91,7 @@ class MatchTimerController extends ChangeNotifier {
   /// This is the match CLOCK reading (see [MatchTimer.clockSeconds]), so a
   /// "died at" time recorded from it matches what the scout was looking at.
   final ValueNotifier<int> secondsRemaining = ValueNotifier<int>(
-    MatchTimer.clockStartSeconds,
+    MatchTiming.frc.clockStartSeconds,
   );
 
   void start() {
@@ -102,7 +106,6 @@ class MatchTimerController extends ChangeNotifier {
 }
 
 class MatchTimer extends StatefulWidget implements PreferredSizeWidget {
-  final VoidCallback? onMatchFinished;
   final MatchTimerController? controller;
 
   /// Fires once per phase change, after the match has started, with the
@@ -121,33 +124,10 @@ class MatchTimer extends StatefulWidget implements PreferredSizeWidget {
 
   const MatchTimer({
     super.key,
-    this.onMatchFinished,
     this.controller,
     this.onPhaseChanged,
     this.timing = MatchTiming.frc,
   });
-
-  /// FRC total match length: 15s auto + 3s field-disabled transition + 2:15
-  /// teleop (including the 30s endgame window). This is the internal tick
-  /// count that drives phases and progress, NOT the clock the scout sees —
-  /// see [clockSeconds]. The FRC values stay here as constants; a timer
-  /// with another [timing] reads its own lengths from that object.
-  static const int totalDurationSeconds = 153;
-
-  static const int autoSeconds = 15;
-  static const int transitionSeconds = 3;
-
-  /// What the match clock reads before the match starts: 2:30, as on a real
-  /// field timer. FRC (15s + 2:15) and FTC (30s + 2:00) both start at 2:30.
-  static const int clockStartSeconds = 150;
-
-  /// The FRC match clock reading for [remaining] internal ticks. Auto counts
-  /// 2:30 down to 2:15. The clock then holds at 2:15 through the 3s
-  /// field-disabled transition, as on a real field, and teleop counts 2:15
-  /// down to 0:00. Teleop and endgame readings equal the internal count, so
-  /// the 30s endgame window still lines up with 0:30 on the clock.
-  static int clockSeconds(int remaining) =>
-      MatchTiming.frc.clockSeconds(remaining);
 
   @override
   State<MatchTimer> createState() => _MatchTimerState();
@@ -158,7 +138,15 @@ class MatchTimer extends StatefulWidget implements PreferredSizeWidget {
 
 class _MatchTimerState extends State<MatchTimer> {
   Timer? _timer;
+  late final AppLifecycleListener _lifecycle;
   late int _secondsRemaining = widget.timing.totalSeconds;
+
+  /// How long the match ran up to [_readAt]. A pause does not count.
+  Duration _elapsed = Duration.zero;
+
+  /// When the running timer last read the wall clock.
+  DateTime _readAt = clock.now();
+
   bool _isRunning = false;
   MatchTiming get _timing => widget.timing;
   int get _totalDuration => _timing.totalSeconds;
@@ -200,6 +188,16 @@ class _MatchTimerState extends State<MatchTimer> {
     }
   }
 
+  /// Whichever of black and white reads better on [fill]. This is always
+  /// 4.5:1 or more. [AppTheme.onFill] prefers white, and the brand uses it in
+  /// many places, but white on the pink AUTO chip is only 2.6:1.
+  static Color _labelOn(TeamBrand brand, Color fill) {
+    final light = fill.computeLuminance() + 0.05;
+    final onInk = light / (brand.ink.computeLuminance() + 0.05);
+    final onPaper = (brand.paper.computeLuminance() + 0.05) / light;
+    return onInk > onPaper ? brand.ink : brand.paper;
+  }
+
   /// The screen-edge flash color for [phase]. Kept apart from [_phaseFill]
   /// on purpose: chip fills sit on ink chrome and include grey (TRANSITION)
   /// and paper (TELEOP), which barely show as a border flash. These are
@@ -224,6 +222,7 @@ class _MatchTimerState extends State<MatchTimer> {
   @override
   void initState() {
     super.initState();
+    _lifecycle = AppLifecycleListener(onResume: _catchUp);
     widget.controller?.addListener(_handleControllerStart);
     _lastNotifiedPhase = _currentPhase;
     widget.controller?.secondsRemaining.value = _timing.clockSeconds(
@@ -255,6 +254,7 @@ class _MatchTimerState extends State<MatchTimer> {
   @override
   void dispose() {
     widget.controller?.removeListener(_handleControllerStart);
+    _lifecycle.dispose();
     _timer?.cancel();
     super.dispose();
   }
@@ -267,6 +267,7 @@ class _MatchTimerState extends State<MatchTimer> {
 
   void _toggleTimer() {
     if (_isRunning) {
+      _readClock();
       _stopTimer();
       AppHaptics.light();
     } else {
@@ -277,18 +278,47 @@ class _MatchTimerState extends State<MatchTimer> {
   }
 
   void _startTimer() {
+    _readAt = clock.now();
     setState(() => _isRunning = true);
-    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+    _scheduleTick();
+  }
+
+  /// Ticks when the next whole second of the match is over.
+  void _scheduleTick() {
+    final wait = Duration(seconds: _elapsed.inSeconds + 1) - _elapsed;
+    _timer = Timer(wait, () {
       if (!mounted) return;
       if (_secondsRemaining > 0) {
-        setState(() => _secondsRemaining--);
+        _readClock(atLeast: wait);
+        _scheduleTick();
       } else {
         _stopTimer();
         AppHaptics.heavy();
-        widget.onMatchFinished?.call();
       }
-      _syncControllerAndNotifyPhase();
     });
+  }
+
+  /// Sets the time from the wall clock. To count ticks is not enough: none
+  /// come while the phone suspends the app, and a slow app skips some.
+  ///
+  /// The device clock can jump back. The time then moves on by [atLeast].
+  void _readClock({Duration atLeast = Duration.zero}) {
+    final now = clock.now();
+    final passed = now.difference(_readAt);
+    _readAt = now;
+    _elapsed += passed > atLeast ? passed : atLeast;
+    setState(
+      () => _secondsRemaining = max(0, _totalDuration - _elapsed.inSeconds),
+    );
+    _syncControllerAndNotifyPhase();
+  }
+
+  /// Shows the right time as soon as the app is back.
+  void _catchUp() {
+    if (!_isRunning) return;
+    _timer?.cancel();
+    _readClock();
+    _scheduleTick();
   }
 
   void _stopTimer() {
@@ -298,6 +328,7 @@ class _MatchTimerState extends State<MatchTimer> {
 
   void _resetTimer() {
     _stopTimer();
+    _elapsed = Duration.zero;
     AppHaptics.error();
     if (mounted) {
       setState(() => _secondsRemaining = _totalDuration);
@@ -385,7 +416,10 @@ class _MatchTimerState extends State<MatchTimer> {
                   // Reset button — visible when timer has been used
                   if (_hasStarted)
                     Semantics(
-                      label: 'Reset match timer to 2 minutes 30 seconds',
+                      label:
+                          'Reset match timer to '
+                          '${_timing.clockStartSeconds ~/ 60} minutes '
+                          '${_timing.clockStartSeconds % 60} seconds',
                       button: true,
                       child: IconButton(
                         onPressed: _resetTimer,
@@ -418,7 +452,7 @@ class _MatchTimerState extends State<MatchTimer> {
                         style: theme.textTheme.labelMedium?.copyWith(
                           // Derived from the fill, so it can never come out
                           // black-on-black or black-on-dark-red.
-                          color: AppTheme.onFill(brand, phaseFill),
+                          color: _labelOn(brand, phaseFill),
                           letterSpacing: 1.2,
                         ),
                       ),

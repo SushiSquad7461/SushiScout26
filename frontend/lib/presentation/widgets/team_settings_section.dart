@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../core/auth/auth_exceptions.dart';
 import '../../data/models/team.dart';
+import '../../data/repositories/rejected_writes.dart';
 import '../../core/validation/form_validators.dart';
 import '../providers/auth_provider.dart';
 import '../theme/app_theme.dart';
@@ -25,6 +29,7 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
   bool _joining = false;
   bool _creating = false;
   bool _regenerating = false;
+  bool _closing = false; // a leave or a delete runs
   String? _error;
 
   @override
@@ -39,7 +44,7 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
     try {
       await ref.read(authProvider.notifier).switchTeam(teamId);
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted) setState(() => _error = userMessageFor(e));
     }
   }
 
@@ -56,7 +61,7 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
       _joinCtrl.clear();
       ref.invalidate(userTeamsProvider);
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted) setState(() => _error = userMessageFor(e));
     } finally {
       if (mounted) setState(() => _joining = false);
     }
@@ -79,9 +84,95 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
       _createCtrl.clear();
       ref.invalidate(userTeamsProvider);
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted) setState(() => _error = userMessageFor(e));
     } finally {
       if (mounted) setState(() => _creating = false);
+    }
+  }
+
+  Future<void> _leave(Team team) async {
+    final rejected = ref.read(rejectedWritesProvider).length;
+    final lost = rejected == 1 ? '1 report was' : '$rejected reports were';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('leave ${team.name}?'),
+        // Both paragraphs can be taller than a small phone.
+        scrollable: true,
+        content: Text(
+          [
+            if (rejected > 0)
+              '$lost not saved. If you leave, you cannot save '
+                  '${rejected == 1 ? 'it' : 'them'} any more. Cancel and tap '
+                  '"Try again" on the dashboard first.',
+            'The reports you uploaded stay with the team. To come back, you '
+                'need the invite code.',
+          ].join('\n\n'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('leave'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await _closeTeam(
+      team,
+      () => ref.read(authProvider.notifier).leaveTeam(team.id),
+    );
+  }
+
+  Future<void> _delete(Team team) async {
+    final typed = await showDialog<String>(
+      context: context,
+      builder: (_) => _DeleteTeamDialog(name: team.name),
+    );
+    if (typed == null) return;
+    await _closeTeam(
+      team,
+      () => ref
+          .read(authProvider.notifier)
+          .deleteTeam(team.id, typedNumber: typed),
+    );
+  }
+
+  /// Runs a leave or a delete, and leaves this screen if no team is left.
+  Future<void> _closeTeam(Team team, Future<void> Function() close) async {
+    // As in _regenerate: the team can change while the dialog is open.
+    if (!mounted || ref.read(currentTeamIdProvider) != team.id) return;
+
+    setState(() {
+      _closing = true;
+      _error = null;
+    });
+    // Covers the app until the server answers. The scout could otherwise start
+    // a report for the team that they are leaving, and the server refuses it.
+    final navigator = Navigator.of(context);
+    final progress = DialogRoute<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const _ProgressDialog(),
+    );
+    unawaited(navigator.push(progress));
+    try {
+      await close();
+      if (!mounted) return;
+      ref.invalidate(userTeamsProvider);
+      if (ref.read(currentTeamIdProvider) == null) {
+        // The team screen is now below the settings.
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = userMessageFor(e));
+    } finally {
+      if (progress.isActive) navigator.removeRoute(progress);
+      if (mounted) setState(() => _closing = false);
     }
   }
 
@@ -106,7 +197,10 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
         ],
       ),
     );
-    if (confirmed != true) return;
+    // A slow switch can end while the dialog is open. The admin then sees
+    // another team, and the old code would stop working at once.
+    if (confirmed != true || !mounted) return;
+    if (ref.read(currentTeamIdProvider) != teamId) return;
 
     final userId = ref.read(authProvider).userId;
     if (userId == null) return;
@@ -121,9 +215,14 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
       if (!mounted) return;
       ref.invalidate(userTeamsProvider);
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted && ref.read(currentTeamIdProvider) == teamId) {
+        setState(() => _error = userMessageFor(e));
+      }
     } finally {
-      if (mounted) setState(() => _regenerating = false);
+      // After a team switch, _regenerating belongs to the new team.
+      if (mounted && ref.read(currentTeamIdProvider) == teamId) {
+        setState(() => _regenerating = false);
+      }
     }
   }
 
@@ -135,6 +234,15 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
     final currentTeamId = ref.watch(currentTeamIdProvider);
     final isAdmin = ref.watch(isTeamAdminProvider);
     final userId = ref.watch(currentUserIdProvider);
+
+    // The error and the busy button belong to the previous team.
+    ref.listen<String?>(currentTeamIdProvider, (previous, next) {
+      if (previous == next) return;
+      setState(() {
+        _error = null;
+        _regenerating = false;
+      });
+    });
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -270,6 +378,26 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
                 TeamMembersList(teamId: current.id, ownerId: current.ownerId),
               ],
             ),
+          // The server refuses the owner, so that a team always has one.
+          if (current.ownerId == userId) ...[
+            Text(
+              'You own this team. To leave it, transfer it to another member '
+              'first.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+            TextButton(
+              onPressed: _closing ? null : () => _delete(current!),
+              style: TextButton.styleFrom(foregroundColor: colorScheme.error),
+              child: Text(_closing ? 'deleting…' : 'delete team'),
+            ),
+          ] else
+            TextButton(
+              onPressed: _closing ? null : () => _leave(current!),
+              style: TextButton.styleFrom(foregroundColor: colorScheme.error),
+              child: Text(_closing ? 'leaving…' : 'leave team'),
+            ),
           const SizedBox(height: AppTheme.spacingMd),
         ],
 
@@ -313,6 +441,9 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
               child: TextField(
                 controller: _joinCtrl,
                 textCapitalization: TextCapitalization.characters,
+                inputFormatters: [
+                  FilteringTextInputFormatter.deny(RegExp(r'\s')),
+                ],
                 decoration: const InputDecoration(
                   labelText: 'invite code',
                   isDense: true,
@@ -321,7 +452,7 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
             ),
             const SizedBox(width: AppTheme.spacingSm),
             FilledButton(
-              onPressed: _joining ? null : _join,
+              onPressed: _joining || _closing ? null : _join,
               child: _joining
                   ? const SizedBox(
                       width: 18,
@@ -347,7 +478,7 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
             ),
             const SizedBox(width: AppTheme.spacingSm),
             OutlinedButton(
-              onPressed: _creating ? null : _create,
+              onPressed: _creating || _closing ? null : _create,
               child: _creating
                   ? const SizedBox(
                       width: 18,
@@ -357,6 +488,132 @@ class _TeamSettingsSectionState extends ConsumerState<TeamSettingsSection> {
                   : const Text('create'),
             ),
           ],
+        ),
+      ],
+    );
+  }
+}
+
+/// Has no button, and the back button does nothing: the server is at work.
+class _ProgressDialog extends StatefulWidget {
+  const _ProgressDialog();
+
+  @override
+  State<_ProgressDialog> createState() => _ProgressDialogState();
+}
+
+class _ProgressDialogState extends State<_ProgressDialog> {
+  bool _slow = false;
+  late final Timer _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    // On a captive portal, the answer can take minutes.
+    _timer = Timer(
+      const Duration(seconds: 30),
+      () => setState(() => _slow = true),
+    );
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: false,
+      child: AlertDialog(
+        content: Row(
+          children: [
+            const CircularProgressIndicator(),
+            const SizedBox(width: AppTheme.spacingMd),
+            Expanded(
+              child: Text(
+                _slow
+                    ? 'The network is slow. You can close the app, and look '
+                          'again later.'
+                    : 'This can take a moment…',
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Closes with the typed number, or with null on cancel.
+class _DeleteTeamDialog extends StatefulWidget {
+  final String name;
+
+  const _DeleteTeamDialog({required this.name});
+
+  @override
+  State<_DeleteTeamDialog> createState() => _DeleteTeamDialogState();
+}
+
+class _DeleteTeamDialogState extends State<_DeleteTeamDialog> {
+  final _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  bool get _matches =>
+      widget.name.trim().isNotEmpty && _ctrl.text.trim() == widget.name.trim();
+
+  void _confirm() => Navigator.pop(context, widget.name);
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return AlertDialog(
+      title: Text('delete ${widget.name}?'),
+      // With the keyboard open, a small phone has little room.
+      scrollable: true,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'This deletes the team and all its reports and events, for every '
+            'member. You cannot undo it. Rows that are already in your Google '
+            'Sheet stay there.',
+          ),
+          const SizedBox(height: AppTheme.spacingMd),
+          Text('Type ${widget.name} to confirm.'),
+          const SizedBox(height: AppTheme.spacingSm),
+          TextField(
+            controller: _ctrl,
+            autofocus: true,
+            decoration: const InputDecoration(labelText: 'team number'),
+            onChanged: (_) => setState(() {}),
+            onSubmitted: (_) {
+              if (_matches) _confirm();
+            },
+            // The keyboard stays open if the number is wrong.
+            onEditingComplete: () {},
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('cancel'),
+        ),
+        FilledButton(
+          onPressed: _matches ? _confirm : null,
+          style: FilledButton.styleFrom(
+            backgroundColor: colorScheme.error,
+            foregroundColor: colorScheme.onError,
+          ),
+          child: const Text('delete forever'),
         ),
       ],
     );

@@ -1,6 +1,21 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/core/sentry_config.dart';
 import 'package:sentry_flutter/sentry_flutter.dart';
+
+/// Keeps each envelope item as the text that would go over the network.
+class _RecordingTransport implements Transport {
+  final sent = <String>[];
+
+  @override
+  Future<SentryId?> send(SentryEnvelope envelope) async {
+    for (final item in envelope.items) {
+      sent.add(utf8.decode(await item.dataFactory()));
+    }
+    return envelope.header.eventId;
+  }
+}
 
 void main() {
   SentryFlutterOptions configured({String environment = 'production'}) {
@@ -31,6 +46,33 @@ void main() {
     expect(sent.exceptions!.single.type, 'StateError');
     expect(sent.exceptions!.single.value, isEmpty);
     expect(sent.contexts.containsKey('flutter_error_details'), isFalse);
+  });
+
+  // The tests above check each setting. This one checks what the SDK sends.
+  test('a crash after a print sends neither text', () async {
+    addTearDown(Sentry.close);
+    final transport = _RecordingTransport();
+    await Sentry.init(
+      (options) => options.transport = transport,
+      // ignore: invalid_use_of_internal_member
+      options: configured(),
+      appRunner: () {
+        // ignore: avoid_print
+        print('Event read failed: scout@example.com');
+        throw StateError('robot is slow');
+      },
+    );
+
+    // Do not use pumpEventQueue. See waitUntil in logger_test.dart.
+    final timer = Stopwatch()..start();
+    while (transport.sent.isEmpty &&
+        timer.elapsed < const Duration(seconds: 10)) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    final event = transport.sent.single;
+    expect(event, contains('StateError'));
+    expect(event, isNot(contains('robot is slow')));
+    expect(event, isNot(contains('scout@example.com')));
   });
 
   test('logs are on', () {

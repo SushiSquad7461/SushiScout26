@@ -16,7 +16,7 @@ CACHE_TTL_HOURS = 24
 # Event keys are TBA/FIRST codes like "2026casj". Anchored and alphanumeric-
 # only so the value is safe both as a URL path segment and as a Firestore
 # document id (a '/' would otherwise redirect the write into a subcollection).
-_EVENT_KEY_RE = re.compile(r'^[A-Za-z0-9]{1,32}$')
+_EVENT_KEY_RE = re.compile(r'^[A-Za-z0-9]{1,32}\Z')
 
 
 def _get_db():

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/models/event.dart';
 import '../../data/models/match_report.dart';
+import '../../data/repositories/firestore_repository.dart';
 import '../../data/repositories/providers.dart';
 import '../theme/app_theme.dart';
 import '../theme/team_brand.dart';
@@ -133,7 +134,13 @@ class _PhaseFlashOverlayState extends State<PhaseFlashOverlay>
 /// drift.
 class RobotDiedTimeAndReason extends StatelessWidget {
   final int? diedAtSeconds;
-  final ValueListenable<int> liveSecondsRemaining;
+
+  /// The running match clock. Null in an edit, where no match runs: the scout
+  /// then types the time.
+  final ValueListenable<int>? liveSecondsRemaining;
+
+  /// Limits the time that the scout can type.
+  final MatchTiming timing;
   final ValueChanged<int> onDiedAtSecondsChanged;
   final TextEditingController reasonController;
 
@@ -141,6 +148,7 @@ class RobotDiedTimeAndReason extends StatelessWidget {
     super.key,
     required this.diedAtSeconds,
     required this.liveSecondsRemaining,
+    required this.timing,
     required this.onDiedAtSecondsChanged,
     required this.reasonController,
   });
@@ -152,70 +160,29 @@ class RobotDiedTimeAndReason extends StatelessWidget {
   }
 
   Future<void> _editTime(BuildContext context) async {
-    final current = diedAtSeconds ?? liveSecondsRemaining.value;
-    final minutesCtrl = TextEditingController(text: '${current ~/ 60}');
-    final secondsCtrl = TextEditingController(text: '${current % 60}');
-    try {
-      final result = await showDialog<int>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('set died/disabled time'),
-          content: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: minutesCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'min'),
-                ),
-              ),
-              const SizedBox(width: AppTheme.spacingMd),
-              Expanded(
-                child: TextField(
-                  controller: secondsCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'sec'),
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('cancel'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final minutes = int.tryParse(minutesCtrl.text) ?? 0;
-                final seconds = int.tryParse(secondsCtrl.text) ?? 0;
-                final total = (minutes * 60 + seconds).clamp(
-                  0,
-                  MatchTimer.clockStartSeconds,
-                );
-                Navigator.pop(ctx, total);
-              },
-              child: const Text('set'),
-            ),
-          ],
-        ),
-      );
-      if (result != null) onDiedAtSecondsChanged(result);
-    } finally {
-      minutesCtrl.dispose();
-      secondsCtrl.dispose();
-    }
+    final result = await showDialog<int>(
+      context: context,
+      builder: (_) => _DiedTimeDialog(
+        initialSeconds: diedAtSeconds ?? liveSecondsRemaining?.value,
+        maxSeconds: timing.clockStartSeconds,
+      ),
+    );
+    if (result != null) onDiedAtSecondsChanged(result);
   }
 
   @override
   Widget build(BuildContext context) {
+    final clock = liveSecondsRemaining;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (diedAtSeconds == null)
           OutlinedButton.icon(
             icon: const Icon(Icons.timer_outlined),
-            label: const Text('mark now'),
-            onPressed: () => onDiedAtSecondsChanged(liveSecondsRemaining.value),
+            label: Text(clock == null ? 'set time' : 'mark now'),
+            onPressed: () => clock == null
+                ? _editTime(context)
+                : onDiedAtSecondsChanged(clock.value),
           )
         else
           InkWell(
@@ -233,6 +200,108 @@ class RobotDiedTimeAndReason extends StatelessWidget {
             labelText: 'Reason (optional)',
             border: OutlineInputBorder(),
           ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Closes with the time in seconds, or with null on cancel or with no time.
+///
+/// Owns its controllers, because the fields still use them while the dialog
+/// fades out.
+class _DiedTimeDialog extends StatefulWidget {
+  final int? initialSeconds;
+  final int maxSeconds;
+
+  const _DiedTimeDialog({
+    required this.initialSeconds,
+    required this.maxSeconds,
+  });
+
+  @override
+  State<_DiedTimeDialog> createState() => _DiedTimeDialogState();
+}
+
+class _DiedTimeDialogState extends State<_DiedTimeDialog> {
+  late final _minutesCtrl = _controllerFor((seconds) => seconds ~/ 60);
+  late final _secondsCtrl = _controllerFor((seconds) => seconds % 60);
+
+  TextEditingController _controllerFor(int Function(int seconds) part) {
+    final initial = widget.initialSeconds;
+    return TextEditingController(
+      text: initial == null ? '' : '${part(initial)}',
+    );
+  }
+
+  bool _showErrors = false;
+
+  /// The number in a field: 0 if it is empty, null if it holds other text.
+  static int? _number(TextEditingController field) {
+    final text = field.text.trim();
+    return text.isEmpty ? 0 : int.tryParse(text);
+  }
+
+  InputDecoration _decoration(String label, TextEditingController field) =>
+      InputDecoration(
+        labelText: label,
+        errorText: _showErrors && _number(field) == null
+            ? 'numbers only'
+            : null,
+      );
+
+  @override
+  void dispose() {
+    _minutesCtrl.dispose();
+    _secondsCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('set died/disabled time'),
+      content: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: _minutesCtrl,
+              keyboardType: TextInputType.number,
+              decoration: _decoration('min', _minutesCtrl),
+            ),
+          ),
+          const SizedBox(width: AppTheme.spacingMd),
+          Expanded(
+            child: TextField(
+              controller: _secondsCtrl,
+              keyboardType: TextInputType.number,
+              decoration: _decoration('sec', _secondsCtrl),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('cancel'),
+        ),
+        FilledButton(
+          onPressed: () {
+            if (_minutesCtrl.text.isEmpty && _secondsCtrl.text.isEmpty) {
+              Navigator.pop(context);
+              return;
+            }
+            final minutes = _number(_minutesCtrl);
+            final seconds = _number(_secondsCtrl);
+            // "1:30" in one field once stored 0:00.
+            if (minutes == null || seconds == null) {
+              setState(() => _showErrors = true);
+              return;
+            }
+            final total = (minutes * 60 + seconds).clamp(0, widget.maxSeconds);
+            Navigator.pop(context, total);
+          },
+          child: const Text('set'),
         ),
       ],
     );
@@ -309,13 +378,6 @@ abstract class ScoutingFormWidget extends ConsumerStatefulWidget {
     required this.event,
     this.existingMatch,
   });
-
-  /// Returns the game-specific data Map to be stored in Firestore.
-  ///
-  /// Each subclass handles its own submission flow (including a review page),
-  /// so this is primarily useful for external callers that need to inspect
-  /// the current form state via a GlobalKey.
-  Map<String, dynamic> collectGameData();
 }
 
 /// Mixin that dismisses the keyboard when the user taps outside of a text field.
@@ -331,6 +393,114 @@ mixin KeyboardDismissMixin<T extends ScoutingFormWidget> on ConsumerState<T> {
   }
 }
 
+/// Runs one step of the wizard at a time: a page change, a question or a save.
+///
+/// The page number changes halfway through the page animation. Without this,
+/// the second tap of a slow double tap on "next" skips a page. On the last
+/// page before the review, it submits the report.
+mixin WizardStepMixin<T extends ScoutingFormWidget> on ConsumerState<T> {
+  bool _stepRunning = false;
+
+  /// True while a step runs. Next, back and submit then do nothing.
+  bool get stepRunning => _stepRunning;
+
+  /// Runs [step], unless another one still runs. The future of a page
+  /// animation also ends when the animation stops early, so the wizard cannot
+  /// stay locked.
+  Future<void> runStep(Future<void> Function() step) async {
+    if (_stepRunning) return;
+    setState(() => _stepRunning = true);
+    try {
+      await step();
+    } finally {
+      if (mounted) setState(() => _stepRunning = false);
+    }
+  }
+}
+
+/// Takes the focus from a text field. Call this before a dialog: when it closes,
+/// Flutter gives the focus back, and the keyboard opens over the "next" button.
+void _hideKeyboard() => FocusManager.instance.primaryFocus?.unfocus();
+
+/// Asks before the scout leaves the form and loses what they entered.
+mixin UnsavedInputMixin<T extends ScoutingFormWidget> on WizardStepMixin<T> {
+  late final List<Object?> _inputAtStart;
+
+  /// Every value that the scout can change, always in the same order.
+  List<Object?> get currentInput;
+
+  /// The text fields. They change without a rebuild of the form.
+  List<TextEditingController> get textFields;
+
+  /// Call this at the end of `initState`. What the form fills in by itself,
+  /// such as the scouter name from the settings, is then not input.
+  void rememberInput() => _inputAtStart = currentInput;
+
+  bool get _inputChanged => !listEquals(_inputAtStart, currentInput);
+
+  /// Handles the back button of the phone and the arrow in the app bar.
+  Widget handleBack({
+    required bool isFirstPage,
+    required VoidCallback onPreviousPage,
+    required Widget child,
+  }) {
+    return ListenableBuilder(
+      listenable: Listenable.merge(textFields),
+      builder: (context, child) => PopScope(
+        canPop: isFirstPage && !stepRunning && !_inputChanged,
+        onPopInvokedWithResult: (didPop, result) {
+          if (didPop) return;
+          isFirstPage ? _leave() : onPreviousPage();
+        },
+        child: child!,
+      ),
+      child: child,
+    );
+  }
+
+  Future<void> _leave() => runStep(() async {
+    if (_inputChanged) {
+      _hideKeyboard();
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (_) => _DiscardDialog(isEdit: widget.existingMatch != null),
+      );
+      if (discard != true) return;
+    }
+    if (mounted) Navigator.pop(context);
+  });
+}
+
+class _DiscardDialog extends StatelessWidget {
+  final bool isEdit;
+
+  const _DiscardDialog({required this.isEdit});
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(isEdit ? 'discard your changes?' : 'discard this report?'),
+      content: Text(
+        isEdit
+            ? 'Your changes are not saved yet.'
+            : 'This report is not saved yet.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('discard'),
+        ),
+        // The filled button is the safe one.
+        FilledButton(
+          autofocus: true,
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('keep editing'),
+        ),
+      ],
+    );
+  }
+}
+
 /// Asks the scout before a new report replaces one the team already has.
 ///
 /// A report's document id is its event, match and team. A second report for
@@ -341,9 +511,15 @@ mixin KeyboardDismissMixin<T extends ScoutingFormWidget> on ConsumerState<T> {
 mixin DuplicateReportMixin<T extends ScoutingFormWidget> on ConsumerState<T> {
   final _agreedToReplace = <String>{};
 
+  /// The repository of the team that the form was opened for. A slow team switch
+  /// can end while the form is open. A save for the new team, with an event of
+  /// the old one, is refused by the server, and the report is lost.
+  late final FirestoreRepository repository;
+
   @override
   void initState() {
     super.initState();
+    repository = ref.read(firestoreRepositoryProvider);
     if (widget.existingMatch == null) {
       // Riverpod pauses the dashboard's subscription while this form covers
       // it. Without this one, a report that arrives meanwhile stays unseen.
@@ -387,6 +563,7 @@ mixin DuplicateReportMixin<T extends ScoutingFormWidget> on ConsumerState<T> {
       if (unasked.isEmpty) return true;
 
       final duplicate = unasked.first;
+      _hideKeyboard();
       final replace = await showDialog<bool>(
         context: context,
         builder: (_) => _DuplicateReportDialog(existing: duplicate),
@@ -398,7 +575,6 @@ mixin DuplicateReportMixin<T extends ScoutingFormWidget> on ConsumerState<T> {
 
   /// Saves a new report over the ones the scout agreed to replace.
   Future<void> createReplacingDuplicates(MatchReport report) async {
-    final repo = ref.read(firestoreRepositoryProvider);
     // An older build put the typed text ("07") into the id. This report does
     // not overwrite that document, so move it to the trash.
     final oldIds = [
@@ -407,9 +583,9 @@ mixin DuplicateReportMixin<T extends ScoutingFormWidget> on ConsumerState<T> {
             _agreedToReplace.contains(_versionOf(match)))
           match.id,
     ];
-    await repo.createMatch(widget.eventId, report);
+    await repository.createMatch(widget.eventId, report);
     for (final id in oldIds) {
-      await repo.trashMatch(widget.eventId, id);
+      await repository.trashMatch(widget.eventId, id);
     }
   }
 }

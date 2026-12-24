@@ -21,7 +21,27 @@ class MatchDetailsScreen extends ConsumerWidget {
   /// the scouting wizard pre-loaded with this match. On a successful save,
   /// pops this screen too — it holds a frozen snapshot of `match`, so
   /// leaving it up would show stale data until the matches list catches up.
+  ///
+  /// The event read can take 5 s. A second tap in that time opened a second
+  /// form over the first one.
   Future<void> _openEditForm(BuildContext context, WidgetRef ref) async {
+    if (_openingForm) return;
+    _openingForm = true;
+    try {
+      await _readEventAndOpenForm(context, ref);
+    } finally {
+      _openingForm = false;
+    }
+  }
+
+  // Static, because this widget has no state. Only one of these screens is in
+  // front at a time.
+  static bool _openingForm = false;
+
+  Future<void> _readEventAndOpenForm(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
     // A pre-migration match can carry an empty eventId (see CLAUDE.md's
     // composite-id note). Both the event read below and updateMatch's own
     // read would target the invalid doc id `events/`, so fail loudly here
@@ -65,6 +85,21 @@ class MatchDetailsScreen extends ConsumerWidget {
     }
 
     if (!context.mounted) return;
+    // A slow team switch can end while this screen is open. The server refuses
+    // an edit that another team sends.
+    final teamId = ref.read(firestoreRepositoryProvider).teamId;
+    if (teamId != null && match.teamId.isNotEmpty && teamId != match.teamId) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'This report belongs to another team. Switch to that team to edit '
+            'it.',
+          ),
+        ),
+      );
+      return;
+    }
+    _openingForm = false; // from here on, the form covers this screen
     final updated = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (context) =>
@@ -314,18 +349,13 @@ class MatchDetailsScreen extends ConsumerWidget {
   }
 
   List<Widget> _buildFrcSections(BuildContext context, Color allianceColor) {
-    final data = match.gameData;
-
     return [
       _SectionCard(
         title: "autonomous",
         accentColor: allianceColor,
         children: [
-          _DataRow(label: "Fuel Scored", value: "${data['auto_fuel'] ?? 0}"),
-          _DataRow(
-            label: "L1 Hang",
-            value: (data['auto_tower_l1'] ?? false) ? "Yes" : "No",
-          ),
+          _DataRow(label: "Fuel Scored", value: "${match.autoFuel}"),
+          _DataRow(label: "L1 Hang", value: match.autoTowerL1 ? "Yes" : "No"),
         ],
       ),
       const SizedBox(height: AppTheme.spacingMd),
@@ -333,10 +363,10 @@ class MatchDetailsScreen extends ConsumerWidget {
         title: "teleop",
         accentColor: allianceColor,
         children: [
-          _DataRow(label: "Fuel Scored", value: "${data['teleop_fuel'] ?? 0}"),
+          _DataRow(label: "Fuel Scored", value: "${match.teleopFuel}"),
           _DataRow(
             label: "Climb Level",
-            value: "Level ${data['teleop_tower_level'] ?? 0}",
+            value: "Level ${match.teleopTowerLevel}",
           ),
         ],
       ),
@@ -347,11 +377,11 @@ class MatchDetailsScreen extends ConsumerWidget {
         children: [
           _DataRow(
             label: "Trench Traverse",
-            value: (data['trench_traverse'] ?? false) ? "Yes" : "No",
+            value: match.trenchTraverse ? "Yes" : "No",
           ),
           _DataRow(
             label: "Bump Traverse",
-            value: (data['bump_traverse'] ?? false) ? "Yes" : "No",
+            value: match.bumpTraverse ? "Yes" : "No",
           ),
         ],
       ),
@@ -362,15 +392,15 @@ class MatchDetailsScreen extends ConsumerWidget {
         children: [
           _DataRow(
             label: "Close Range",
-            value: (data['shooting_range_close'] ?? false) ? "Yes" : "No",
+            value: match.shootingRangeClose ? "Yes" : "No",
           ),
           _DataRow(
             label: "Mid Range",
-            value: (data['shooting_range_mid'] ?? false) ? "Yes" : "No",
+            value: match.shootingRangeMid ? "Yes" : "No",
           ),
           _DataRow(
             label: "Far Range",
-            value: (data['shooting_range_far'] ?? false) ? "Yes" : "No",
+            value: match.shootingRangeFar ? "Yes" : "No",
           ),
         ],
       ),
@@ -461,9 +491,7 @@ class MatchDetailsScreen extends ConsumerWidget {
       _SectionCard(
         title: "endgame",
         accentColor: allianceColor,
-        children: [
-          _DataRow(label: "Park", value: yesNo(match.park)),
-        ],
+        children: [_DataRow(label: "Park", value: yesNo(match.park))],
       ),
       ..._buildPerformance(
         allianceColor,

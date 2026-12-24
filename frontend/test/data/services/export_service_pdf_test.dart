@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,7 +18,7 @@ MatchReport _frcMatch({int matchNumber = 5, String scouter = 'Alice'}) {
     scouterName: scouter,
     gameData: const {
       'auto_fuel': 3,
-      'auto_tower_l1': 1,
+      'auto_tower_l1': true,
       'teleop_fuel': 12,
       'teleop_tower_level': 2,
       'defense_rating': 4,
@@ -71,6 +72,30 @@ MatchReport _ftcMatch({int matchNumber = 1}) {
 bool _startsWithPdfMagic(Uint8List bytes) =>
     bytes.length > 5 && ascii.decode(bytes.sublist(0, 5)) == '%PDF-';
 
+int _pageCount(Uint8List bytes) =>
+    RegExp(r'/Type\s*/Page\b').allMatches(latin1.decode(bytes)).length;
+
+/// The words of the column headers. Only they use a built-in font, which the
+/// file stores as plain text. The rest is glyph numbers.
+Set<String> _headerWords(Uint8List bytes) => {
+  for (final match in RegExp(
+    r'stream\r?\n(.*?)\r?\nendstream',
+    dotAll: true,
+  ).allMatches(latin1.decode(bytes)))
+    for (final word in RegExp(
+      r'\((\w+)\)',
+    ).allMatches(_inflate(latin1.encode(match[1]!))))
+      word[1]!,
+};
+
+String _inflate(List<int> stream) {
+  try {
+    return latin1.decode(zlib.decode(stream));
+  } on FormatException {
+    return ''; // not compressed
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -122,12 +147,57 @@ void main() {
       expect(_startsWithPdfMagic(bytes), isTrue);
     });
 
-    test('builds a multi-page PDF for a long match list', () async {
+    // The text in the file is compressed, so the page count is what shows that
+    // no match was left out.
+    test('adds pages as the match list grows', () async {
+      Future<int> pagesFor(int matches) async => _pageCount(
+        await ExportService.buildPdfBytes([
+          for (var i = 1; i <= matches; i++) _frcMatch(matchNumber: i),
+        ]),
+      );
+
+      final short = await pagesFor(1);
+      final long = await pagesFor(40);
+      expect(short, 1);
+      expect(long, greaterThan(short));
+      expect(await pagesFor(80), greaterThan(long));
+    });
+
+    // With too little room, a team number breaks over three lines and only 9
+    // reports fit on a page.
+    test('each report takes one line of the page', () async {
+      for (final match in [_frcMatch(), _ftcMatch()]) {
+        final bytes = await ExportService.buildPdfBytes(
+          List.filled(25, match.copyWith(teamNumber: 10021)),
+        );
+        expect(_pageCount(bytes), 1, reason: match.programType);
+      }
+    });
+
+    test('each program has its own table', () async {
+      const frcOnly = 'Trench';
+      const ftcOnly = 'Nectar';
+      for (final (matches, words, others) in [
+        ([_frcMatch()], [frcOnly], [ftcOnly]),
+        ([_ftcMatch()], [ftcOnly], [frcOnly]),
+        ([_frcMatch(), _ftcMatch()], [frcOnly, ftcOnly], <String>[]),
+      ]) {
+        final headers = _headerWords(
+          await ExportService.buildPdfBytes(matches),
+        );
+        expect(headers, containsAll(words));
+        expect(headers.intersection(others.toSet()), isEmpty);
+      }
+    });
+
+    // The pdf package stops at 20 pages in debug mode. A large event has about
+    // 750 robots to scout.
+    test('has no page limit that an event can reach', () async {
       final bytes = await ExportService.buildPdfBytes([
-        for (var i = 1; i <= 80; i++) _frcMatch(matchNumber: i),
+        for (var i = 1; i <= 800; i++) _frcMatch(matchNumber: i),
       ]);
 
-      expect(_startsWithPdfMagic(bytes), isTrue);
+      expect(_pageCount(bytes), greaterThan(21));
     });
 
     test('throws ArgumentError for an empty match list', () async {

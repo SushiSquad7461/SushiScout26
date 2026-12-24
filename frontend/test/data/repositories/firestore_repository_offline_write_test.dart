@@ -11,7 +11,7 @@ import 'firestore_repository_stamp_test.mocks.dart';
 
 /// Regression guard for the offline-save hang.
 ///
-/// Firestore's `set()`/`delete()` Future only resolves when the SERVER
+/// Firestore's `set()`/`update()`/`delete()` Future only resolves when the SERVER
 /// acknowledges the write. Offline, that ack never arrives. The mutating repo
 /// methods must therefore NOT `await` it — they issue the write fire-and-forget
 /// (`_fireWrite`), relying on Firestore persisting to its on-disk cache
@@ -75,47 +75,113 @@ void main() {
     // The offline condition: the write is applied to local cache but the
     // server ack never arrives. If the repo awaits this, the call hangs.
     when(mockMatchDocRef.set(any, any)).thenAnswer((_) => neverAcked.future);
+    when(mockMatchDocRef.update(any)).thenAnswer((_) => neverAcked.future);
     when(mockEventDocRef.set(any, any)).thenAnswer((_) => neverAcked.future);
+    when(mockMatchDocRef.delete()).thenAnswer((_) => neverAcked.future);
 
     repo = FirestoreRepository(mockFirestore, teamId: teamId);
   });
 
   group('offline writes never block the caller', () {
-    test('createMatch returns promptly even when the server never acks', () async {
-      await repo.createMatch(eventId, match).timeout(
-            const Duration(seconds: 2),
-            onTimeout: () => fail(
-              'createMatch hung on the server ack — the non-blocking _fireWrite '
-              'contract regressed; offline saves would freeze the form.',
-            ),
-          );
+    test(
+      'createMatch returns promptly even when the server never acks',
+      () async {
+        await repo
+            .createMatch(eventId, match)
+            .timeout(
+              const Duration(seconds: 2),
+              onTimeout: () => fail(
+                'createMatch hung on the server ack — the non-blocking _fireWrite '
+                'contract regressed; offline saves would freeze the form.',
+              ),
+            );
 
-      // The write was still issued (durable to the on-disk cache in the real
-      // SDK), it just was not awaited.
-      verify(mockMatchDocRef.set(any, any)).called(1);
-      expect(neverAcked.isCompleted, isFalse,
-          reason: 'the write Future should remain unresolved (still offline)');
-    });
+        // The write was still issued (durable to the on-disk cache in the real
+        // SDK), it just was not awaited.
+        verify(mockMatchDocRef.set(any, any)).called(1);
+        expect(
+          neverAcked.isCompleted,
+          isFalse,
+          reason: 'the write Future should remain unresolved (still offline)',
+        );
+      },
+    );
 
-    test('updateMatch returns promptly even when the server never acks', () async {
-      await repo.updateMatch(eventId, match).timeout(
-            const Duration(seconds: 2),
-            onTimeout: () => fail(
-              'updateMatch hung on the server ack — non-blocking write regressed.',
-            ),
-          );
+    test(
+      'updateMatch returns promptly even when the server never acks',
+      () async {
+        await repo
+            .updateMatch(eventId, match)
+            .timeout(
+              const Duration(seconds: 2),
+              onTimeout: () => fail(
+                'updateMatch hung on the server ack — non-blocking write regressed.',
+              ),
+            );
 
-      verify(mockMatchDocRef.set(any, any)).called(1);
-      expect(neverAcked.isCompleted, isFalse);
-    });
+        verify(mockMatchDocRef.update(any)).called(1);
+        expect(neverAcked.isCompleted, isFalse);
+      },
+    );
 
-    test('trashMatch returns promptly even when the server never acks', () async {
-      await repo.trashMatch(eventId, match.id).timeout(
-            const Duration(seconds: 2),
-            onTimeout: () => fail('trashMatch hung on the server ack.'),
-          );
+    test(
+      'trashMatch returns promptly even when the server never acks',
+      () async {
+        await repo
+            .trashMatch(eventId, match.id)
+            .timeout(
+              const Duration(seconds: 2),
+              onTimeout: () => fail('trashMatch hung on the server ack.'),
+            );
 
-      verify(mockMatchDocRef.set(any, any)).called(1);
-    });
+        verify(mockMatchDocRef.set(any, any)).called(1);
+      },
+    );
+
+    test(
+      'restoreMatch returns promptly even when the server never acks',
+      () async {
+        await repo
+            .restoreMatch(eventId, match.id)
+            .timeout(
+              const Duration(seconds: 2),
+              onTimeout: () => fail('restoreMatch hung on the server ack.'),
+            );
+
+        verify(mockMatchDocRef.set(any, any)).called(1);
+      },
+    );
+
+    test(
+      'deleteMatch returns promptly even when the server never acks',
+      () async {
+        await repo
+            .deleteMatch(eventId, match.id)
+            .timeout(
+              const Duration(seconds: 2),
+              onTimeout: () => fail('deleteMatch hung on the server ack.'),
+            );
+
+        verify(mockMatchDocRef.delete()).called(1);
+      },
+    );
+
+    // The connection can drop between the event read and the writes.
+    test(
+      'the first match of an event does not wait for the event write',
+      () async {
+        when(mockEventSnapshot.exists).thenReturn(false);
+
+        await repo
+            .createMatch(eventId, match)
+            .timeout(
+              const Duration(seconds: 2),
+              onTimeout: () => fail('createMatch hung on the event write.'),
+            );
+
+        verify(mockEventDocRef.set(any, any)).called(1);
+        verify(mockMatchDocRef.set(any, any)).called(1);
+      },
+    );
   });
 }

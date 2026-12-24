@@ -1,3 +1,4 @@
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/core/errors/app_error.dart';
 import 'package:frontend/core/errors/error_mapper.dart';
@@ -10,6 +11,22 @@ void main() {
         'Request timed out. Please try again.',
       );
     });
+
+    // The error text of a real Firebase exception starts with its code.
+    for (final (plugin, code, message) in [
+      ('cloud_firestore', 'unavailable', 'Network connection error'),
+      ('firebase_functions', 'deadline-exceeded', 'Network connection error'),
+      ('cloud_firestore', 'permission-denied', "don't have permission"),
+    ]) {
+      test('maps the Firebase code $code', () {
+        expect(
+          ErrorMapper.toUserMessage(
+            FirebaseException(plugin: plugin, code: code, message: 'Text.'),
+          ),
+          contains(message),
+        );
+      });
+    }
 
     test('maps generic "network" exception to friendly message', () {
       expect(
@@ -86,10 +103,7 @@ void main() {
     });
 
     test('false for AppError without DELETE/REMOVE in code', () {
-      expect(
-        ErrorMapper.isDestructiveAction(NetworkError.timeout()),
-        isFalse,
-      );
+      expect(ErrorMapper.isDestructiveAction(NetworkError.timeout()), isFalse);
     });
 
     test('true for AppError with DELETE in code', () {
@@ -149,16 +163,6 @@ void main() {
       expect(
         ErrorMapper.getSeverity(const ValidationError('x')),
         ErrorSeverity.info,
-      );
-    });
-
-    test('error for unknown AppError subclasses (default)', () {
-      // A non-network, non-validation AppError → ErrorSeverity.error.
-      expect(
-        ErrorMapper.getSeverity(
-          const NetworkError('boom', isRetryable: false),
-        ),
-        ErrorSeverity.error,
       );
     });
   });

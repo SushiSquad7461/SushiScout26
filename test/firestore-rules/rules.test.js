@@ -6,13 +6,21 @@ const {
   assertSucceeds,
 } = require('@firebase/rules-unit-testing');
 const {
+  collection,
   doc,
   getDoc,
+  getDocFromCache,
+  getDocs,
   setDoc: rawSetDoc,
   updateDoc: rawUpdateDoc,
   deleteDoc,
   deleteField,
+  disableNetwork,
+  enableNetwork,
+  orderBy,
+  query,
   serverTimestamp,
+  where,
 } = require('firebase/firestore');
 
 // The app adds these fields to each match and event write. Add them here too.
@@ -41,35 +49,46 @@ beforeAll(async () => {
 afterAll(() => testEnv.cleanup());
 beforeEach(() => testEnv.clearFirestore());
 
-// Alice is a member of teamA (via her custom claim); Bob is not.
+// Alice is an admin of teamA (via her custom claim). Bob is in teamB only.
 const alice = () =>
   testEnv.authenticatedContext('alice', { teams: { teamA: 'admin' } }).firestore();
 const bob = () =>
   testEnv.authenticatedContext('bob', { teams: { teamB: 'member' } }).firestore();
 
-async function seedMatch(teamId) {
+const anonymous = () => testEnv.unauthenticatedContext().firestore();
+// A new account: signed in, but not in a team yet.
+const newcomer = () => testEnv.authenticatedContext('newcomer').firestore();
+
+// Write documents as the server does. The rules do not check these.
+async function seed(docs) {
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    await setDoc(doc(ctx.firestore(), 'matches/m1'), {
-      eventId: `${teamId}_2026casf`,
-      teamId,
-      isDeleted: false,
-    });
+    for (const [docPath, data] of Object.entries(docs)) {
+      await setDoc(doc(ctx.firestore(), docPath), data);
+    }
   });
 }
 
+const matchPath = (teamId) => `matches/${teamId}_2026casf_qm1_7461`;
+const matchOf = (teamId) => ({ eventId: `${teamId}_2026casf`, teamId, isDeleted: false });
+const seedMatch = (teamId) => seed({ [matchPath(teamId)]: matchOf(teamId) });
+
 test('member reads own team match', async () => {
   await seedMatch('teamA');
-  await assertSucceeds(getDoc(doc(alice(), 'matches/m1')));
+  await assertSucceeds(getDoc(doc(alice(), matchPath('teamA'))));
 });
 
 test('non-member cannot read another team match', async () => {
   await seedMatch('teamA');
-  await assertFails(getDoc(doc(bob(), 'matches/m1')));
+  await assertFails(getDoc(doc(bob(), matchPath('teamA'))));
 });
 
+// The last check needs a claim that names the empty team. Without it, the claim
+// refuses the read, and the guard for an empty team id is not tested.
 test('empty teamId is NOT globally readable', async () => {
   await seedMatch('');
-  await assertFails(getDoc(doc(alice(), 'matches/m1')));
+  await assertFails(getDoc(doc(alice(), matchPath(''))));
+  const emptyClaim = testEnv.authenticatedContext('eve', { teams: { '': 'member' } }).firestore();
+  await assertFails(getDoc(doc(emptyClaim, matchPath(''))));
 });
 
 test('member can create a match for own team', async () => {
@@ -100,6 +119,30 @@ test('member cannot create a match with own teamId but another team\'s eventId',
       isDeleted: false,
     })
   );
+});
+
+// Trash does a merge write. If another person deleted the report first, that
+// write is a create with no eventId. It must not leave a report that no match
+// list and no sheet shows.
+test('a report must have an event id', async () => {
+  const ref = doc(alice(), matchPath('teamA'));
+  await assertFails(setDoc(ref, { teamId: 'teamA', isDeleted: true }, { merge: true }));
+  await seedMatch('teamA');
+  await assertFails(updateDoc(ref, { eventId: deleteField() }));
+});
+
+// An edit uses updateDoc. A merge write would make a new report with no isDeleted,
+// and neither the match list nor the trash shows that one.
+test('an edit cannot bring back a report that was deleted for good', async () => {
+  const ref = doc(alice(), matchPath('teamA'));
+  await assertFails(updateDoc(ref, { ...matchOf('teamA'), comments: 'edited' }));
+  await seedMatch('teamA');
+  await assertSucceeds(updateDoc(ref, { eventId: 'teamA_2026casf', comments: 'edited' }));
+});
+
+test('member can delete a report from the trash', async () => {
+  await seedMatch('teamA');
+  await assertSucceeds(deleteDoc(doc(alice(), matchPath('teamA'))));
 });
 
 // --- The two privilege-escalation vectors this fix closes ---
@@ -150,17 +193,23 @@ test('client can create own user doc with teamMemberships explicitly empty', asy
   );
 });
 
+// Change eventId too. If it keeps the teamA prefix, the prefix check refuses the
+// write, and the teamId check is not tested.
 test('member cannot update a match to reparent it to another team', async () => {
   await seedMatch('teamA');
   await assertFails(
-    setDoc(doc(alice(), 'matches/m1'), { teamId: 'teamB' }, { merge: true })
+    setDoc(
+      doc(alice(), matchPath('teamA')),
+      { teamId: 'teamB', eventId: 'teamB_2026casf' },
+      { merge: true }
+    )
   );
 });
 
 test('member can update a teamA match while keeping teamId unchanged', async () => {
   await seedMatch('teamA');
   await assertSucceeds(
-    setDoc(doc(alice(), 'matches/m1'), { isDeleted: true }, { merge: true })
+    setDoc(doc(alice(), matchPath('teamA')), { isDeleted: true }, { merge: true })
   );
 });
 
@@ -183,6 +232,205 @@ test('member can read an EXISTING own-team event doc', async () => {
     });
   });
   await assertSucceeds(getDoc(doc(alice(), 'events/teamA_2026casf')));
+});
+
+// Two scouts save the first match of an event at the same time. Each app finds
+// no event and creates it, so the second write is an update.
+test('two members can create the same event', async () => {
+  const second = testEnv.authenticatedContext('carol', { teams: { teamA: 'member' } }).firestore();
+  const event = { teamId: 'teamA', programType: 'FRC', tbaKey: '2026casf', autoCreated: true };
+  for (const db of [alice(), second]) {
+    await assertSucceeds(setDoc(doc(db, 'events/teamA_2026casf'), event, { merge: true }));
+  }
+});
+
+// ---------------------------------------------------------------------------
+// People outside the team
+// ---------------------------------------------------------------------------
+
+// One document in each collection that a rule names. All team data is teamA's.
+const everyDocument = {
+  [matchPath('teamA')]: matchOf('teamA'),
+  'events/teamA_2026casf': { teamId: 'teamA', programType: 'FRC' },
+  'teams/teamA': { name: '254', inviteCode: 'AAAA1111', ownerId: 'alice' },
+  'teams/teamA/members/alice': { role: 'admin', userId: 'alice' },
+  'teamSettings/teamA': { defaultEventCode: '2026casf' },
+  'users/alice': { displayName: 'Alice' },
+  'config/app': { minSyncVersion: 1 },
+  'tba_cache/2026casf': { matches: [] },
+  'ftc_cache/USCASF': { matches: [] },
+  'schedules/2026casf_qm1': { matchNumber: 1 },
+};
+
+describe('a caller who is not signed in', () => {
+  test.each(Object.keys(everyDocument))('cannot read, change, or delete %s', async (docPath) => {
+    await seed(everyDocument);
+    const ref = doc(anonymous(), docPath);
+    await assertFails(getDoc(ref));
+    await assertFails(updateDoc(ref, { note: 'x' }));
+    await assertFails(deleteDoc(ref));
+  });
+
+  test.each(Object.keys(everyDocument))('cannot create %s', async (docPath) => {
+    await assertFails(setDoc(doc(anonymous(), docPath), everyDocument[docPath]));
+  });
+});
+
+describe.each([
+  ['a member of another team', bob],
+  ['a signed-in person with no team', newcomer],
+])('%s', (_, outsider) => {
+  beforeEach(() => seed(everyDocument));
+
+  // With the invite code, they could join the team.
+  test('cannot read the invite code, the members, or the settings', async () => {
+    await assertFails(getDoc(doc(outsider(), 'teams/teamA')));
+    await assertFails(getDoc(doc(outsider(), 'teams/teamA/members/alice')));
+    await assertFails(getDoc(doc(outsider(), 'teamSettings/teamA')));
+  });
+
+  test('cannot read, change, or delete an event', async () => {
+    const ref = doc(outsider(), 'events/teamA_2026casf');
+    await assertFails(getDoc(ref));
+    await assertFails(updateDoc(ref, { programType: 'FTC' }));
+    await assertFails(deleteDoc(ref));
+  });
+
+  test('cannot read, change, or delete a report', async () => {
+    const ref = doc(outsider(), matchPath('teamA'));
+    await assertFails(getDoc(ref));
+    await assertFails(updateDoc(ref, { isDeleted: true }));
+    await assertFails(deleteDoc(ref));
+  });
+
+  test('cannot create or change the team settings', async () => {
+    await assertFails(updateDoc(doc(outsider(), 'teamSettings/teamA'), { defaultEventCode: 'x' }));
+    await assertFails(setDoc(doc(outsider(), 'teamSettings/teamC'), { defaultEventCode: 'x' }));
+  });
+});
+
+// For a query, the rules check the filters and not each document. So a query
+// with no team filter fails, even if every result is from the caller's team.
+// Keep these the same as _matchesQuery and getEvents in firestore_repository.dart.
+describe('list queries', () => {
+  const byTeam = (teamId) => (teamId ? [where('teamId', '==', teamId)] : []);
+  const matchList = (db, teamId, isDeleted = false) =>
+    getDocs(query(
+      collection(db, 'matches'),
+      where('eventId', '==', 'teamA_2026casf'),
+      where('isDeleted', '==', isDeleted),
+      ...byTeam(teamId),
+      orderBy('createdAt', 'desc')
+    ));
+  const eventList = (db, teamId) => getDocs(query(collection(db, 'events'), ...byTeam(teamId)));
+  const ids = (snapshot) => snapshot.docs.map((d) => d.id);
+
+  beforeEach(() =>
+    seed({
+      'matches/teamA_2026casf_qm1_1': { ...matchOf('teamA'), createdAt: new Date(1000) },
+      'matches/teamA_2026casf_qm2_1': { ...matchOf('teamA'), createdAt: new Date(2000) },
+      'matches/teamA_2026casf_qm3_1': { ...matchOf('teamA'), createdAt: new Date(3000), isDeleted: true },
+      'matches/teamB_2026casf_qm1_1': { ...matchOf('teamB'), createdAt: new Date(1000) },
+      'events/teamA_2026casf': { teamId: 'teamA' },
+      'events/teamB_2026casf': { teamId: 'teamB' },
+    })
+  );
+
+  test('a member can list the reports, the trash, and the events of their team', async () => {
+    expect(ids(await assertSucceeds(matchList(alice(), 'teamA')))).toEqual([
+      'teamA_2026casf_qm2_1', 'teamA_2026casf_qm1_1',
+    ]);
+    expect(ids(await assertSucceeds(matchList(alice(), 'teamA', true)))).toEqual(['teamA_2026casf_qm3_1']);
+    expect(ids(await assertSucceeds(eventList(alice(), 'teamA')))).toEqual(['teamA_2026casf']);
+  });
+
+  test('a list with no team filter is refused', async () => {
+    await assertFails(matchList(alice()));
+    await assertFails(eventList(alice()));
+  });
+
+  test('a list of another team is refused', async () => {
+    for (const outsider of [bob(), newcomer(), anonymous()]) {
+      await assertFails(matchList(outsider, 'teamA'));
+      await assertFails(eventList(outsider, 'teamA'));
+    }
+  });
+
+  // The emulator needs no index. The live database refuses the match list
+  // without this one, and no scout sees a report.
+  test('the index for the match list exists', () => {
+    const { indexes } = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, '../../firestore.indexes.json'), 'utf8')
+    );
+    const matchIndexes = indexes
+      .filter((index) => index.collectionGroup === 'matches')
+      .map(({ fields }) => {
+        const last = fields[fields.length - 1];
+        const filters = fields.slice(0, -1).map((field) => field.fieldPath).sort();
+        return [...filters, `${last.fieldPath} ${last.order}`].join(', ');
+      });
+    expect(matchIndexes).toContain('eventId, isDeleted, teamId, createdAt DESCENDING');
+  });
+});
+
+describe('a user profile belongs to one person', () => {
+  beforeEach(() =>
+    seed({
+      'users/alice': {
+        displayName: 'Alice',
+        email: 'alice@example.com',
+        currentTeamId: 'teamA',
+        teamMemberships: { teamA: 'admin', teamB: 'member' },
+      },
+    })
+  );
+
+  // The app does this at sign-in, and when the person changes team.
+  test('they can read it and change their active team', async () => {
+    const ref = doc(alice(), 'users/alice');
+    await assertSucceeds(getDoc(ref));
+    await assertSucceeds(updateDoc(ref, { lastLoginAt: new Date() }));
+    await assertSucceeds(setDoc(ref, { currentTeamId: 'teamB' }, { merge: true }));
+  });
+
+  test('no other person can read, create, change, or delete it', async () => {
+    const ref = doc(bob(), 'users/alice');
+    await assertFails(getDoc(ref));
+    await assertFails(updateDoc(ref, { displayName: 'x' }));
+    await assertFails(deleteDoc(ref));
+    await assertFails(setDoc(doc(bob(), 'users/carol'), { displayName: 'x' }));
+  });
+
+  // The claim comes from this map. Without it, the next join removes the
+  // person's other teams from the claim.
+  test('they cannot erase their own teamMemberships', async () => {
+    const ref = doc(alice(), 'users/alice');
+    await assertFails(updateDoc(ref, { teamMemberships: deleteField() }));
+    await assertFails(setDoc(ref, { displayName: 'Alice' }));
+    await assertFails(deleteDoc(ref));
+  });
+});
+
+describe('collections that only the server writes', () => {
+  test.each([
+    'config/app',
+    'tba_cache/2026casf',
+    'ftc_cache/USCASF',
+    'schedules/2026casf_qm1',
+    'sheet_leases/sheet_event',
+  ])('no client can create, change, or delete %s', async (docPath) => {
+    const ref = doc(alice(), docPath);
+    await assertFails(setDoc(ref, { note: 'x' }));
+    await seed({ [docPath]: { note: 'server' } });
+    await assertFails(updateDoc(ref, { note: 'x' }));
+    await assertFails(deleteDoc(ref));
+  });
+
+  test('no client can read a sheet lease', async () => {
+    await seed({ 'sheet_leases/sheet_event': { owner: 'x' } });
+    await assertFails(getDoc(doc(alice(), 'sheet_leases/sheet_event')));
+    await assertFails(getDocs(collection(alice(), 'sheet_leases')));
+  });
 });
 
 // --- googleSheetId is server-authoritative: only the set_team_sheet
@@ -208,7 +456,7 @@ describe('teamSettings googleSheetId is server-authoritative', () => {
     );
   });
 
-  test('member cannot overwrite an existing googleSheetId with same-looking write', async () => {
+  test('member cannot replace an existing googleSheetId', async () => {
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       await setDoc(doc(ctx.firestore(), 'teamSettings/teamA'), { googleSheetId: 'sheet-1' });
     });
@@ -217,10 +465,13 @@ describe('teamSettings googleSheetId is server-authoritative', () => {
     );
   });
 
-  test('member can still write defaultEventCode', async () => {
-    await assertSucceeds(
-      setDoc(doc(memberOfTeamA(), 'teamSettings/teamA'), { defaultEventCode: 'waore' }, { merge: true })
-    );
+  // The stored sheet id must not stop the other fields. A check for the key in
+  // the new document, and not for a change, would refuse this.
+  test('member of a team with a sheet can read the settings and change the event', async () => {
+    await seed({ 'teamSettings/teamA': { googleSheetId: 'sheet-1', defaultEventCode: 'casf' } });
+    const ref = doc(memberOfTeamA(), 'teamSettings/teamA');
+    await assertSucceeds(getDoc(ref));
+    await assertSucceeds(setDoc(ref, { defaultEventCode: 'waore' }, { merge: true }));
   });
 
   test('non-member cannot read teamSettings', async () => {
@@ -353,15 +604,50 @@ describe('teams doc is server-authoritative', () => {
       setDoc(doc(adminOfTeamA(), 'teams/teamNew'), { name: '254', inviteCode: 'X' })
     );
   });
+
+  test('admin cannot delete the team doc', async () => {
+    await seedTeam();
+    await assertFails(deleteDoc(doc(adminOfTeamA(), 'teams/teamA')));
+  });
+
+  // A list would show the invite code of every team.
+  test('nobody can list the teams or search for an invite code', async () => {
+    await seedTeam();
+    for (const db of [bob(), memberOfTeamA()]) {
+      await assertFails(getDocs(collection(db, 'teams')));
+      await assertFails(getDocs(query(collection(db, 'teams'), where('inviteCode', '==', 'AAAA1111'))));
+    }
+  });
+
+  // A member document decides who is an admin (_require_admin_of_team).
+  test('nobody can change a member doc, not even an admin', async () => {
+    await seed({
+      'teams/teamA/members/adm': { role: 'admin', userId: 'adm' },
+      'teams/teamA/members/mem': { role: 'member', userId: 'mem' },
+    });
+    for (const db of [memberOfTeamA(), adminOfTeamA()]) {
+      await assertFails(updateDoc(doc(db, 'teams/teamA/members/mem'), { role: 'admin' }));
+      await assertFails(deleteDoc(doc(db, 'teams/teamA/members/mem')));
+      await assertFails(setDoc(doc(db, 'teams/teamA/members/friend'), { role: 'admin' }));
+    }
+  });
+
+  // A marker refuses a person at once. A client that could write one could lock
+  // out an admin. A client that could delete one could undo a removal.
+  test('an active member cannot read, create, or delete a removal marker', async () => {
+    await seed({ 'teams/teamA/removedMembers/gone': { removedBy: 'adm' } });
+    for (const db of [memberOfTeamA(), adminOfTeamA()]) {
+      await assertFails(getDoc(doc(db, 'teams/teamA/removedMembers/gone')));
+      await assertFails(deleteDoc(doc(db, 'teams/teamA/removedMembers/gone')));
+      await assertFails(setDoc(doc(db, 'teams/teamA/removedMembers/adm'), { removedBy: 'mem' }));
+    }
+  });
 });
 
 describe('events cannot be squatted across teams', () => {
-  const alice2 = () =>
-    testEnv.authenticatedContext('alice', { teams: { teamA: 'admin' } }).firestore();
-
   test('member can create an event under own team prefix', async () => {
     await assertSucceeds(
-      setDoc(doc(alice2(), 'events/teamA_2026casj'), {
+      setDoc(doc(alice(), 'events/teamA_2026casj'), {
         teamId: 'teamA',
         programType: 'FRC',
         tbaKey: '2026casj',
@@ -374,7 +660,7 @@ describe('events cannot be squatted across teams', () => {
   // the victim team can no longer read, update, or delete their own event id.
   test('member cannot squat another team\'s event id', async () => {
     await assertFails(
-      setDoc(doc(alice2(), 'events/teamB_2026casj'), {
+      setDoc(doc(alice(), 'events/teamB_2026casj'), {
         teamId: 'teamA',
         programType: 'FTC',
         tbaKey: '2026casj',
@@ -384,32 +670,36 @@ describe('events cannot be squatted across teams', () => {
 
   test('member cannot create an event stamped for another team', async () => {
     await assertFails(
-      setDoc(doc(alice2(), 'events/teamB_2026casj'), {
+      setDoc(doc(alice(), 'events/teamB_2026casj'), {
         teamId: 'teamB',
         programType: 'FRC',
         tbaKey: '2026casj',
       })
     );
   });
+
+  // Alice would lose the event, and teamB would own an id that it cannot use.
+  test('member cannot give an existing event to another team', async () => {
+    await seed({ 'events/teamA_2026casj': { teamId: 'teamA', programType: 'FRC' } });
+    await assertFails(updateDoc(doc(alice(), 'events/teamA_2026casj'), { teamId: 'teamB' }));
+  });
 });
 
-describe('matches eventId prefix is enforced on update, not just create', () => {
-  const alice3 = () =>
-    testEnv.authenticatedContext('alice', { teams: { teamA: 'admin' } }).firestore();
+// The check must include the "_". Without it, teamA could write for teamAB.
+test('a team id that starts with your team id is not your team', async () => {
+  await assertFails(setDoc(doc(alice(), 'events/teamAB_2026casf'), { teamId: 'teamA' }));
+  await assertFails(setDoc(doc(alice(), matchPath('teamAB')), matchOf('teamA')));
+  const ref = doc(alice(), matchPath('teamA'));
+  await assertFails(setDoc(ref, { ...matchOf('teamA'), eventId: 'teamAB_2026casf' }));
+  await seedMatch('teamA');
+  await assertFails(updateDoc(ref, { eventId: 'teamAB_2026casf' }));
+});
 
-  test('member cannot rewrite eventId to an out-of-team value', async () => {
-    await seedMatch('teamA');
-    await assertFails(
-      updateDoc(doc(alice3(), 'matches/m1'), { eventId: 'teamB_2026casj' })
-    );
-  });
-
-  test('member can still update a match within its own event', async () => {
-    await seedMatch('teamA');
-    await assertSucceeds(
-      updateDoc(doc(alice3(), 'matches/m1'), { isDeleted: true })
-    );
-  });
+test('member cannot rewrite the eventId of a match to an out-of-team value', async () => {
+  await seedMatch('teamA');
+  await assertFails(
+    updateDoc(doc(alice(), matchPath('teamA')), { eventId: 'teamB_2026casj' })
+  );
 });
 
 // Match ids are not random. The app builds them from public values plus the
@@ -452,7 +742,7 @@ describe('match document ids are bound to the owning team', () => {
 
   // Reports from before composite ids must stay editable: only create is bound.
   test('member can still update an existing match with an unprefixed id', async () => {
-    await seedMatch('teamA');
+    await seed({ 'matches/m1': matchOf('teamA') });
     await assertSucceeds(
       setDoc(doc(alice(), 'matches/m1'), { comments: 'edited' }, { merge: true })
     );
@@ -507,6 +797,8 @@ describe('a removed member is refused while their old token is still valid', () 
   test('cannot read or change team settings', async () => {
     await assertFails(getDoc(doc(removed(), 'teamSettings/teamA')));
     await assertFails(updateDoc(doc(removed(), 'teamSettings/teamA'), { defaultEventCode: 'x' }));
+    await testEnv.withSecurityRulesDisabled((ctx) => deleteDoc(doc(ctx.firestore(), 'teamSettings/teamA')));
+    await assertFails(setDoc(doc(removed(), 'teamSettings/teamA'), { defaultEventCode: 'x' }));
   });
 
   test('cannot delete their own removal marker', async () => {
@@ -579,6 +871,7 @@ describe('only a compatible app version can write reports and events', () => {
   test('config/app without the field does not stop every team', async () => {
     await setMinimum({ note: 'x' });
     await assertSucceeds(setDoc(matchDoc(alice()), match));
+    await assertFails(rawSetDoc(matchDoc(alice()), { ...match, ...stamp(0) }));
   });
 
   // Someone types the number by hand in the Firebase console. The app ignores
@@ -587,24 +880,23 @@ describe('only a compatible app version can write reports and events', () => {
     for (const minSyncVersion of ['2', null, true]) {
       await setMinimum({ minSyncVersion });
       await assertSucceeds(setDoc(matchDoc(alice()), match));
-      await assertFails(rawSetDoc(matchDoc(alice()), match));
+      await assertFails(rawSetDoc(matchDoc(alice()), { ...match, ...stamp(0) }));
     }
   });
 
-  test('signed-in users can read config/app, and no client can write it', async () => {
+  // The app shows UpdateRequiredScreen before the person picks a team.
+  test('every signed-in person can read config/app', async () => {
     await assertSucceeds(getDoc(doc(alice(), 'config/app')));
-    await assertFails(getDoc(doc(testEnv.unauthenticatedContext().firestore(), 'config/app')));
-    await assertFails(setDoc(doc(alice(), 'config/app'), { minSyncVersion: 99 }));
+    await assertSucceeds(getDoc(doc(newcomer(), 'config/app')));
   });
 
   // A report saved offline waits in the app. Firestore fills in syncedAt when
   // the write arrives, so the wait does not make the stamp old.
   test('a report that was saved offline uploads later', async () => {
-    const { disableNetwork, enableNetwork } = require('firebase/firestore');
     const db = alice();
     await disableNetwork(db);
     const saved = setDoc(matchDoc(db), match);
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect((await getDocFromCache(matchDoc(db))).metadata.hasPendingWrites).toBe(true);
     await enableNetwork(db);
     await assertSucceeds(saved);
   });

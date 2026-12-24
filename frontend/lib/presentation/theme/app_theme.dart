@@ -198,68 +198,6 @@ abstract final class AppTheme {
   static TextStyle label(TeamBrand brand, {double size = 15, Color? color}) =>
       display(brand, size: size, letterSpacing: 0.02, color: color);
 
-  /// A counter or statistic numeral. Tabular so digits don't jitter.
-  static TextStyle numeral(TeamBrand brand, {double size = 54, Color? color}) =>
-      display(
-        brand,
-        size: size,
-        color: color,
-      ).copyWith(fontFeatures: const [FontFeature.tabularFigures()]);
-
-  /// Codepoints Sushi Sans once declared an advance width for but drew no
-  /// outline for. Measured on canvas at 80px: 0 ink pixels each, against 1327
-  /// for "a". Flutter will NOT fall back for a glyph that exists-but-is-empty —
-  /// it draws nothing and leaves a gap.
-  ///
-  /// **No longer a constraint.** The bundled TTF has these codepoints (and 169
-  /// more, including all of Latin-1's accented letters) removed from its `cmap`,
-  /// and an *absent* codepoint falls back normally — which is why `•` (U+2022)
-  /// always rendered: it was never in the cmap. Setting any of these in the
-  /// display face is now safe.
-  ///
-  /// Kept only so the list survives if the font patch is ever reverted, e.g.
-  /// once the glyphs are drawn upstream in `SushiSquad7461/sushi-sans`.
-  @Deprecated('The bundled font no longer maps these; they fall back normally.')
-  static const String displayMissingGlyphs = r"""·/-'"+:;,?<>""";
-
-  /// Builds a line of display type whose separators are set in the body face.
-  ///
-  /// Was needed for anything mixing words with punctuation the display face
-  /// couldn't draw — match titles ("Q28 · Team 254"), a timer ("2:03"), a date.
-  /// [parts] are set in Sushi Sans; [separator] in Mohave.
-  ///
-  /// Redundant since the font patch (see [displayMissingGlyphs]): a plain
-  /// `Text` in the display face renders this punctuation correctly now. New
-  /// code shouldn't need it. Kept for one release in case the patch is
-  /// reverted; existing call sites still work.
-  ///
-  ///     Text.rich(AppTheme.displayRun(
-  ///       brand, ['Q${m.matchNumber}', 'Team ${m.teamNumber}'],
-  ///       separator: ' · ', size: 17, color: cs.onSurface,
-  ///     ))
-  static TextSpan displayRun(
-    TeamBrand brand,
-    List<String> parts, {
-    String separator = ' · ',
-    required double size,
-    Color? color,
-    double letterSpacing = 0.02,
-  }) {
-    final display = AppTheme.display(
-      brand,
-      size: size,
-      letterSpacing: letterSpacing,
-      color: color,
-    );
-    final body = AppTheme.body(brand, size: size, color: color);
-    final spans = <InlineSpan>[];
-    for (var i = 0; i < parts.length; i++) {
-      if (i > 0) spans.add(TextSpan(text: separator, style: body));
-      spans.add(TextSpan(text: parts[i], style: display));
-    }
-    return TextSpan(children: spans);
-  }
-
   static TextTheme textTheme(TeamBrand brand, Color onSurface, Color muted) {
     return TextTheme(
       displayLarge: display(
@@ -631,10 +569,6 @@ abstract final class AppTheme {
   /// The hairline rule that replaced tinted elevation (--ss-rule-hairline).
   static const double ruleWidth = 2.5;
 
-  /// The heavy section rule the Initiative hangs under a page header
-  /// (--ss-rule-weight). Use for a full-width divider between major blocks.
-  static const double sectionRuleWeight = 10;
-
   /// Colour-bar thickness (--ss-colorbar-h).
   static const double colorBarThickness = 10;
 
@@ -652,30 +586,11 @@ abstract final class AppTheme {
 
   static const double minTouchTarget = 48;
 
-  /// Counter increment/decrement blocks. Larger than the old 56dp so a scout
-  /// can hit them at pace during a 2.5-minute match.
-  static const double counterButtonSize = 68;
-
   /// Square, per the Initiative's geometry. Kept as named constants so
   /// existing `BorderRadius.circular(AppTheme.cardRadius)` call sites go
   /// square without edits.
   static const double cardRadius = 0;
   static const double buttonRadius = 0;
-
-  static const double compactBreakpoint = 600;
-  static const double mediumBreakpoint = 840;
-  static const double expandedBreakpoint = 1200;
-
-  static bool isCompact(BuildContext context) =>
-      MediaQuery.sizeOf(context).width < compactBreakpoint;
-
-  static bool isMedium(BuildContext context) {
-    final w = MediaQuery.sizeOf(context).width;
-    return w >= compactBreakpoint && w < expandedBreakpoint;
-  }
-
-  static bool isExpanded(BuildContext context) =>
-      MediaQuery.sizeOf(context).width >= expandedBreakpoint;
 
   // ---------------------------------------------------------------------------
   // Back-compat shims — existing screens keep compiling

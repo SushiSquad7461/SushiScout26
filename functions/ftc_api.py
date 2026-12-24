@@ -15,7 +15,7 @@ CACHE_TTL_HOURS = 24
 
 # See tba_sync.py: anchored alphanumeric so the code is safe as both a URL
 # path segment and a Firestore document id.
-_EVENT_CODE_RE = re.compile(r'^[A-Za-z0-9]{1,32}$')
+_EVENT_CODE_RE = re.compile(r'^[A-Za-z0-9]{1,32}\Z')
 
 
 def _get_db():

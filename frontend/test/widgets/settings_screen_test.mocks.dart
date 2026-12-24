@@ -85,6 +85,15 @@ class MockTeamRepository extends _i1.Mock implements _i3.TeamRepository {
           as _i4.Future<_i2.Team?>);
 
   @override
+  _i4.Future<void> waitForUploads() =>
+      (super.noSuchMethod(
+            Invocation.method(#waitForUploads, []),
+            returnValue: _i4.Future<void>.value(),
+            returnValueForMissingStub: _i4.Future<void>.value(),
+          )
+          as _i4.Future<void>);
+
+  @override
   _i4.Future<void> leaveTeam({
     required String? teamId,
     required String? userId,
@@ -127,21 +136,6 @@ class MockTeamRepository extends _i1.Mock implements _i3.TeamRepository {
             returnValueForMissingStub: _i4.Future<_i2.TeamSettings?>.value(),
           )
           as _i4.Future<_i2.TeamSettings?>);
-
-  @override
-  _i4.Future<void> updateTeamSettings({
-    required String? teamId,
-    String? defaultEventCode,
-  }) =>
-      (super.noSuchMethod(
-            Invocation.method(#updateTeamSettings, [], {
-              #teamId: teamId,
-              #defaultEventCode: defaultEventCode,
-            }),
-            returnValue: _i4.Future<void>.value(),
-            returnValueForMissingStub: _i4.Future<void>.value(),
-          )
-          as _i4.Future<void>);
 
   @override
   _i4.Future<String> setTeamSheet({
@@ -242,6 +236,21 @@ class MockTeamRepository extends _i1.Mock implements _i3.TeamRepository {
             Invocation.method(#removeMember, [], {
               #teamId: teamId,
               #userId: userId,
+            }),
+            returnValue: _i4.Future<void>.value(),
+            returnValueForMissingStub: _i4.Future<void>.value(),
+          )
+          as _i4.Future<void>);
+
+  @override
+  _i4.Future<void> deleteTeam({
+    required String? teamId,
+    required String? typedNumber,
+  }) =>
+      (super.noSuchMethod(
+            Invocation.method(#deleteTeam, [], {
+              #teamId: teamId,
+              #typedNumber: typedNumber,
             }),
             returnValue: _i4.Future<void>.value(),
             returnValueForMissingStub: _i4.Future<void>.value(),

@@ -24,6 +24,8 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos
       - run: flutter test
+      # `flutter test` skips this file, because it needs a browser.
+      - run: dart run test:test -p chrome test/core/web_error_text_web_test.dart
 
   python-test:
     runs-on: ubuntu-latest
@@ -53,7 +55,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
       - run: npm install -g firebase-tools
       - run: npm ci
         working-directory: test/firestore-rules
       - run: firebase emulators:exec --only firestore "cd test/firestore-rules && ./node_modules/.bin/jest --runInBand"
+      # python-test skips these, because it has no emulator. They make calls
+      # overlap, which the in-memory fakes cannot do.
+      - run: python3.11 -m venv venv
+        working-directory: functions
+      - run: venv/bin/pip install -r requirements.txt pytest
+        working-directory: functions
+      - run: firebase emulators:exec --only firestore --project demo-sushiscout "cd functions && ./venv/bin/python -m pytest tests/test_membership_emulator.py tests/test_sheet_lease_emulator.py"

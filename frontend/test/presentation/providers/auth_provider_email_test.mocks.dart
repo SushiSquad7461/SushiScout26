@@ -110,9 +110,16 @@ class MockAuthService extends _i1.Mock implements _i4.AuthService {
           as _i5.Future<void>);
 
   @override
-  _i5.Future<_i3.UserProfile?> getUserProfile(String? uid) =>
+  _i5.Future<_i3.UserProfile?> getUserProfile(
+    String? uid, {
+    bool? fromServer = false,
+  }) =>
       (super.noSuchMethod(
-            Invocation.method(#getUserProfile, [uid]),
+            Invocation.method(
+              #getUserProfile,
+              [uid],
+              {#fromServer: fromServer},
+            ),
             returnValue: _i5.Future<_i3.UserProfile?>.value(),
             returnValueForMissingStub: _i5.Future<_i3.UserProfile?>.value(),
           )
@@ -201,18 +208,13 @@ class MockAuthRepository extends _i1.Mock implements _i6.AuthRepository {
           as _i5.Future<void>);
 
   @override
-  _i5.Future<_i3.UserProfile?> getCurrentUserProfile() =>
+  _i5.Future<_i3.UserProfile?> getCurrentUserProfile({
+    bool? fromServer = false,
+  }) =>
       (super.noSuchMethod(
-            Invocation.method(#getCurrentUserProfile, []),
-            returnValue: _i5.Future<_i3.UserProfile?>.value(),
-            returnValueForMissingStub: _i5.Future<_i3.UserProfile?>.value(),
-          )
-          as _i5.Future<_i3.UserProfile?>);
-
-  @override
-  _i5.Future<_i3.UserProfile?> refreshUserProfile() =>
-      (super.noSuchMethod(
-            Invocation.method(#refreshUserProfile, []),
+            Invocation.method(#getCurrentUserProfile, [], {
+              #fromServer: fromServer,
+            }),
             returnValue: _i5.Future<_i3.UserProfile?>.value(),
             returnValueForMissingStub: _i5.Future<_i3.UserProfile?>.value(),
           )

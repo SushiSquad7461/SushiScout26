@@ -14,7 +14,11 @@ import 'package:frontend/data/services/export_service.dart';
 const _shareChannel = MethodChannel('dev.fluttercommunity.plus/share');
 const _pathChannel = MethodChannel('plugins.flutter.io/path_provider');
 
-MatchReport _match({String scouter = 'Zoë Nuñez', String comments = 'ok'}) {
+MatchReport _match({
+  String scouter = 'Zoë Nuñez',
+  String comments = 'ok',
+  Map<String, dynamic> gameData = const {'auto_fuel': 3},
+}) {
   return MatchReport(
     id: 'id-1',
     matchId: 'qm1',
@@ -22,7 +26,7 @@ MatchReport _match({String scouter = 'Zoë Nuñez', String comments = 'ok'}) {
     teamNumber: 7461,
     alliance: 'Red',
     scouterName: scouter,
-    gameData: const {'auto_fuel': 3},
+    gameData: gameData,
     comments: comments,
     createdAt: DateTime(2026, 1, 1),
   );
@@ -121,15 +125,21 @@ void main() {
     });
   });
 
-  test('csv: is UTF-8 with one byte order mark, so Excel keeps accents', () async {
-    final matches = [_match(comments: 'café, "fast"')];
-    await ExportService.exportToCsv(matches);
+  test(
+    'csv: is UTF-8 with one byte order mark, so Excel keeps accents',
+    () async {
+      final matches = [_match(comments: 'café, "fast"')];
+      await ExportService.exportToCsv(matches);
 
-    final bytes = sharedBytes();
-    expect(utf8.decode(bytes.sublist(3)), ExportService.buildCsvString(matches));
-    expect(utf8.decode(bytes.sublist(3)), contains('Zoë Nuñez'));
-    expect(bytes[3], ascii.encode('M').single, reason: 'only one mark');
-  });
+      final bytes = sharedBytes();
+      expect(
+        utf8.decode(bytes.sublist(3)),
+        ExportService.buildCsvString(matches),
+      );
+      expect(utf8.decode(bytes.sublist(3)), contains('Zoë Nuñez'));
+      expect(bytes[3], ascii.encode('M').single, reason: 'only one mark');
+    },
+  );
 
   test('csv: the shared file still neutralizes formulas', () async {
     await ExportService.exportToCsv([
@@ -145,8 +155,98 @@ void main() {
     final file = Excel.decodeBytes(sharedBytes());
     // An empty first sheet makes the whole export look empty in a preview.
     expect(file.tables.keys, ['Matches']);
-    final rows = file['Matches'].rows;
-    expect(rows, hasLength(2));
-    expect(rows[1][3]?.value.toString(), 'Zoë Nuñez');
+    final [headers, row] = [
+      for (final cells in file['Matches'].rows)
+        [for (final cell in cells) cell?.value?.toString() ?? ''],
+    ];
+    expect(headers, ExportService.headers(ftc: false));
+    final values = Map.fromIterables(headers, row);
+    expect(values['Match'], '1');
+    expect(values['Team'], '7461');
+    expect(values['Scouter'], 'Zoë Nuñez');
+    expect(values['Auto Fuel'], '3');
+    expect(values['Comments'], 'ok');
+  });
+
+  test('xlsx: each program has its own sheet', () async {
+    await ExportService.exportToExcel([
+      _match(gameData: const {'hive_tips_auto': 7}),
+      _match(),
+      _match(gameData: const {'hive_tips_auto': 9}),
+    ]);
+    final file = Excel.decodeBytes(sharedBytes());
+
+    expect(file.tables.keys, ['FTC Matches', 'FRC Matches']);
+    for (final (sheet, ftc, header, values) in [
+      ('FTC Matches', true, 'Auto Hive Tips', ['7', '9']),
+      ('FRC Matches', false, 'Auto Fuel', ['3']),
+    ]) {
+      final [headers, ...rows] = [
+        for (final cells in file[sheet].rows)
+          [for (final cell in cells) cell?.value?.toString() ?? ''],
+      ];
+      expect(headers, ExportService.headers(ftc: ftc));
+      final column = headers.indexOf(header);
+      expect([for (final row in rows) row[column]], values);
+    }
+  });
+
+  // SUM and AVERAGE ignore a number that is stored as text.
+  test('xlsx: numbers and yes/no values are not text', () async {
+    Future<Map<String, CellValue?>> cellsOf(MatchReport match) async {
+      shares.clear();
+      await ExportService.exportToExcel([match]);
+      final [headers, row] = Excel.decodeBytes(sharedBytes())['Matches'].rows;
+      return {
+        for (final (i, header) in headers.indexed)
+          header!.value.toString(): row[i]?.value,
+      };
+    }
+
+    final frc = await cellsOf(
+      _match(
+        // A name that looks like a number is still a name.
+        scouter: '0254',
+        comments: '12',
+        gameData: const {
+          'auto_fuel': 3,
+          'auto_tower_l1': true,
+          'intake_speed': double.nan, // no spreadsheet cell can hold it
+          'died_at_seconds': 95,
+        },
+      ),
+    );
+    expect(frc['Match'], const IntCellValue(1));
+    expect(frc['Team'], const IntCellValue(7461));
+    expect(frc['Auto Fuel'], const IntCellValue(3));
+    expect(frc['Teleop Fuel'], const IntCellValue(0));
+    expect(frc['Auto Tower L1'], const BoolCellValue(true));
+    expect(frc['Robot Died'], const BoolCellValue(false));
+    for (final (header, text) in [
+      ('Alliance', 'Red'),
+      ('Scouter', '0254'),
+      ('Intake Speed', 'NaN'),
+      ('Died At', '1:35'),
+      ('Comments', '12'),
+    ]) {
+      expect(frc[header], isA<TextCellValue>(), reason: header);
+      expect(frc[header].toString(), text);
+    }
+
+    final ftc = await cellsOf(
+      _match(gameData: const {'hive_tips_auto': 7, 'driver_quality': 4.5}),
+    );
+    expect(ftc['Auto Hive Tips'], const IntCellValue(7));
+    expect(ftc['Driver Quality'], const DoubleCellValue(4.5));
+    expect(ftc['Leave'], const BoolCellValue(false));
+  });
+
+  // Unlike the CSV, this file holds typed cells, so the text needs no guard.
+  test('xlsx: a formula that a scout types stays text', () async {
+    await ExportService.exportToExcel([_match(comments: '=1+1')]);
+    final row = Excel.decodeBytes(sharedBytes())['Matches'].rows[1];
+
+    expect(row.last?.value, isA<TextCellValue>());
+    expect(row.last?.value.toString(), '=1+1');
   });
 }

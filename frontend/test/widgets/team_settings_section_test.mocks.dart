@@ -126,6 +126,15 @@ class MockTeamRepository extends _i1.Mock implements _i5.TeamRepository {
           as _i6.Future<_i2.Team?>);
 
   @override
+  _i6.Future<void> waitForUploads() =>
+      (super.noSuchMethod(
+            Invocation.method(#waitForUploads, []),
+            returnValue: _i6.Future<void>.value(),
+            returnValueForMissingStub: _i6.Future<void>.value(),
+          )
+          as _i6.Future<void>);
+
+  @override
   _i6.Future<void> leaveTeam({
     required String? teamId,
     required String? userId,
@@ -168,21 +177,6 @@ class MockTeamRepository extends _i1.Mock implements _i5.TeamRepository {
             returnValueForMissingStub: _i6.Future<_i2.TeamSettings?>.value(),
           )
           as _i6.Future<_i2.TeamSettings?>);
-
-  @override
-  _i6.Future<void> updateTeamSettings({
-    required String? teamId,
-    String? defaultEventCode,
-  }) =>
-      (super.noSuchMethod(
-            Invocation.method(#updateTeamSettings, [], {
-              #teamId: teamId,
-              #defaultEventCode: defaultEventCode,
-            }),
-            returnValue: _i6.Future<void>.value(),
-            returnValueForMissingStub: _i6.Future<void>.value(),
-          )
-          as _i6.Future<void>);
 
   @override
   _i6.Future<String> setTeamSheet({
@@ -283,6 +277,21 @@ class MockTeamRepository extends _i1.Mock implements _i5.TeamRepository {
             Invocation.method(#removeMember, [], {
               #teamId: teamId,
               #userId: userId,
+            }),
+            returnValue: _i6.Future<void>.value(),
+            returnValueForMissingStub: _i6.Future<void>.value(),
+          )
+          as _i6.Future<void>);
+
+  @override
+  _i6.Future<void> deleteTeam({
+    required String? teamId,
+    required String? typedNumber,
+  }) =>
+      (super.noSuchMethod(
+            Invocation.method(#deleteTeam, [], {
+              #teamId: teamId,
+              #typedNumber: typedNumber,
             }),
             returnValue: _i6.Future<void>.value(),
             returnValueForMissingStub: _i6.Future<void>.value(),
@@ -395,9 +404,16 @@ class MockAuthService extends _i1.Mock implements _i8.AuthService {
           as _i6.Future<void>);
 
   @override
-  _i6.Future<_i4.UserProfile?> getUserProfile(String? uid) =>
+  _i6.Future<_i4.UserProfile?> getUserProfile(
+    String? uid, {
+    bool? fromServer = false,
+  }) =>
       (super.noSuchMethod(
-            Invocation.method(#getUserProfile, [uid]),
+            Invocation.method(
+              #getUserProfile,
+              [uid],
+              {#fromServer: fromServer},
+            ),
             returnValue: _i6.Future<_i4.UserProfile?>.value(),
             returnValueForMissingStub: _i6.Future<_i4.UserProfile?>.value(),
           )
@@ -486,18 +502,13 @@ class MockAuthRepository extends _i1.Mock implements _i9.AuthRepository {
           as _i6.Future<void>);
 
   @override
-  _i6.Future<_i4.UserProfile?> getCurrentUserProfile() =>
+  _i6.Future<_i4.UserProfile?> getCurrentUserProfile({
+    bool? fromServer = false,
+  }) =>
       (super.noSuchMethod(
-            Invocation.method(#getCurrentUserProfile, []),
-            returnValue: _i6.Future<_i4.UserProfile?>.value(),
-            returnValueForMissingStub: _i6.Future<_i4.UserProfile?>.value(),
-          )
-          as _i6.Future<_i4.UserProfile?>);
-
-  @override
-  _i6.Future<_i4.UserProfile?> refreshUserProfile() =>
-      (super.noSuchMethod(
-            Invocation.method(#refreshUserProfile, []),
+            Invocation.method(#getCurrentUserProfile, [], {
+              #fromServer: fromServer,
+            }),
             returnValue: _i6.Future<_i4.UserProfile?>.value(),
             returnValueForMissingStub: _i6.Future<_i4.UserProfile?>.value(),
           )

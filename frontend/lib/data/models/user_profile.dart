@@ -21,10 +21,6 @@ class UserProfile {
     this.lastLoginAt,
   });
 
-  bool get isInTeam => currentTeamId != null;
-  bool isAdminOf(String teamId) => teamMemberships[teamId] == 'admin';
-  bool isMemberOf(String teamId) => teamMemberships.containsKey(teamId);
-
   factory UserProfile.fromFirestore(DocumentSnapshot doc) {
     final data = doc.data() as Map<String, dynamic>;
     return UserProfile(
@@ -39,36 +35,4 @@ class UserProfile {
     );
   }
 
-  Map<String, dynamic> toFirestore() {
-    return {
-      'email': email,
-      'displayName': displayName,
-      'photoURL': photoUrl,
-      'currentTeamId': currentTeamId,
-      'teamMemberships': teamMemberships,
-      'updatedAt': Timestamp.fromDate(DateTime.now()),
-    };
-  }
-
-  UserProfile copyWith({
-    String? id,
-    String? email,
-    String? displayName,
-    String? photoUrl,
-    String? currentTeamId,
-    Map<String, String>? teamMemberships,
-    DateTime? createdAt,
-    DateTime? lastLoginAt,
-  }) {
-    return UserProfile(
-      id: id ?? this.id,
-      email: email ?? this.email,
-      displayName: displayName ?? this.displayName,
-      photoUrl: photoUrl ?? this.photoUrl,
-      currentTeamId: currentTeamId ?? this.currentTeamId,
-      teamMemberships: teamMemberships ?? this.teamMemberships,
-      createdAt: createdAt ?? this.createdAt,
-      lastLoginAt: lastLoginAt ?? this.lastLoginAt,
-    );
-  }
 }

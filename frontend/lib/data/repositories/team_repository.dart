@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import '../../core/auth/auth_exceptions.dart';
@@ -56,6 +58,22 @@ class TeamRepository {
       return _teamFromCallable(result.data);
     } on FirebaseFunctionsException catch (e) {
       _mapFunctionsError(e);
+    }
+  }
+
+  /// Waits until every saved report has arrived. Call this before a leave: the
+  /// server then refuses each report that this person saved offline, and the
+  /// only copy is lost.
+  Future<void> waitForUploads() async {
+    try {
+      await _firestore.waitForPendingWrites().timeout(
+        const Duration(seconds: 10),
+      );
+    } on TimeoutException {
+      throw const AuthException(
+        'Some reports are still waiting to upload. Connect to the internet, '
+        'wait for the upload, then leave the team.',
+      );
     }
   }
 
@@ -123,12 +141,20 @@ class TeamRepository {
     if (teamIds.isEmpty) return [];
 
     final teams = <Team>[];
+    FirebaseException? failure;
     for (final teamId in teamIds) {
-      final teamDoc = await _firestore.collection('teams').doc(teamId).get();
-      if (teamDoc.exists) {
-        teams.add(Team.fromFirestore(teamDoc));
+      try {
+        final teamDoc = await _firestore.collection('teams').doc(teamId).get();
+        if (teamDoc.exists) {
+          teams.add(Team.fromFirestore(teamDoc));
+        }
+      } on FirebaseException catch (e) {
+        // Offline, a team that was never open on this device has no cached
+        // document. The person can still switch between the others.
+        failure = e;
       }
     }
+    if (teams.isEmpty && failure != null) throw failure;
     return teams;
   }
 
@@ -138,23 +164,6 @@ class TeamRepository {
       return TeamSettings.fromFirestore(doc);
     }
     return null;
-  }
-
-  Future<void> updateTeamSettings({
-    required String teamId,
-    String? defaultEventCode,
-  }) async {
-    final ref = _firestore.collection('teamSettings').doc(teamId);
-
-    // Only include fields the caller actually provided. Previously this
-    // wrote `null` for any unspecified field, silently overwriting the
-    // existing value.
-    final data = <String, Object?>{
-      'updatedAt': Timestamp.fromDate(DateTime.now()),
-    };
-    if (defaultEventCode != null) data['defaultEventCode'] = defaultEventCode;
-
-    await ref.set(data, SetOptions(merge: true));
   }
 
   /// Point the team's Sheets export at [sheetId] (a full Sheets URL or a
@@ -272,6 +281,28 @@ class TeamRepository {
       );
     } on FirebaseFunctionsException catch (e) {
       throw AuthException(e.message ?? "Couldn't remove that person");
+    }
+  }
+
+  /// Deletes a team for good, via the server-side `delete_team` callable.
+  /// Owner-only. The server compares [typedNumber] with the team number.
+  Future<void> deleteTeam({
+    required String teamId,
+    required String typedNumber,
+  }) async {
+    try {
+      // A big team takes longer than the 60 second default.
+      final callable = _functions.httpsCallable(
+        'delete_team',
+        options: HttpsCallableOptions(timeout: const Duration(minutes: 9)),
+      );
+      await traced(
+        'delete_team',
+        'function.call',
+        () => callable.call<dynamic>({'teamId': teamId, 'name': typedNumber}),
+      );
+    } on FirebaseFunctionsException catch (e) {
+      throw AuthException(e.message ?? "Couldn't delete the team");
     }
   }
 

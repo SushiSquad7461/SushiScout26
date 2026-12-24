@@ -21,7 +21,7 @@ cd SushiScout26
 # Frontend
 cd frontend
 flutter pub get
-dart run build_runner build --delete-conflicting-outputs  # Generate Riverpod code
+dart run build_runner build --delete-conflicting-outputs  # Generate the test mocks
 
 # Cloud Functions
 cd ../functions
@@ -70,17 +70,25 @@ source venv/Scripts/activate    # Activate the venv first
 python -m pytest tests/ -v      # Run tests
 ```
 
+pytest skips the tests that need the Firestore emulator.
+
+### Firestore rules and emulator tests
+
+Run these tests if you change `firestore.rules`, a membership callable, or
+the Sheets lease. The [README](README.md#tests-that-need-the-firestore-emulator)
+has the commands. CI also runs them on each pull request.
+
 ## Code Generation
 
-Riverpod uses code generation. After you change an annotated provider, run
-this command:
+Only the test mocks are generated. After you change a `@GenerateMocks`
+annotation, or a class that a test mocks, run this command:
 
 ```bash
 cd frontend
 dart run build_runner build --delete-conflicting-outputs
 ```
 
-**Do not hand-edit** `*.g.dart` or `*.mocks.dart` files. The build tool
+**Do not hand-edit** `*.mocks.dart` files. The build tool
 regenerates them automatically.
 
 ## Commit Message Convention

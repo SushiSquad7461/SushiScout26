@@ -3,30 +3,64 @@ import 'package:frontend/core/auth/claims_refresher.dart';
 
 void main() {
   group('waitForTeamClaim', () {
-    test('returns true once the team appears in the teams claim', () async {
-      var calls = 0;
-      final result = await waitForTeamClaim(
-        fetchClaims: () async {
-          calls++;
-          // Claim empty on first fetch, populated on the second.
-          return calls >= 2 ? {'teams': {'teamA': 'admin'}} : {'teams': {}};
-        },
-        expectedTeamId: 'teamA',
-        maxAttempts: 5,
-        sleep: (_) async {}, // no real waiting in tests
-      );
-      expect(result, isTrue);
-      expect(calls, 2);
-    });
+    late int calls;
+    late List<Duration> waits;
 
-    test('returns false after exhausting attempts', () async {
-      final result = await waitForTeamClaim(
-        fetchClaims: () async => {'teams': {}},
+    /// Polls for teamA. [claims] gives the token of each call, from 1.
+    Future<bool> poll(Map<String, dynamic> Function(int call) claims) {
+      calls = 0;
+      waits = [];
+      return waitForTeamClaim(
+        fetchClaims: () async => claims(++calls),
         expectedTeamId: 'teamA',
         maxAttempts: 3,
-        sleep: (_) async {},
+        delay: const Duration(milliseconds: 500),
+        sleep: (duration) async => waits.add(duration),
       );
-      expect(result, isFalse);
+    }
+
+    test('does not wait if the first token has the team', () async {
+      expect(
+        await poll(
+          (_) => {
+            'teams': {'teamA': 'admin'},
+          },
+        ),
+        isTrue,
+      );
+      expect(calls, 1);
+      expect(waits, isEmpty);
+    });
+
+    test('asks again until the team appears', () async {
+      expect(
+        await poll(
+          (call) => {
+            'teams': {if (call == 2) 'teamA': 'admin'},
+          },
+        ),
+        isTrue,
+      );
+      expect(calls, 2);
+      expect(waits, [const Duration(milliseconds: 500)]);
+    });
+
+    test('gives up after the last attempt', () async {
+      expect(
+        await poll(
+          (_) => {
+            'teams': {'teamB': 'admin'},
+          },
+        ),
+        isFalse,
+      );
+      expect(calls, 3);
+      expect(waits, hasLength(2));
+    });
+
+    // A person who joins their first team starts with this token.
+    test('accepts a token with no teams claim', () async {
+      expect(await poll((_) => const {}), isFalse);
     });
   });
 }

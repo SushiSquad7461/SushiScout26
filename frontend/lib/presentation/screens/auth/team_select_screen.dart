@@ -120,6 +120,8 @@ class _TeamSelectScreenState extends ConsumerState<TeamSelectScreen>
               if (_joinError != null) setState(() => _joinError = null);
             },
             textCapitalization: TextCapitalization.characters,
+            // Runs before maxLength, so a pasted space costs no character.
+            inputFormatters: [FilteringTextInputFormatter.deny(RegExp(r'\s'))],
             maxLength: 8,
           ),
           

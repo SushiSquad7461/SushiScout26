@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mockito/mockito.dart';
@@ -45,7 +47,8 @@ void main() {
     createdAt: DateTime(2026, 1, 1),
     eventId: eventId,
     teamId: teamId,
-    programType: 'FRC',
+    // Not the default, so a fallback to 'FRC' shows.
+    programType: 'FTC',
   );
 
   setUp(() {
@@ -75,13 +78,18 @@ void main() {
     repo = FirestoreRepository(mockFirestore, teamId: teamId);
   });
 
+  void expectSavedAsFtc(VerificationResult write) {
+    final saved = write.captured.single as Map<String, dynamic>;
+    expect(saved['programType'], 'FTC');
+  }
+
   group('event-doc read unavailable while offline', () {
     test(
       "updateMatch still saves, falling back to the match's own programType",
       () async {
         await repo.updateMatch(eventId, match);
 
-        verify(mockMatchDocRef.set(any, any)).called(1);
+        expectSavedAsFtc(verify(mockMatchDocRef.update(captureAny)));
       },
     );
 
@@ -90,7 +98,7 @@ void main() {
       () async {
         await repo.createMatch(eventId, match);
 
-        verify(mockMatchDocRef.set(any, any)).called(1);
+        expectSavedAsFtc(verify(mockMatchDocRef.set(captureAny, any)));
       },
     );
 
@@ -102,5 +110,45 @@ void main() {
         verifyNever(mockEventDocRef.set(any, any));
       },
     );
+  });
+
+  // A captive portal: the network looks connected, but nothing gets through,
+  // so the read gives neither a result nor an error.
+  testWidgets('an event read that never answers does not block the save', (
+    tester,
+  ) async {
+    when(
+      mockEventDocRef.get(),
+    ).thenAnswer((_) => Completer<MockDocumentSnapshot>().future);
+    var saved = false;
+
+    unawaited(repo.createMatch(eventId, match).then((_) => saved = true));
+    await tester.pump(const Duration(seconds: 5));
+
+    expect(saved, isTrue);
+    expectSavedAsFtc(verify(mockMatchDocRef.set(captureAny, any)));
+    verifyNever(mockEventDocRef.set(any, any));
+  });
+
+  // The form then stays open and shows the error, so the scout loses nothing.
+  test('a refused event read fails the save', () async {
+    when(mockEventDocRef.get()).thenAnswer(
+      (_) async => throw FirebaseException(
+        plugin: 'cloud_firestore',
+        code: 'permission-denied',
+      ),
+    );
+
+    await expectLater(
+      repo.createMatch(eventId, match),
+      throwsA(
+        isA<FirebaseException>().having(
+          (e) => e.code,
+          'code',
+          'permission-denied',
+        ),
+      ),
+    );
+    verifyNever(mockMatchDocRef.set(any, any));
   });
 }

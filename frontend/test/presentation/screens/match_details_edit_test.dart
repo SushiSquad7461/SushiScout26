@@ -1,12 +1,17 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/data/local/preferences.dart';
+import 'package:frontend/data/models/event.dart';
 import 'package:frontend/data/models/match_report.dart';
 import 'package:frontend/data/repositories/firestore_repository.dart';
 import 'package:frontend/data/repositories/providers.dart';
+import 'package:frontend/presentation/screens/frc_rebuilt_form.dart';
+import 'package:frontend/presentation/screens/ftc_biobuzz_form.dart';
 import 'package:frontend/presentation/screens/match_details.dart';
 import 'package:frontend/presentation/theme/app_theme.dart';
 import 'package:frontend/presentation/theme/team_brand.dart';
@@ -14,6 +19,17 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 const _eventId = 'teamA_2026test';
 const _brand = TeamBrands.fallback;
+
+/// A repository whose event read is whatever the test needs it to be.
+class _EventReadRepository extends FirestoreRepository {
+  final Future<Event?> Function() onGetEvent;
+
+  _EventReadRepository(this.onGetEvent)
+    : super(FakeFirebaseFirestore(), teamId: 'teamA');
+
+  @override
+  Future<Event?> getEvent(String eventId) => onGetEvent();
+}
 
 MatchReport _frcMatch() {
   return MatchReport(
@@ -49,84 +65,144 @@ void main() {
     });
   });
 
-  testWidgets(
-    'tapping the edit icon opens the wizard, and saving pops back past the details screen',
-    (tester) async {
-      final prefs = await SharedPreferences.getInstance();
-      final match = _frcMatch();
-
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            sharedPreferencesProvider.overrideWithValue(prefs),
-            firestoreRepositoryProvider.overrideWithValue(repo),
-          ],
-          child: MaterialApp(
-            theme: AppTheme.light(_brand),
-            home: BrandScope(
-              brand: _brand,
-              child: Builder(
-                builder: (context) => Scaffold(
-                  body: Center(
-                    child: ElevatedButton(
-                      onPressed: () => Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => MatchDetailsScreen(match: match),
-                        ),
+  /// Opens the details of [match] from another page, so a test can see where
+  /// the scout lands afterwards.
+  Future<void> openDetails(
+    WidgetTester tester,
+    MatchReport match, {
+    FirestoreRepository? repository,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          firestoreRepositoryProvider.overrideWithValue(repository ?? repo),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(_brand),
+          home: BrandScope(
+            brand: _brand,
+            child: Builder(
+              builder: (context) => Scaffold(
+                body: Center(
+                  child: ElevatedButton(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => MatchDetailsScreen(match: match),
                       ),
-                      child: const Text('open details'),
                     ),
+                    child: const Text('open details'),
                   ),
                 ),
               ),
             ),
           ),
         ),
-      );
+      ),
+    );
+    await tester.tap(find.text('open details'));
+    await tester.pumpAndSettle();
+  }
 
-      await tester.tap(find.text('open details'));
-      await tester.pumpAndSettle();
-
+  testWidgets(
+    'saving an edit stores the report and leaves the outdated details screen',
+    (tester) async {
+      await repo.createMatch(_eventId, _frcMatch());
+      await openDetails(tester, _frcMatch());
       await tester.tap(find.byIcon(Icons.edit_outlined));
       await tester.pumpAndSettle();
-
-      expect(find.text('autonomous'), findsOneWidget);
+      expect(find.text('edit • 2026 Test Event'), findsOneWidget);
 
       for (var i = 0; i < 3; i++) {
         await tester.tap(find.text('next'));
         await tester.pumpAndSettle();
       }
-
       await tester.tap(find.text('save'));
       await tester.pumpAndSettle();
 
       expect(find.text('open details'), findsOneWidget);
+      expect(find.byType(MatchDetailsScreen), findsNothing);
+      final saved = (await fake.collection('matches').doc('m1').get()).data()!;
+      expect(saved['gameData'], contains('driver_skill'), reason: 'saved');
+      expect(saved['eventId'], _eventId);
+      expect(saved['gameData']['auto_fuel'], 3);
+      expect(saved['gameData']['teleop_fuel'], 7);
     },
   );
+
+  testWidgets('leaving the wizard without a save returns to the details', (
+    tester,
+  ) async {
+    await openDetails(tester, _frcMatch());
+    await tester.tap(find.byIcon(Icons.edit_outlined));
+    await tester.pumpAndSettle();
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pumpAndSettle();
+
+    expect(find.byType(MatchDetailsScreen), findsOneWidget);
+    expect((await fake.collection('matches').get()).docs, isEmpty);
+  });
+
+  // The match list fills the cache, not the events, so an event can be missing
+  // offline. The scout must still be able to correct the report.
+  // The second form would hide what the scout typed in the first one.
+  testWidgets('two taps on edit open one form', (tester) async {
+    final answer = Completer<Event?>();
+    await openDetails(
+      tester,
+      _frcMatch(),
+      repository: _EventReadRepository(() => answer.future),
+    );
+    await tester.tap(find.byIcon(Icons.edit_outlined));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.byIcon(Icons.edit_outlined));
+    answer.complete(null);
+    await tester.pumpAndSettle();
+    expect(find.byType(FrcRebuiltForm), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(FrcRebuiltForm), findsNothing);
+  });
+
+  for (final (name, onGetEvent) in <(String, Future<Event?> Function())>[
+    (
+      'fails',
+      () => Future.error(
+        FirebaseException(plugin: 'cloud_firestore', code: 'unavailable'),
+      ),
+    ),
+    ('never answers', () => Completer<Event?>().future),
+    ('finds no event', () async => null),
+  ]) {
+    testWidgets('the wizard still opens when the event read $name', (
+      tester,
+    ) async {
+      await openDetails(
+        tester,
+        _frcMatch().copyWith(
+          programType: 'FTC',
+          gameData: {'hive_tips_auto': 3},
+        ),
+        repository: _EventReadRepository(onGetEvent),
+      );
+      await tester.tap(find.byIcon(Icons.edit_outlined));
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+
+      final form = tester.widget<FtcBioBuzzForm>(find.byType(FtcBioBuzzForm));
+      expect(form.existingMatch!.id, 'm1');
+      expect(form.eventId, _eventId);
+      expect(form.event.tbaKey, '2026test');
+      expect(form.event.teamId, 'teamA');
+    });
+  }
 
   testWidgets(
     'tapping edit on a legacy match with no eventId shows an error instead of a broken wizard',
     (tester) async {
-      final prefs = await SharedPreferences.getInstance();
-      final match = _frcMatch().copyWith(eventId: '');
-
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            sharedPreferencesProvider.overrideWithValue(prefs),
-            firestoreRepositoryProvider.overrideWithValue(repo),
-          ],
-          child: MaterialApp(
-            theme: AppTheme.light(_brand),
-            home: BrandScope(
-              brand: _brand,
-              child: MatchDetailsScreen(match: match),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
+      await openDetails(tester, _frcMatch().copyWith(eventId: ''));
       await tester.tap(find.byIcon(Icons.edit_outlined));
       await tester.pumpAndSettle();
 

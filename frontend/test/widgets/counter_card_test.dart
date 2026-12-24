@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -12,9 +14,10 @@ void main() {
       required Function(int) onChanged,
       String label = 'Test Counter',
       String? helperText,
-      Color? accentColor,
       int minValue = 0,
       int maxValue = 999,
+      int stepSize = 1,
+      Function(int)? onStepChanged,
     }) {
       // Mirrors `value` into local state via StatefulBuilder, so a
       // CounterCard held down across multiple ticks sees its own prior
@@ -41,9 +44,11 @@ void main() {
                   onChanged(v);
                 },
                 helperText: helperText,
-                accentColor: accentColor,
                 minValue: minValue,
                 maxValue: maxValue,
+                stepSize: stepSize,
+                showStepControl: onStepChanged != null,
+                onStepChanged: onStepChanged,
               );
             },
           ),
@@ -51,29 +56,20 @@ void main() {
       );
     }
 
-    testWidgets('displays label correctly', (tester) async {
-      await tester.pumpWidget(
-        buildTestWidget(value: 5, onChanged: (_) {}, label: 'Fuel Count'),
-      );
-
-      expect(find.text('Fuel Count'), findsOneWidget);
-    });
-
-    testWidgets('displays value correctly', (tester) async {
-      await tester.pumpWidget(buildTestWidget(value: 42, onChanged: (_) {}));
-
-      expect(find.text('42'), findsOneWidget);
-    });
-
-    testWidgets('displays helper text when provided', (tester) async {
+    testWidgets('shows the label, the value and the helper text', (
+      tester,
+    ) async {
       await tester.pumpWidget(
         buildTestWidget(
-          value: 0,
+          value: 42,
           onChanged: (_) {},
+          label: 'Fuel Count',
           helperText: 'Pieces scored in auto',
         ),
       );
 
+      expect(find.text('Fuel Count'), findsOneWidget);
+      expect(find.text('42'), findsOneWidget);
       expect(find.text('Pieces scored in auto'), findsOneWidget);
     });
 
@@ -155,21 +151,6 @@ void main() {
 
       expect(wasCalled, isFalse);
       expect(currentValue, 10);
-    });
-
-    testWidgets('buttons exist for interaction', (tester) async {
-      await tester.pumpWidget(buildTestWidget(value: 5, onChanged: (_) {}));
-
-      expect(find.byIcon(Icons.add), findsOneWidget);
-      expect(find.byIcon(Icons.remove), findsOneWidget);
-    });
-
-    testWidgets('applies accent color when provided', (tester) async {
-      await tester.pumpWidget(
-        buildTestWidget(value: 5, onChanged: (_) {}, accentColor: Colors.red),
-      );
-
-      expect(find.byType(CounterCard), findsOneWidget);
     });
 
     testWidgets('keeps a 3-digit value on a single line under text scaling', (
@@ -333,24 +314,21 @@ void main() {
       expect(currentValue, 2);
     });
 
-    testWidgets(
-      'a plain tap still increments by one, not by the repeat timer',
-      (tester) async {
-        int currentValue = 5;
+    testWidgets('a hold stops when the card leaves the screen', (tester) async {
+      final values = <int>[];
+      await tester.pumpWidget(buildTestWidget(value: 0, onChanged: values.add));
 
-        await tester.pumpWidget(
-          buildTestWidget(
-            value: currentValue,
-            onChanged: (v) => currentValue = v,
-          ),
-        );
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byIcon(Icons.add)),
+      );
+      await tester.pump(kLongPressTimeout);
+      expect(values, [1]);
 
-        await tester.tap(find.byIcon(Icons.add));
-        await tester.pump();
-
-        expect(currentValue, 6);
-      },
-    );
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 3));
+      expect(values, [1]);
+      await gesture.up();
+    });
 
     testWidgets(
       'a repeat timer left running from before the button disabled does '
@@ -408,22 +386,215 @@ void main() {
       },
     );
 
-    testWidgets('works with custom min/max values', (tester) async {
-      int currentValue = 5;
+    // A slow phone can take two taps before it draws one frame.
+    group('before the next redraw', () {
+      testWidgets('two taps count twice, in both directions', (tester) async {
+        final values = <int>[];
+        await tester.pumpWidget(
+          buildTestWidget(value: 5, onChanged: values.add),
+        );
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.pump();
+        expect(find.text('7'), findsOneWidget);
 
-      await tester.pumpWidget(
-        buildTestWidget(
-          value: currentValue,
-          onChanged: (v) => currentValue = v,
-          minValue: 3,
-          maxValue: 7,
+        await tester.tap(find.byIcon(Icons.remove));
+        await tester.tap(find.byIcon(Icons.remove));
+        await tester.tap(find.byIcon(Icons.remove));
+        await tester.pump();
+        expect(find.text('4'), findsOneWidget);
+        expect(values, [6, 7, 6, 5, 4]);
+      });
+
+      testWidgets('every repeat of a hold counts', (tester) async {
+        final values = <int>[];
+        await tester.pumpWidget(
+          buildTestWidget(value: 0, onChanged: values.add),
+        );
+        final gesture = await tester.startGesture(
+          tester.getCenter(find.byIcon(Icons.add)),
+        );
+        await tester.pump(kLongPressTimeout);
+        // One pump draws one frame, after all three repeats.
+        await tester.pump(const Duration(seconds: 3));
+        await gesture.up();
+
+        expect(values, [1, 2, 3, 4]);
+      });
+
+      testWidgets('taps past a limit do nothing', (tester) async {
+        final values = <int>[];
+        await tester.pumpWidget(
+          buildTestWidget(value: 6, onChanged: values.add, maxValue: 7),
+        );
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.pump();
+
+        expect(values, [7]);
+      });
+
+      testWidgets('two taps on the step control count twice', (tester) async {
+        final steps = <int>[];
+        await tester.pumpWidget(
+          buildTestWidget(
+            value: 0,
+            onChanged: (_) {},
+            stepSize: 8,
+            onStepChanged: steps.add,
+          ),
+        );
+        await tester.tap(find.bySemanticsLabel('Increase step size'));
+        await tester.tap(find.bySemanticsLabel('Increase step size'));
+        await tester.tap(find.bySemanticsLabel('Increase step size'));
+
+        expect(steps, [9, 10]);
+      });
+
+      // The form stores the step on disk before it gives it back.
+      testWidgets('a slow parent does not lose a tap on the step control', (
+        tester,
+      ) async {
+        final steps = <int>[];
+        final disk = Completer<void>();
+        await tester.pumpWidget(
+          buildTestWidget(
+            value: 0,
+            onChanged: (_) {},
+            onStepChanged: (step) {
+              steps.add(step);
+              return disk.future;
+            },
+          ),
+        );
+        await tester.tap(find.bySemanticsLabel('Increase step size'));
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.tap(find.bySemanticsLabel('Increase step size'));
+
+        expect(steps, [2, 3]);
+      });
+    });
+
+    group('the parent decides the value', () {
+      Future<void> pumpWithParent(
+        WidgetTester tester, {
+        required int value,
+        required void Function(int, void Function(int)) onChanged,
+      }) => tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => CounterCard(
+                label: 'Test Counter',
+                value: value,
+                onChanged: (v) =>
+                    onChanged(v, (stored) => setState(() => value = stored)),
+              ),
+            ),
+          ),
         ),
       );
 
-      // Should decrement normally
-      await tester.tap(find.byIcon(Icons.remove));
-      await tester.pump();
-      expect(currentValue, 4);
+      testWidgets('a refused tap does not count', (tester) async {
+        final asked = <int>[];
+        await pumpWithParent(
+          tester,
+          value: 5,
+          onChanged: (v, _) => asked.add(v),
+        );
+        for (var i = 0; i < 2; i++) {
+          await tester.tap(find.byIcon(Icons.add));
+          await tester.pump();
+        }
+
+        expect(find.text('5'), findsOneWidget);
+        expect(asked, [6, 6]);
+      });
+
+      testWidgets('the next tap starts at the value that the parent stored', (
+        tester,
+      ) async {
+        final asked = <int>[];
+        await pumpWithParent(
+          tester,
+          value: 5,
+          onChanged: (v, store) {
+            asked.add(v);
+            store(v == 6 ? 20 : v);
+          },
+        );
+        for (var i = 0; i < 2; i++) {
+          await tester.tap(find.byIcon(Icons.add));
+          await tester.pump();
+        }
+
+        expect(find.text('21'), findsOneWidget);
+        expect(asked, [6, 21]);
+      });
+    });
+
+    group('step size', () {
+      testWidgets('a tap changes the value by the step', (tester) async {
+        final values = <int>[];
+        await tester.pumpWidget(
+          buildTestWidget(value: 10, onChanged: values.add, stepSize: 4),
+        );
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.pump();
+        await tester.tap(find.byIcon(Icons.remove));
+        await tester.pump();
+
+        expect(values, [14, 10]);
+      });
+
+      testWidgets('a step past a limit stops at the limit', (tester) async {
+        final values = <int>[];
+        await tester.pumpWidget(
+          buildTestWidget(
+            value: 3,
+            onChanged: values.add,
+            stepSize: 5,
+            maxValue: 7,
+          ),
+        );
+        await tester.tap(find.byIcon(Icons.remove));
+        await tester.pump();
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.pump();
+        await tester.tap(find.byIcon(Icons.add));
+        await tester.pump();
+
+        expect(values, [0, 5, 7]);
+      });
+
+      for (final (step, down, up) in [
+        (1, <int>[], [2]),
+        (5, [4], [6]),
+        (10, [9], <int>[]),
+      ]) {
+        testWidgets('the step control stays in 1-10 from $step', (
+          tester,
+        ) async {
+          final steps = <int>[];
+          await tester.pumpWidget(
+            buildTestWidget(
+              value: 0,
+              onChanged: (_) {},
+              stepSize: step,
+              onStepChanged: steps.add,
+            ),
+          );
+          await tester.tap(find.bySemanticsLabel('Decrease step size'));
+          expect(steps, down);
+
+          // This parent refuses every step, so a redraw brings the old one
+          // back.
+          await tester.pump();
+          steps.clear();
+          await tester.tap(find.bySemanticsLabel('Increase step size'));
+          expect(steps, up);
+        });
+      }
     });
   });
 }

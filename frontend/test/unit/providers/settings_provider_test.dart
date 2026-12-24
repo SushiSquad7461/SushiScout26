@@ -4,146 +4,72 @@ import 'package:frontend/data/local/preferences.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  group('Settings Provider', () {
-    late ProviderContainer container;
-    late SharedPreferences prefs;
+  /// The settings of an app that starts with [prefs] on the device.
+  ProviderContainer startApp(SharedPreferences prefs) {
+    final container = ProviderContainer(
+      overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+    );
+    addTearDown(container.dispose);
+    return container;
+  }
 
-    setUp(() async {
-      SharedPreferences.setMockInitialValues({});
-      prefs = await SharedPreferences.getInstance();
-      container = ProviderContainer(
-        overrides: [
-          sharedPreferencesProvider.overrideWithValue(prefs),
-        ],
-      );
+  Future<SharedPreferences> deviceWith(Map<String, Object> stored) {
+    SharedPreferences.setMockInitialValues(stored);
+    return SharedPreferences.getInstance();
+  }
+
+  test('a new install starts with the defaults', () async {
+    final container = startApp(await deviceWith({}));
+
+    expect(container.read(settingsProvider), {
+      PrefKeys.scouterName: '',
+      PrefKeys.eventCode: '2026TEST',
+      PrefKeys.themeMode: 'system',
+      PrefKeys.colorSeed: 'salmon',
+      PrefKeys.fuelIncrement: '1',
+      PrefKeys.programType: 'FRC',
     });
+  });
 
-    tearDown(() {
-      container.dispose();
-    });
+  // These keys are on scouts' devices. Under a new key, an app update forgets
+  // the scout's name and event.
+  test('reads the keys that installed apps stored', () async {
+    const stored = {
+      'scouter_name': 'Zoë @ Red 1',
+      'event_code': '2026casj',
+      'theme_mode': 'dark',
+      'color_seed': 'blue',
+      'fuel_increment': '5',
+      'program_type': 'FTC',
+    };
 
-    test('should have default values', () {
-      final settings = container.read(settingsProvider);
+    final container = startApp(await deviceWith(stored));
 
-      expect(settings[PrefKeys.scouterName], '');
-      expect(settings[PrefKeys.eventCode], '2026TEST');
-      expect(settings[PrefKeys.themeMode], 'system');
-      expect(settings[PrefKeys.colorSeed], 'salmon');
-    });
+    expect(container.read(settingsProvider), stored);
+  });
 
-    test('should update scouter name', () async {
-      final notifier = container.read(settingsProvider.notifier);
+  final setters =
+      <String, (Future<void> Function(SettingsNotifier, String), String)>{
+        PrefKeys.scouterName: ((n, v) => n.setScouterName(v), 'Zoë'),
+        PrefKeys.eventCode: ((n, v) => n.setEventCode(v), '2026casj'),
+        PrefKeys.themeMode: ((n, v) => n.setThemeMode(v), 'dark'),
+        PrefKeys.colorSeed: ((n, v) => n.setColorSeed(v), 'blue'),
+        PrefKeys.fuelIncrement: ((n, v) => n.setFuelIncrement(v), '5'),
+        PrefKeys.programType: ((n, v) => n.setProgramType(v), 'FTC'),
+      };
 
-      await notifier.setScouterName('Test Scouter');
+  setters.forEach((key, setter) {
+    final (set, value) = setter;
 
-      final settings = container.read(settingsProvider);
-      expect(settings[PrefKeys.scouterName], 'Test Scouter');
-    });
+    test('a new $key applies at once and after a restart', () async {
+      final prefs = await deviceWith({});
+      final container = startApp(prefs);
+      final expected = {...container.read(settingsProvider), key: value};
 
-    test('should update event code', () async {
-      final notifier = container.read(settingsProvider.notifier);
+      await set(container.read(settingsProvider.notifier), value);
 
-      await notifier.setEventCode('2026casj');
-
-      final settings = container.read(settingsProvider);
-      expect(settings[PrefKeys.eventCode], '2026casj');
-    });
-
-    test('should update theme mode', () async {
-      final notifier = container.read(settingsProvider.notifier);
-
-      await notifier.setThemeMode('dark');
-
-      final settings = container.read(settingsProvider);
-      expect(settings[PrefKeys.themeMode], 'dark');
-    });
-
-    test('should update color seed', () async {
-      final notifier = container.read(settingsProvider.notifier);
-
-      await notifier.setColorSeed('blue');
-
-      final settings = container.read(settingsProvider);
-      expect(settings[PrefKeys.colorSeed], 'blue');
-    });
-
-    test('should persist settings across reads', () async {
-      final notifier = container.read(settingsProvider.notifier);
-
-      await notifier.setScouterName('Persistent Scouter');
-      await notifier.setEventCode('2026test');
-
-      // Create a new container to simulate app restart
-      final newContainer = ProviderContainer(
-        overrides: [
-          sharedPreferencesProvider.overrideWithValue(prefs),
-        ],
-      );
-
-      final settings = newContainer.read(settingsProvider);
-      expect(settings[PrefKeys.scouterName], 'Persistent Scouter');
-      expect(settings[PrefKeys.eventCode], '2026test');
-
-      newContainer.dispose();
-    });
-
-    test('should handle empty strings', () async {
-      final notifier = container.read(settingsProvider.notifier);
-
-      await notifier.setScouterName('');
-      await notifier.setEventCode('');
-
-      final settings = container.read(settingsProvider);
-      expect(settings[PrefKeys.scouterName], '');
-      expect(settings[PrefKeys.eventCode], '');
-    });
-
-    test('should handle special characters', () async {
-      final notifier = container.read(settingsProvider.notifier);
-
-      await notifier.setScouterName('Scouter @ Event #1');
-
-      final settings = container.read(settingsProvider);
-      expect(settings[PrefKeys.scouterName], 'Scouter @ Event #1');
-    });
-
-    group('theme modes', () {
-      test('should support light theme', () async {
-        final notifier = container.read(settingsProvider.notifier);
-        await notifier.setThemeMode('light');
-
-        final settings = container.read(settingsProvider);
-        expect(settings[PrefKeys.themeMode], 'light');
-      });
-
-      test('should support dark theme', () async {
-        final notifier = container.read(settingsProvider.notifier);
-        await notifier.setThemeMode('dark');
-
-        final settings = container.read(settingsProvider);
-        expect(settings[PrefKeys.themeMode], 'dark');
-      });
-
-      test('should support system theme', () async {
-        final notifier = container.read(settingsProvider.notifier);
-        await notifier.setThemeMode('system');
-
-        final settings = container.read(settingsProvider);
-        expect(settings[PrefKeys.themeMode], 'system');
-      });
-    });
-
-    group('color seeds', () {
-      test('should support all color seeds', () async {
-        final notifier = container.read(settingsProvider.notifier);
-        final colors = ['salmon', 'blue', 'green', 'purple', 'orange'];
-
-        for (final color in colors) {
-          await notifier.setColorSeed(color);
-          final settings = container.read(settingsProvider);
-          expect(settings[PrefKeys.colorSeed], color);
-        }
-      });
+      expect(container.read(settingsProvider), expected);
+      expect(startApp(prefs).read(settingsProvider), expected);
     });
   });
 }

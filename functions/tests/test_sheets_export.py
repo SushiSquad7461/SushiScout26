@@ -10,13 +10,15 @@ from datetime import datetime
 from unittest.mock import Mock, patch
 
 from google.api_core.exceptions import Aborted, RetryError, ServiceUnavailable
+from googleapiclient.errors import HttpError
 
 with patch('firebase_admin.initialize_app'):
     import main  # noqa: E402
 
 from services.sheet_lease import LEASE_SECONDS, LeaseLostError, TabBusyError, TabLease
-from services.sheets_service import FRC_HEADERS, SheetsService
-from tests.fakes import FakeDocument, FakeFirestore, FakeSpreadsheet, http_error
+from services.sheets_service import FRC_HEADERS, FTC_HEADERS, SheetsService
+from tests.fakes import (
+    FakeDocument, FakeFirestore, FakeSheetsApi, FakeSpreadsheet, http_error)
 
 TEAM, EVENT, TAB, BOOK = 't1', 't1_evt', 'evt', 'book1'
 _real_sleep = time.sleep
@@ -39,6 +41,7 @@ class ExportTestCase(unittest.TestCase):
 
     def setUp(self):
         self.db, self.book = FakeFirestore(), FakeSpreadsheet()
+        self.sheets = FakeSheetsApi({BOOK: self.book})
         self.db.collection('events').document(EVENT).set(
             {'teamId': TEAM, 'programType': 'FRC'})
         self.db.collection('teamSettings').document(TEAM).set({'googleSheetId': BOOK})
@@ -51,7 +54,7 @@ class ExportTestCase(unittest.TestCase):
         ):
             self._patch(patch.object(target, name, new))
         # Patched here, not in new_service: patching is not thread-safe.
-        self._patch(patch('services.sheets_service.build', lambda *a, **k: self.book))
+        self._patch(patch('services.sheets_service.build', lambda *a, **k: self.sheets))
         self._patch(patch('services.sheets_service.service_account.Credentials'))
         self._patch(patch('services.sheets_service.get_sheets_service', self._service))
         self._patch(patch('time.sleep', self._sleep))
@@ -115,8 +118,8 @@ class ExportTestCase(unittest.TestCase):
     def export(self, event):
         main.on_match_written.__wrapped__(event)
 
-    def backfill(self):
-        req = Mock(data={'eventId': EVENT})
+    def backfill(self, event_id=EVENT):
+        req = Mock(data={'eventId': event_id})
         req.auth.token = {'teams': {TEAM: 'admin'}}
         return main.backfill_event_to_sheets.__wrapped__.__wrapped__(req)
 
@@ -156,9 +159,9 @@ class ExportTestCase(unittest.TestCase):
             svc.transform_match_report(self.report(m, t, comments=c))
             for m, t, c in reports])
 
-    def summary(self):
+    def summary(self, book=None):
         """(match #, team #, comment) of each row below the header."""
-        header, *rows = self.book.rows(TAB)
+        header, *rows = (book or self.book).rows(TAB)
         self.assertEqual(header, FRC_HEADERS)
         return [(r[2], r[3], r[24]) for r in rows]
 
@@ -219,12 +222,34 @@ class TestExportBasics(ExportTestCase):
     def test_event_program_type_decides_the_columns(self):
         self.db.collection('events').document(EVENT).set(
             {'teamId': TEAM, 'programType': 'FTC'})
-        report = self.report()
+        report = self.report(gameData={'hive_tips_auto': 7})
         del report['programType']
         self.export(self.write(f'{EVENT}_qm1_254', report))
 
         header, row = self.book.rows(TAB)
-        self.assertEqual(len(row), len(header))
+        self.assertEqual(header, FTC_HEADERS)
+        self.assertEqual(row[header.index('Auto Hive Tips')], 7)
+
+    def test_each_team_exports_to_its_own_spreadsheet(self):
+        """Both teams scout the same competition, so both tabs have one name."""
+        other = self.sheets.books['book2'] = FakeSpreadsheet()
+        self.db.collection('events').document('t2_evt').set({'teamId': 't2', 'programType': 'FRC'})
+        self.db.collection('teamSettings').document('t2').set({'googleSheetId': 'book2'})
+        theirs = self.report(comments='theirs', eventId='t2_evt', teamId='t2', matchId='t2_evt_qm1')
+        self.export(self.save(comments='ours'))
+        self.export(self.write('t2_evt_qm1_254', theirs))
+        self.assertEqual(self.summary(), [(1, 254, 'ours')])
+        self.assertEqual(self.summary(other), [(1, 254, 'theirs')])
+
+        self.export(self.trash('t2_evt_qm1_254'))
+        self.assertEqual(self.summary(), [(1, 254, 'ours')])
+        self.assertEqual(self.summary(other), [])
+
+    def test_a_report_without_a_team_belongs_to_the_team_of_its_event(self):
+        report = self.report()
+        del report['teamId']
+        self.export(self.write(f'{EVENT}_qm1_254', report))
+        self.assertEqual(self.summary(), [(1, 254, '')])
 
 
 class TestTransientErrors(ExportTestCase):
@@ -288,7 +313,7 @@ class TestTransientErrors(ExportTestCase):
         self.save()
         self.book.before['batchUpdate'] = Mock(side_effect=http_error(403))
 
-        with self.assertRaises(Exception):
+        with self.assertRaises(HttpError):
             self.export(self.trash(f'{EVENT}_qm1_254'))
 
 
@@ -326,6 +351,103 @@ class TestQuotaCost(ExportTestCase):
         self.export(self.save())
 
         self.assertEqual(self.summary(), [(1, 254, '')])
+
+    def test_a_number_format_does_not_hide_a_row(self):
+        """A person can format the team column, so that 1678 shows as 1,678."""
+        self.seed((1, 1678, 'old'))
+        self.export(self.save(1, 1678, comments='new'))
+
+        self.assertEqual(self.summary(), [(1, 1678, 'new')])
+
+    def test_a_tab_from_before_the_current_layout(self):
+        """The first styling adds the "(/5)" labels, but it must not put new
+        labels over columns that hold something else."""
+        unlabelled = [h.replace(' (/5)', '') for h in FRC_HEADERS]
+        other = ['Timestamp', 'Match ID', 'Match #', 'Team #', 'Notes']
+        old_row = self.new_service().transform_match_report(self.report(1, 254))
+        for before, after in ((unlabelled, FRC_HEADERS), (other, other)):
+            with self.subTest(before=before[4:7]):
+                self.instance = threading.local()
+                self.book.add_tab(TAB, [before, old_row], styled=False, columns=len(before) - 1)
+                self.export(self.save(2, 118))
+
+                header, *rows = self.book.rows(TAB)
+                self.assertEqual(header, after)
+                self.assertEqual([r[1:4] for r in rows], [
+                    [f'{EVENT}_qm1', 1, 254], [f'{EVENT}_qm2', 2, 118]])
+                # The rows of the current layout did not fit in the old grid.
+                self.assertEqual(self.book.tabs[TAB]['columns'], len(FRC_HEADERS))
+                self.assertEqual(self.book.tabs[TAB]['frozen'], 1)
+
+    NEW = ('Trench Traverse', 'Defense Cause', 'Died At')
+
+    def _old_tab(self, *own_headers):
+        """A styled tab from before the NEW columns, with one report. A person
+        added `own_headers` after our columns, and wrote in them."""
+        self.instance = threading.local()  # a deploy starts new instances
+        row = self.new_service().transform_match_report(self.report(1, 254, comments='fast'))
+        kept = [i for i, h in enumerate(FRC_HEADERS) if h not in self.NEW]
+        header = [FRC_HEADERS[i] for i in kept]
+        self.book.add_tab(TAB, [[*header, *own_headers], [*(row[i] for i in kept), *map(str.lower, own_headers)]],
+                          columns=len(kept) + len(own_headers))
+        return header
+
+    def test_a_tab_from_before_a_new_column_gets_that_column(self):
+        """New rows once used the new layout under the old headers: "Robot
+        Broke" stood under "Comments"."""
+        for own in ((), ('Our Pick', 'Rank')):
+            with self.subTest(own=own):
+                self._old_tab(*own)
+                self.book.calls.clear()
+                self.export(self.save(2, 118, comments='slow', gameData={
+                    'auto_fuel': 7, 'defense_cause': 'broke', 'died_at_seconds': 65}))
+                self.assertLessEqual(self.book.count(reads=True), 2)
+
+                header, old, new = self.book.rows(TAB)
+                self.assertEqual(header, [*FRC_HEADERS, *own])
+                old, new = dict(zip(header, old)), dict(zip(header, new))
+                self.assertEqual([old[h] for h in ('Team #', 'Auto Fuel', 'Comments', *self.NEW)],
+                                 [254, 1, 'fast', '', '', ''])
+                self.assertEqual([old[h] for h in own], [h.lower() for h in own])
+                self.assertEqual([new[h] for h in ('Team #', 'Auto Fuel', 'Comments', *self.NEW)],
+                                 [118, 7, 'slow', 'No', 'Robot Broke', '1:05'])
+
+    def test_headers_that_a_person_changed_stay(self):
+        """A renamed column still holds our data, so nothing is missing."""
+        renamed = [*FRC_HEADERS[:-1], 'Notes']
+        middle = ['Fuel' if h == 'Auto Fuel' else h for h in FRC_HEADERS]
+        moved = [*FRC_HEADERS[:4], FRC_HEADERS[5], FRC_HEADERS[4], *FRC_HEADERS[6:]]
+        for header in (renamed, middle, moved, [*FRC_HEADERS, 'Our Pick']):
+            with self.subTest(header=header):
+                self.instance = threading.local()
+                self.book.add_tab(TAB, [header], columns=len(header))
+                self.export(self.save(2, 118))
+                self.assertEqual(self.book.rows(TAB)[0], header)
+
+    def test_a_cleared_last_header_comes_back_over_its_own_data(self):
+        self.seed((1, 254, 'fast'))
+        self.book.rows(TAB)[0][-1] = ''
+        self.export(self.save(2, 118, comments='slow'))
+
+        self.assertEqual(self.book.rows(TAB)[0], FRC_HEADERS)
+        self.assertEqual(self.summary(), [(1, 254, 'fast'), (2, 118, 'slow')])
+
+    def test_a_protected_header_row_does_not_stop_the_export(self):
+        """Google refuses the whole batch with a 400. A row under old headers is
+        better than no row, and a backfill can repair it later."""
+        header = self._old_tab()
+        self.book.tabs[TAB]['header_is_protected'] = True
+        self.export(self.save(2, 118))
+
+        self.assertEqual(self.book.rows(TAB)[0], header)
+        self.assertEqual([row[3] for row in self.book.rows(TAB)[1:]], [254, 118])
+
+    def test_new_columns_need_the_lease(self):
+        header = self._old_tab()
+        with self.assertRaises(LeaseLostError):
+            self.new_service().sync_rows(BOOK, TAB, 'FRC', {'x_1': [['row']]},
+                                         Mock(side_effect=LeaseLostError('gone')))
+        self.assertEqual(self.book.rows(TAB)[0], header)
 
     def test_a_blank_tab_gets_headers(self):
         self.book.add_tab(TAB, [])
@@ -458,7 +580,7 @@ class TestLease(ExportTestCase):
             ServiceUnavailable('blip'), RetryError('timeout', None), Aborted('contention')]
 
         def flaky(ref):
-            if ref.path[0] == 'sheet_leases' and blips:
+            if ref.path.startswith('sheet_leases/') and blips:
                 raise blips.pop()
             return get(ref)
 
@@ -481,11 +603,9 @@ class TestLease(ExportTestCase):
         self.finish()
 
     def test_an_instance_that_lost_its_lease_does_not_write(self):
+        """It looked up its row numbers, and then another instance deleted a row.
+        With the old numbers it would overwrite, delete, or repeat another one."""
         clock = self.use_fake_clock()
-        self.seed((1, 254, 'x'), (2, 254, 'y'), (3, 254, 'z'))
-        for match in (1, 2, 3):
-            self.save(match, 254)
-        edit = self.save(2, 254, comments='y2')
 
         def stall():
             clock.now += 200
@@ -494,17 +614,29 @@ class TestLease(ExportTestCase):
             t.start()
             t.join(timeout=20)
 
-        self.once(self.book.after, 'values.get', stall)
-        self.export(edit)
-        self.finish()
-
-        self.assertEqual(self.summary(), [(2, 254, 'y2'), (3, 254, 'z')])
+        for name, change, expected in (
+                ('update', lambda: self.save(2, 254, comments='b2'),
+                 [(2, 254, 'b2'), (3, 254, 'c'), (4, 254, 'd')]),
+                ('delete', lambda: self.trash(f'{EVENT}_qm2_254'),
+                 [(3, 254, 'c'), (4, 254, 'd')]),
+                ('append', lambda: self.save(5, 254, comments='e'),
+                 [(2, 254, 'b'), (3, 254, 'c'), (4, 254, 'd'), (5, 254, 'e')])):
+            with self.subTest(name):
+                self.instance = threading.local()
+                self.seed(*((match, 254, c) for match, c in enumerate('abcd', start=1)))
+                for match, comment in enumerate('abcd', start=1):
+                    self.save(match, 254, comments=comment)
+                event = change()
+                self.once(self.book.after, 'values.get', stall)
+                self.export(event)
+                self.finish()
+                self.assertEqual(self.summary(), expected)
 
     def test_gives_up_in_time_and_keeps_the_mark(self):
         clock = self.use_fake_clock()
         self._hold(10_000)
         started = clock.now
-        with self.assertRaises(Exception):
+        with self.assertRaises(TabBusyError):
             self.export(self.save(1, 254))
         self.assertLess(clock.now - started, 540)
         self.assertIn(self.RID, self._lease_doc().get().to_dict()['pending'])
@@ -514,11 +646,14 @@ class TestLease(ExportTestCase):
         self.assertEqual(sorted(self.summary()), [(1, 254, ''), (2, 118, '')])
 
     def test_an_outage_delays_a_report_but_does_not_lose_it(self):
-        self.use_fake_clock()
+        clock = self.use_fake_clock()
+        started = clock.now
         self.seed()
         self.book.before['values.get'] = Mock(side_effect=http_error(503))
-        with self.assertRaises(Exception):
+        with self.assertRaises(HttpError):
             self.export(self.save(1, 254))
+        # The function stops after 540 s, and then it cannot release the lease.
+        self.assertLess(clock.now - started, 540)
         self.book.before.clear()
         self.export(self.save(2, 118))
 
@@ -540,15 +675,37 @@ class TestLease(ExportTestCase):
         with patch.object(SheetsService, 'sync_rows', refuse):
             self.export(self.save(1, 254))
             self.assertEqual(self.summary(), [(1, 254, '')])
-            with self.assertRaises(Exception):
+            with self.assertRaises(HttpError):
                 self.export(self.save(9, 9))
         self.finish()
 
     def test_a_failed_settings_read_is_not_taken_for_no_sheet(self):
         with patch.object(main, '_get_team_sheet_id',
-                          side_effect=[ServiceUnavailable('blip'), BOOK]):
+                          side_effect=[ServiceUnavailable('blip'), BOOK, BOOK]):
             self.export(self.save())
 
+        self.assertEqual(self.summary(), [(1, 254, '')])
+
+    def test_an_export_that_waits_does_not_delete_the_rows_of_a_deleted_team(self):
+        """delete_team disconnects the sheet and then deletes the reports. An
+        export that read the sheet id before that finds no report."""
+        self.export(self.save(1, 254))
+        event = self.save(1, 254, comments='edited')
+        load = main._load_reports
+
+        def delete_team_first(ids):
+            self.db.collection('teamSettings').document(TEAM).delete()
+            self.db.collection('matches').document(f'{EVENT}_qm1_254').delete()
+            return load(ids)
+        with patch.object(main, '_load_reports', delete_team_first):
+            self.export(event)
+        self.assertEqual(self.summary(), [(1, 254, '')])
+
+        # The same for a backfill, also for the reports that wait for it.
+        self.db.collection('teamSettings').document(TEAM).set({'googleSheetId': BOOK})
+        self._lease_doc().set({'pending': {f'{EVENT}_qm1_254': 'waits'}})
+        with patch.object(main, '_load_reports', delete_team_first):
+            self.backfill()
         self.assertEqual(self.summary(), [(1, 254, '')])
 
     def test_two_events_with_one_tab_keep_each_others_rows(self):
@@ -569,6 +726,26 @@ class TestLease(ExportTestCase):
         self.export(late)
 
         self.assertEqual(self.summary(), [])
+
+    def test_a_long_export_keeps_its_lease(self):
+        clock = self.use_fake_clock()
+        lease = TabLease(self.db, BOOK, TAB)
+        lease.acquire(deadline=clock.now)
+        for _ in range(5):
+            clock.now += LEASE_SECONDS - 20
+            lease.check()
+            with self.assertRaises(TabBusyError):
+                TabLease(self.db, BOOK, TAB).acquire(deadline=clock.now)
+
+    def test_a_renewal_that_never_succeeds_is_an_error(self):
+        """Without it, this instance would go on after its lease expired."""
+        clock = self.use_fake_clock()
+        lease = TabLease(self.db, BOOK, TAB)
+        lease.acquire(deadline=clock.now)
+        clock.now += LEASE_SECONDS - 20
+        with patch.object(TabLease, '_swap', return_value=False):
+            with self.assertRaises(Aborted):
+                lease.check()
 
     def test_only_the_holder_can_release(self):
         clock = self.use_fake_clock()
@@ -634,24 +811,40 @@ class TestLease(ExportTestCase):
 
 class TestBackfill(ExportTestCase):
 
-    def _save_event(self, matches=60):
-        for match in range(1, matches + 1):
-            for team in (254, 118, 1678, 7461, 4198, 1323):
-                self.save(match, team)
+    def test_a_whole_event_costs_a_few_calls(self):
+        """540 reports, so that one write call cannot hold them all."""
+        def reports(comment):
+            return {(match, team, comment) for match in range(1, 91)
+                    for team in (254, 118, 1678, 7461, 4198, 1323)}
 
-    def test_a_whole_event_costs_a_constant_number_of_calls(self):
-        self._save_event()
-        result = self.backfill()
+        for comment, reads, writes in (
+                ('first', 2, 4),     # makes and styles the tab, then two appends
+                ('edited', 1, 2)):   # two updates
+            with self.subTest(comment=comment):
+                for match, team, _ in reports(comment):
+                    self.save(match, team, comments=comment)
+                self.book.calls.clear()
+                result = self.backfill()
 
-        self.assertEqual((result['syncedCount'], result['failedCount']), (360, 0))
-        self.assertEqual(len(set(self.summary())), 360)
-        self.assertLessEqual(self.book.count(reads=True), 2)
-        self.assertLessEqual(self.book.count(reads=False), 3)
+                self.assertEqual((result['syncedCount'], result['failedCount']), (540, 0))
+                self.assertEqual(len(self.summary()), 540)
+                self.assertEqual(set(self.summary()), reports(comment))
+                self.assertLessEqual(self.book.count(reads=True), reads)
+                self.assertLessEqual(self.book.count(reads=False), writes)
 
-        self.book.calls.clear()
-        self.assertEqual(self.backfill()['syncedCount'], 360)
-        self.assertEqual(len(self.summary()), 360)
-        self.assertLessEqual(len(self.book.calls), 3)
+    def test_a_document_of_another_team_is_not_exported(self):
+        """The rules stop such a document, but an old one can exist."""
+        self.save(1, 254, comments='ours')
+        self.save(2, 118, comments='theirs', teamId='t2')
+        self.assertEqual(self.backfill()['syncedCount'], 1)
+        self.assertEqual(self.summary(), [(1, 254, 'ours')])
+
+    def test_an_event_id_without_a_team_prefix(self):
+        """Only the event document says which team owns it."""
+        self.db.collection('events').document(TAB).set({'teamId': TEAM, 'programType': 'FRC'})
+        self.write('evt_qm5_33', self.report(5, 33, eventId=TAB, matchId='evt_qm5'))
+        self.assertEqual(self.backfill(TAB)['syncedCount'], 1)
+        self.assertEqual(self.summary(), [(5, 33, '')])
 
     def test_repairs_the_tab(self):
         self.seed((1, 254, 'stale'), (2, 118, 'trashed'), (1, 254, 'duplicate'), (3, 33, 'keep'))
@@ -681,6 +874,7 @@ class TestBackfill(ExportTestCase):
         rows = self.book.rows(TAB)[1:]
         self.assertEqual(rows[0][24], 'old')  # kept, not deleted
         self.assertEqual((rows[1][6], len(rows[1][24])), ('', 50_000))
+        self.assertEqual((rows[2][5], rows[2][24]), ('', "['a', 'list']"))
         self.assertEqual(len(rows), 3)
 
     def test_legacy_schedule_documents_are_ignored(self):
@@ -741,15 +935,17 @@ class TestBackfill(ExportTestCase):
 
         self.assertEqual(ctx.exception.code, main.https_fn.FunctionsErrorCode.RESOURCE_EXHAUSTED)
 
-    def test_unshared_sheet_names_the_service_account(self):
+    def test_only_a_sheet_we_cannot_open_names_the_service_account(self):
         self.save()
-        self.book.before['get'] = Mock(side_effect=http_error(403))
-        with self.assertRaises(main.https_fn.HttpsError) as ctx:
-            self.backfill()
-
-        self.assertEqual(
-            ctx.exception.code, main.https_fn.FunctionsErrorCode.FAILED_PRECONDITION)
-        self.assertIn('bot@x.iam', ctx.exception.message)
+        for status, code, names_account in (
+                (403, 'FAILED_PRECONDITION', True), (404, 'FAILED_PRECONDITION', True),
+                (400, 'INTERNAL', False)):
+            with self.subTest(status=status):
+                self.book.before['get'] = Mock(side_effect=http_error(status))
+                with self.assertRaises(main.https_fn.HttpsError) as ctx:
+                    self.backfill()
+                self.assertEqual(ctx.exception.code, main.https_fn.FunctionsErrorCode[code])
+                self.assertEqual('bot@x.iam' in ctx.exception.message, names_account)
 
 
 if __name__ == '__main__':

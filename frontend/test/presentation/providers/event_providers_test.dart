@@ -23,6 +23,17 @@ class _EventListRepository extends FirestoreRepository {
   Future<List<Event>> getEvents() => onGetEvents();
 }
 
+/// A repository whose event read is whatever the test needs it to be.
+class _EventRepository extends FirestoreRepository {
+  final Future<Event?> Function(String eventId) onGetEvent;
+
+  _EventRepository(this.onGetEvent)
+    : super(FakeFirebaseFirestore(), teamId: 'teamA');
+
+  @override
+  Future<Event?> getEvent(String eventId) => onGetEvent(eventId);
+}
+
 /// Fails like the web build when the browser's storage is full or blocked.
 class _FullStorage extends Fake implements SharedPreferences {
   @override
@@ -55,6 +66,75 @@ void main() {
 
     test('falls back to bare code when team id is empty', () {
       expect(composeEventId('', '2026casf'), '2026casf');
+    });
+  });
+
+  group('the current event', () {
+    var activeTeam = 'teamA';
+
+    Future<ProviderContainer> containerWith(
+      Future<Event?> Function(String eventId) onGetEvent,
+    ) async {
+      activeTeam = 'teamA';
+      SharedPreferences.setMockInitialValues({PrefKeys.eventCode: '2026casj'});
+      final prefs = await SharedPreferences.getInstance();
+      final container = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          currentTeamIdProvider.overrideWith((ref) => activeTeam),
+          firestoreRepositoryProvider.overrideWithValue(
+            _EventRepository(onGetEvent),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      return container;
+    }
+
+    // Every match read and write uses this id. With the old team in it, the
+    // app shows and saves reports for the wrong team.
+    test('id follows the active team and the event code', () async {
+      final container = await containerWith((_) async => null);
+      expect(container.read(currentEventIdProvider), 'teamA_2026casj');
+
+      activeTeam = 'teamB';
+      container.invalidate(currentTeamIdProvider);
+      expect(container.read(currentEventIdProvider), 'teamB_2026casj');
+
+      await container.read(settingsProvider.notifier).setEventCode('2026wasno');
+      expect(container.read(currentEventIdProvider), 'teamB_2026wasno');
+      expect(container.read(currentEventCodeProvider), '2026wasno');
+    });
+
+    test('document is read by its team-scoped id', () async {
+      final container = await containerWith((id) async => _event(id));
+
+      final event = await container.read(currentEventProvider.future);
+
+      expect(event?.id, 'teamA_2026casj');
+    });
+
+    // An unknown event leaves the program type editable. An error or an endless
+    // load would leave the scout with no way to pick it.
+    test('is unknown when the read is refused', () async {
+      final container = await containerWith(
+        (_) async => throw FirebaseException(
+          plugin: 'cloud_firestore',
+          code: 'permission-denied',
+        ),
+      );
+
+      expect(await container.read(currentEventProvider.future), isNull);
+    });
+
+    testWidgets('is unknown when the read never answers', (tester) async {
+      final container = await containerWith((_) => Completer<Event?>().future);
+      final events = <AsyncValue<Event?>>[];
+      container.listen(currentEventProvider, (_, next) => events.add(next));
+
+      await tester.pump(const Duration(seconds: 5));
+
+      expect(events, [const AsyncData<Event?>(null)]);
     });
   });
 

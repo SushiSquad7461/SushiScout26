@@ -168,15 +168,28 @@ A release build of the web app has minified code. To get readable stack traces:
 A report contains no error text from the server and no scouting data. Read the
 full text of a server error in the Firebase logs.
 
-### Firestore rules tests
+### Tests that need the Firestore emulator
 
-The emulator needs JDK 21 or later.
+The emulator needs JDK 21 or later. Run these commands from the repo root.
+
+This suite checks the security rules in `firestore.rules`:
 
 ```bash
-cd test/firestore-rules && npm install && cd ../..
+cd test/firestore-rules && npm ci && cd ../..
 firebase emulators:exec --only firestore \
   "cd test/firestore-rules && ./node_modules/.bin/jest --runInBand"
 ```
+
+These tests make membership changes and Sheets exports at the same moment.
+Without the emulator, pytest skips them.
+
+```bash
+firebase emulators:exec --only firestore --project demo-sushiscout \
+  "cd functions && ./venv/bin/python -m pytest tests/test_membership_emulator.py tests/test_sheet_lease_emulator.py"
+```
+
+On Windows, use `.\node_modules\.bin\jest` and
+`.\venv\Scripts\python` in these commands.
 
 ## Web app and iOS install without the App Store
 
@@ -294,9 +307,14 @@ competition.
   | Remove an admin | | | Yes |
   | Make a person an admin, or a regular member again | | | Yes |
   | Transfer the team to another person | | | Yes |
+  | Delete the team | | | Yes |
 
 - The person who creates a team is its owner. A team has exactly one owner.
 - When a person is removed, the invite code changes too.
+- Each member can leave a team in the settings. The owner transfers the team
+  first.
+- The owner can delete the team. This deletes all its reports. Rows that are
+  already in the Google Sheet stay there.
 
 ### App versions
 

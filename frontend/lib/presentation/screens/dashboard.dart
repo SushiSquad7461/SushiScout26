@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/animations.dart';
+import '../../core/errors/error_mapper.dart';
 import '../../data/local/preferences.dart';
+import '../../data/repositories/firestore_repository.dart';
 import '../../data/repositories/providers.dart';
 import '../../data/repositories/rejected_writes.dart';
 import '../../data/models/match_report.dart';
@@ -90,11 +92,34 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     }
   }
 
-  Future<void> _showExportOptions(BuildContext context, WidgetRef ref) async {
-    final matches =
-        ref.read(matchesViewProvider).value?.matches ?? const <MatchReport>[];
+  /// The loaded reports of the current event, for export and search. Tells the
+  /// scout, and returns null, if the match list did not load.
+  ///
+  /// While a list loads, and after it failed, [matchesViewProvider] still holds
+  /// the reports of the event before.
+  List<MatchReport>? _currentMatches() {
+    final view = ref.read(matchesViewProvider);
+    final eventId = ref.read(currentEventIdProvider);
+    final matches = [
+      for (final match in view.value?.matches ?? const <MatchReport>[])
+        if (match.eventId == eventId) match,
+    ];
+    if (matches.isNotEmpty || !(view.isLoading || view.hasError)) {
+      return matches;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'The match list did not load. Pull down on the list to try again.',
+        ),
+      ),
+    );
+    return null;
+  }
 
-    if (!context.mounted) return;
+  void _showExportOptions(BuildContext context) {
+    final matches = _currentMatches();
+    if (matches == null) return;
 
     if (matches.isEmpty) {
       ScaffoldMessenger.of(
@@ -114,7 +139,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               title: const Text("export as csv"),
               onTap: () {
                 Navigator.pop(context);
-                _exportCsv(context, ref);
+                _exportCsv(matches);
               },
             ),
             ListTile(
@@ -139,22 +164,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     );
   }
 
-  Future<void> _exportCsv(BuildContext context, WidgetRef ref) async {
-    final matches =
-        ref.read(matchesViewProvider).value?.matches ?? const <MatchReport>[];
-
-    if (!context.mounted) return;
-
-    if (matches.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text("No matches to export."),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-      return;
-    }
-
+  Future<void> _exportCsv(List<MatchReport> matches) async {
     // Built by ExportService rather than string-interpolated here: the old
     // inline version quoted `comments` without doubling embedded quotes (so a
     // comment could break out of its field and inject columns) and escaped no
@@ -163,10 +173,12 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     try {
       await ExportService.exportToCsv(matches);
     } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text("Export failed: $e")));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text("CSV export failed: ${ErrorMapper.toUserMessage(e)}"),
+          ),
+        );
       }
     }
   }
@@ -178,7 +190,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text("Excel export failed: $e"),
+            content: Text(
+              "Excel export failed: ${ErrorMapper.toUserMessage(e)}",
+            ),
             behavior: SnackBarBehavior.floating,
           ),
         );
@@ -193,7 +207,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text("PDF export failed: $e"),
+            content: Text("PDF export failed: ${ErrorMapper.toUserMessage(e)}"),
             behavior: SnackBarBehavior.floating,
           ),
         );
@@ -203,11 +217,22 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
   Future<void> _onRefresh() async {
     AppHaptics.medium();
-    // Await the re-subscribed stream's first emission so the RefreshIndicator
+    // Wait for the re-subscribed stream's first answer so the RefreshIndicator
     // spinner stays up until fresh data actually arrives, rather than
     // collapsing the instant invalidate() returns.
     ref.invalidate(matchesViewProvider);
-    await ref.read(matchesViewProvider.future);
+    ref.read(matchesViewProvider); // subscribes, so the listener sees the rest
+    // Not the provider's `future`: that waits about 40 s for Riverpod's retries
+    // of a failed stream, and then throws.
+    final answered = Completer<void>();
+    final subscription = ref.listenManual(matchesViewProvider, (_, view) {
+      final hasAnswer = view.hasError || !view.isLoading;
+      if (hasAnswer && !answered.isCompleted) answered.complete();
+    });
+    // If a list that already failed fails in the same way, its state does not
+    // change, and the listener does not run.
+    await answered.future.timeout(const Duration(seconds: 5), onTimeout: () {});
+    subscription.close();
   }
 
   @override
@@ -259,19 +284,15 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         onSelected: (value) async {
                           switch (value) {
                             case 'search':
-                              final matches =
-                                  ref
-                                      .read(matchesViewProvider)
-                                      .value
-                                      ?.matches ??
-                                  const <MatchReport>[];
+                              final matches = _currentMatches();
+                              if (matches == null) return;
                               showSearch(
                                 context: context,
                                 delegate: MatchSearchDelegate(matches),
                               );
                               break;
                             case 'export':
-                              _showExportOptions(context, ref);
+                              _showExportOptions(context);
                               break;
                             case 'trash':
                               Navigator.of(context).push(
@@ -353,39 +374,19 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     child: EventSyncRow(brand: brand, eventCode: eventCode),
                   ),
 
-                  // Match list
-                  matchesAsync.when(
-                    data: (view) => _buildMatchList(context, view.matches),
-                    loading: () => const SliverFillRemaining(
-                      child: Center(child: CircularProgressIndicator()),
-                    ),
-                    error: (error, _) => SliverFillRemaining(
-                      child: Center(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              Icons.error_outline,
-                              size: 64,
-                              color: colorScheme.error,
-                            ),
-                            const SizedBox(height: AppTheme.spacingMd),
-                            Text(
-                              "Error loading matches",
-                              style: theme.textTheme.titleMedium,
-                            ),
-                            const SizedBox(height: AppTheme.spacingSm),
-                            Text(
-                              "$error",
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ),
+                  // Match list. Riverpod retries a failed stream for about
+                  // 40 s. The state is then "loading" with an error inside,
+                  // and `when` alone showed a spinner for all that time.
+                  if (matchesAsync.hasError)
+                    _buildLoadError(context, matchesAsync.error!)
+                  else
+                    matchesAsync.when(
+                      data: (view) => _buildMatchList(context, view.matches),
+                      loading: () => const SliverFillRemaining(
+                        child: Center(child: CircularProgressIndicator()),
                       ),
+                      error: (error, _) => _buildLoadError(context, error),
                     ),
-                  ),
                 ],
               ),
             ),
@@ -395,83 +396,133 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       bottomNavigationBar: BrandActionBar(
         brand: BrandScope.of(context),
         label: 'start scouting',
-        onPressed: () async {
-          try {
-            AppHaptics.medium();
-            // Settings can close while a new event code is still being saved.
-            await ref.read(eventCodeSaverProvider).pending;
-            if (!context.mounted) return;
-            final eventId = ref.read(currentEventIdProvider);
-            final eventCode = ref.read(currentEventCodeProvider);
-            final programType =
-                ref.read(settingsProvider)[PrefKeys.programType] ?? "FRC";
+        onPressed: _startScouting,
+      ),
+    );
+  }
 
-            // This read only picks the form, so no failure of it may stop a
-            // scout. Offline, Firestore throws when the event is not cached.
-            Event? event;
-            var readFailed = false;
-            try {
-              event = await ref
-                  .read(firestoreRepositoryProvider)
-                  .getEvent(eventId)
-                  .timeout(const Duration(seconds: 5));
-            } catch (e) {
-              debugPrint('Event read failed: $e');
-              readFailed = true;
-            }
+  bool _openingForm = false;
 
-            if (!context.mounted) return;
+  /// The event read can take 5 s. A second tap in that time opened a second,
+  /// empty form over the one that the scout already filled in.
+  Future<void> _startScouting() async {
+    if (_openingForm) return;
+    _openingForm = true;
+    AppHaptics.medium();
+    try {
+      await _openForm();
+    } finally {
+      _openingForm = false;
+    }
+  }
 
-            if (event == null) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    readFailed
-                        ? "Couldn't load event $eventCode. Using the "
-                              '$programType form. You can keep scouting.'
-                        : "Event $eventCode isn't set up yet. The next match "
-                              'you save sets it up as $programType.',
-                  ),
-                ),
-              );
-              final dummyEvent = Event(
-                id: eventId, // composite: events/matches
-                name: eventCode,
-                programType: programType,
-                tbaKey: eventCode, // raw code: schedule/TBA
-                startDate: DateTime.now(),
-                teamId: ref.read(currentTeamIdProvider) ?? '',
-              );
+  Future<void> _openForm() async {
+    try {
+      // Settings can close while a new event code is still being saved.
+      await ref.read(eventCodeSaverProvider).pending;
+      if (!mounted) return;
+      final eventId = ref.read(currentEventIdProvider);
+      final eventCode = ref.read(currentEventCodeProvider);
+      final programType =
+          ref.read(settingsProvider)[PrefKeys.programType] ?? "FRC";
 
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (context) => ScoutingFormFactory.create(dummyEvent),
-                ),
-              );
-              return;
-            }
+      // This read only picks the form, so no failure of it may stop a
+      // scout. Offline, Firestore throws when the event is not cached.
+      Event? event;
+      var readFailed = false;
+      try {
+        event = await ref
+            .read(firestoreRepositoryProvider)
+            .getEvent(eventId)
+            .timeout(const Duration(seconds: 5));
+      } catch (e) {
+        debugPrint('Event read failed: $e');
+        readFailed = true;
+      }
 
-            // Firestore-wins: sync local preference to match event
-            if (event.programType != programType) {
-              ref
-                  .read(settingsProvider.notifier)
-                  .setProgramType(event.programType);
-            }
+      if (!mounted) return;
 
-            Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (context) => ScoutingFormFactory.create(event!),
+      // A slow team switch ended during the read. The report must belong to
+      // the team that the dashboard shows now.
+      if (ref.read(currentEventIdProvider) != eventId) return await _openForm();
+
+      if (event == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              readFailed
+                  ? "Couldn't load event $eventCode. Using the "
+                        '$programType form. You can keep scouting.'
+                  : "Event $eventCode isn't set up yet. The next match "
+                        'you save sets it up as $programType.',
+            ),
+          ),
+        );
+        final dummyEvent = Event(
+          id: eventId, // composite: events/matches
+          name: eventCode,
+          programType: programType,
+          tbaKey: eventCode, // raw code: schedule/TBA
+          startDate: DateTime.now(),
+          teamId: ref.read(currentTeamIdProvider) ?? '',
+        );
+
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (context) => ScoutingFormFactory.create(dummyEvent),
+          ),
+        );
+        return;
+      }
+
+      // Firestore-wins: sync local preference to match event
+      if (event.programType != programType) {
+        ref
+            .read(settingsProvider.notifier)
+            .setProgramType(event.programType);
+      }
+
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (context) => ScoutingFormFactory.create(event!),
+        ),
+      );
+    } catch (e, stackTrace) {
+      debugPrint('Scout Match error: $e\n$stackTrace');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              "Failed to open scouting form. "
+              "${ErrorMapper.toUserMessage(e)}",
+            ),
+          ),
+        );
+      }
+    }
+  }
+
+  Widget _buildLoadError(BuildContext context, Object error) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
+    return SliverFillRemaining(
+      child: Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.error_outline, size: 64, color: colorScheme.error),
+            const SizedBox(height: AppTheme.spacingMd),
+            Text("Error loading matches", style: theme.textTheme.titleMedium),
+            const SizedBox(height: AppTheme.spacingSm),
+            Text(
+              ErrorMapper.toUserMessage(error),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colorScheme.onSurfaceVariant,
               ),
-            );
-          } catch (e, stackTrace) {
-            debugPrint('Scout Match error: $e\n$stackTrace');
-            if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text("Failed to open scouting form: $e")),
-              );
-            }
-          }
-        },
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -692,6 +743,13 @@ class _MatchCard extends ConsumerWidget {
   void _showContextMenu(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    // The list can drop this card while the menu is open, for example when a
+    // teammate trashes a report. `context` and `ref` then stop working, so take
+    // what the menu items need now.
+    final navigator = Navigator.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    final repo = ref.read(firestoreRepositoryProvider);
+    final eventId = ref.read(currentEventIdProvider);
 
     showModalBottomSheet(
       context: context,
@@ -723,7 +781,7 @@ class _MatchCard extends ConsumerWidget {
               onTap: () {
                 AppHaptics.selection();
                 Navigator.pop(sheetContext);
-                Navigator.of(context).push(
+                navigator.push(
                   MaterialPageRoute(
                     builder: (context) => MatchDetailsScreen(match: match),
                   ),
@@ -739,7 +797,7 @@ class _MatchCard extends ConsumerWidget {
               onTap: () {
                 AppHaptics.heavy();
                 Navigator.pop(sheetContext);
-                _moveToTrash(context, ref);
+                _moveToTrash(repo, eventId, messenger, colorScheme.error);
               },
             ),
           ],
@@ -748,16 +806,19 @@ class _MatchCard extends ConsumerWidget {
     );
   }
 
-  Future<void> _moveToTrash(BuildContext context, WidgetRef ref) async {
-    final eventId = ref.read(currentEventIdProvider);
+  Future<void> _moveToTrash(
+    FirestoreRepository repo,
+    String eventId,
+    ScaffoldMessengerState messenger,
+    Color errorColor,
+  ) async {
     if (eventId.isEmpty) return;
 
     try {
-      final repo = ref.read(firestoreRepositoryProvider);
       await repo.trashMatch(eventId, match.id);
 
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
+      if (messenger.mounted) {
+        messenger.showSnackBar(
           SnackBar(
             content: const Text("Match moved to trash"),
             action: SnackBarAction(
@@ -774,11 +835,13 @@ class _MatchCard extends ConsumerWidget {
         );
       }
     } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
+      if (messenger.mounted) {
+        messenger.showSnackBar(
           SnackBar(
-            content: Text("Failed to trash match: $e"),
-            backgroundColor: Theme.of(context).colorScheme.error,
+            content: Text(
+              "Failed to trash match. ${ErrorMapper.toUserMessage(e)}",
+            ),
+            backgroundColor: errorColor,
           ),
         );
       }

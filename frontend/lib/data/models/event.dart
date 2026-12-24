@@ -46,34 +46,6 @@ class Event {
     );
   }
 
-  Map<String, dynamic> toFirestore() {
-    return {
-      'name': name,
-      'programType': programType,
-      'tbaKey': tbaKey,
-      'startDate': Timestamp.fromDate(startDate),
-      'teamId': teamId,
-    };
-  }
-
-  Event copyWith({
-    String? id,
-    String? name,
-    String? programType,
-    String? tbaKey,
-    DateTime? startDate,
-    String? teamId,
-  }) {
-    return Event(
-      id: id ?? this.id,
-      name: name ?? this.name,
-      programType: programType ?? this.programType,
-      tbaKey: tbaKey ?? this.tbaKey,
-      startDate: startDate ?? this.startDate,
-      teamId: teamId ?? this.teamId,
-    );
-  }
-
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||

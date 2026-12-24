@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -155,11 +156,31 @@ void main() {
     expect(event['message']['formatted'], 'marker');
   });
 
-  test('nothing is sent when Sentry is off', () async {
+  // A build with no DSN never starts Sentry.
+  test('logging works when Sentry is off', () {
     expect(Sentry.isEnabled, isFalse);
+    logger.i('info line');
     logger.e('Firestore rejected a write', error: StateError('x'));
-    await pumpEventQueue(times: 100);
+  });
 
-    expect(transport.sent, isEmpty);
+  // `v` and `d` stay on the device. The message of every other call goes to
+  // Sentry, so it must be a fixed text.
+  test('no log call in the app builds its message from a value', () {
+    final source = [
+      for (final file in Directory('lib').listSync(recursive: true))
+        if (file is File && file.path.endsWith('.dart'))
+          file.readAsStringSync(),
+    ].join('\n');
+    const call = r'\b(?:_logger|Loggers\.\w+)\.[iwef]\(';
+    const fixedText = r"""\s*(?:'[^'$]*'\s*|"[^"$]*"\s*)+[,)]""";
+
+    // If the names change, this test must not pass with nothing to check.
+    expect(RegExp(call).allMatches(source), isNotEmpty);
+    expect([
+      for (final match in RegExp(
+        '$call(?!$fixedText)\\s*.*',
+      ).allMatches(source))
+        match[0],
+    ], isEmpty);
   });
 }

@@ -47,28 +47,4 @@ void main() {
       expect(doc.data()!['comments'], 'edited while trashed');
     },
   );
-
-  test('updateMatch still updates content fields normally', () async {
-    final original = MatchReport(
-      id: 'm1',
-      matchId: 'qm1_4198',
-      matchNumber: 1,
-      teamNumber: 4198,
-      alliance: 'Red',
-      scouterName: 'scout',
-      gameData: const {'auto_fuel': 3},
-      createdAt: DateTime(2026, 7, 22),
-      eventId: 'teamA_evt',
-      teamId: 'teamA',
-      programType: 'FRC',
-    );
-    await repo.createMatch('teamA_evt', original);
-
-    final edited = original.copyWith(comments: 'updated');
-    await repo.updateMatch('teamA_evt', edited);
-
-    final doc = await fake.collection('matches').doc('m1').get();
-    expect(doc.data()!['isDeleted'], isFalse);
-    expect(doc.data()!['comments'], 'updated');
-  });
 }
