@@ -141,12 +141,20 @@ class TeamRepository {
     if (teamIds.isEmpty) return [];
 
     final teams = <Team>[];
+    FirebaseException? failure;
     for (final teamId in teamIds) {
-      final teamDoc = await _firestore.collection('teams').doc(teamId).get();
-      if (teamDoc.exists) {
-        teams.add(Team.fromFirestore(teamDoc));
+      try {
+        final teamDoc = await _firestore.collection('teams').doc(teamId).get();
+        if (teamDoc.exists) {
+          teams.add(Team.fromFirestore(teamDoc));
+        }
+      } on FirebaseException catch (e) {
+        // Offline, a team that was never open on this device has no cached
+        // document. The person can still switch between the others.
+        failure = e;
       }
     }
+    if (teams.isEmpty && failure != null) throw failure;
     return teams;
   }
 

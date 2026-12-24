@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -43,9 +44,40 @@ class _FakeResult<T> extends Fake implements HttpsCallableResult<T> {
   final T data;
 }
 
+// ignore: subtype_of_sealed_class
+class _Teams extends Fake implements CollectionReference<Map<String, dynamic>> {
+  _Teams(this.real, this.unreadable);
+
+  final CollectionReference<Map<String, dynamic>> real;
+  final Set<String> unreadable;
+
+  @override
+  DocumentReference<Map<String, dynamic>> doc([String? path]) =>
+      unreadable.contains(path) ? _Unreadable() : real.doc(path);
+}
+
+// ignore: subtype_of_sealed_class
+class _Unreadable extends Fake
+    implements DocumentReference<Map<String, dynamic>> {
+  @override
+  Future<DocumentSnapshot<Map<String, dynamic>>> get([GetOptions? options]) =>
+      Future.error(
+        FirebaseException(plugin: 'cloud_firestore', code: 'unavailable'),
+      );
+}
+
 /// FakeFirebaseFirestore has no waitForPendingWrites.
 class _FakeFirestore extends FakeFirebaseFirestore {
   Future<void> uploads = Future.value();
+
+  /// Ids of teams that a read cannot get.
+  final unreadable = <String>{};
+
+  @override
+  CollectionReference<Map<String, dynamic>> collection(String path) =>
+      path == 'teams' && unreadable.isNotEmpty
+      ? _Teams(super.collection(path), unreadable)
+      : super.collection(path);
 
   @override
   Future<void> waitForPendingWrites() => uploads;
@@ -402,6 +434,25 @@ void main() {
       expect(teams.map((t) => t.id), ['teamA', 'teamC']);
       expect(await repo.getUserTeams('new'), isEmpty);
       expect(await repo.getUserTeams('nobody'), isEmpty);
+    });
+
+    // Offline, a team that was never open on this device is not in the cache.
+    // One such team once hid the whole list, and nobody could switch.
+    test('getUserTeams skips a team that it cannot read', () async {
+      await firestore.doc('teams/teamA').set({'name': '254'});
+      await firestore.doc('users/alice').set({
+        'teamMemberships': {'teamA': 'admin', 'teamB': 'member'},
+      });
+      firestore.unreadable.add('teamB');
+      final teams = await repo.getUserTeams('alice');
+      expect(teams.map((t) => t.id), ['teamA']);
+
+      // With no team at all, an empty list would look like "no teams".
+      firestore.unreadable.add('teamA');
+      await expectLater(
+        repo.getUserTeams('alice'),
+        throwsA(isA<FirebaseException>()),
+      );
     });
 
     test('getTeamSettings reads the sheet of that team only', () async {
