@@ -144,8 +144,6 @@ void main() {
     expect((await fake.collection('matches').get()).docs, isEmpty);
   });
 
-  // The match list fills the cache, not the events, so an event can be missing
-  // offline. The scout must still be able to correct the report.
   // The second form would hide what the scout typed in the first one.
   testWidgets('two taps on edit open one form', (tester) async {
     final answer = Completer<Event?>();
@@ -166,6 +164,81 @@ void main() {
     expect(find.byType(FrcRebuiltForm), findsNothing);
   });
 
+  testWidgets('a slow read for one report does not block another report', (
+    tester,
+  ) async {
+    final slow = Completer<Event?>();
+    final answers = [slow.future, Future<Event?>.value()];
+    await openDetails(
+      tester,
+      _frcMatch(),
+      repository: _EventReadRepository(() => answers.removeAt(0)),
+    );
+    await tester.tap(find.byIcon(Icons.edit_outlined));
+    await tester.pump(const Duration(seconds: 1));
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    navigator.pop();
+    await tester.pumpAndSettle();
+
+    final second = _frcMatch().copyWith(id: 'm2');
+    unawaited(
+      navigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) => MatchDetailsScreen(match: second),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.edit_outlined));
+    await tester.pumpAndSettle();
+    final form = find.byType(FrcRebuiltForm);
+    expect(tester.widget<FrcRebuiltForm>(form).existingMatch!.id, 'm2');
+
+    // The late answer must not open the form of the first report.
+    slow.complete(null);
+    await tester.pumpAndSettle();
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(form, findsNothing);
+    expect(find.byType(MatchDetailsScreen), findsOneWidget);
+  });
+
+  testWidgets('an answer while the screen goes away opens no form', (
+    tester,
+  ) async {
+    final answer = Completer<Event?>();
+    await openDetails(
+      tester,
+      _frcMatch(),
+      repository: _EventReadRepository(() => answer.future),
+    );
+    await tester.tap(find.byIcon(Icons.edit_outlined));
+    await tester.pump(const Duration(seconds: 1));
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byType(MatchDetailsScreen), findsOneWidget);
+
+    answer.complete(null);
+    await tester.pumpAndSettle();
+    expect(find.byType(FrcRebuiltForm), findsNothing);
+    expect(find.text('open details'), findsOneWidget);
+  });
+
+  testWidgets('edit works again after the form closes', (tester) async {
+    await openDetails(tester, _frcMatch());
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.byIcon(Icons.edit_outlined));
+      await tester.pumpAndSettle();
+      expect(find.byType(FrcRebuiltForm), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(FrcRebuiltForm), findsNothing);
+    }
+  });
+
+  // The match list fills the cache, not the events, so an event can be missing
+  // offline. The scout must still be able to correct the report.
   for (final (name, onGetEvent) in <(String, Future<Event?> Function())>[
     (
       'fails',
