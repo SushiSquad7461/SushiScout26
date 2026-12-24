@@ -7,6 +7,7 @@ import '../theme/app_theme.dart';
 import '../../data/repositories/firestore_repository.dart';
 import '../../data/repositories/providers.dart';
 import '../providers/event_providers.dart';
+import '../widgets/undo_snack_bar.dart';
 
 /// Material 3 styled trash/recovery screen.
 class TrashScreen extends ConsumerStatefulWidget {
@@ -62,15 +63,13 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
     try {
       await _repository.restoreMatch(_eventId, match.id);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text("Restored Match ${match.matchNumber}"),
-            action: SnackBarAction(
-              label: "Undo",
-              onPressed: () async {
-                await _repository.trashMatch(_eventId, match.id);
-              },
-            ),
+        showUndoSnackBar(
+          ScaffoldMessenger.of(context),
+          message: "Restored Match ${match.matchNumber}",
+          undo: (onRejected) => _repository.trashMatch(
+            _eventId,
+            match.id,
+            onRejected: onRejected,
           ),
         );
       }
@@ -110,9 +109,12 @@ class _TrashScreenState extends ConsumerState<TrashScreen> {
     try {
       await _repository.deleteMatch(_eventId, match.id);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text("Permanently deleted match.")),
-        );
+        // An open undo bar can be for this report.
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            const SnackBar(content: Text("Permanently deleted match.")),
+          );
       }
     } finally {
       if (mounted) setState(() => _loading = false);

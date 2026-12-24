@@ -313,8 +313,13 @@ class FirestoreRepository implements ScoutingRepository {
     );
   }
 
+  /// [onRejected] runs if the server refuses the write.
   @override
-  Future<void> trashMatch(String eventId, String matchId) async {
+  Future<void> trashMatch(
+    String eventId,
+    String matchId, {
+    void Function()? onRejected,
+  }) async {
     _logger.d('Trashing match: $matchId');
     // If another device just deleted the report for good, the rules refuse
     // this write, and the report stays deleted (see _stamped).
@@ -323,16 +328,23 @@ class FirestoreRepository implements ScoutingRepository {
           .collection('matches')
           .doc(matchId)
           .set(_stamped({'isDeleted': true}), SetOptions(merge: true)),
+      onRejected: onRejected,
     );
   }
 
+  /// [onRejected] runs if the server refuses the write.
   @override
-  Future<void> restoreMatch(String eventId, String matchId) async {
+  Future<void> restoreMatch(
+    String eventId,
+    String matchId, {
+    void Function()? onRejected,
+  }) async {
     _fireWrite(
       () => _firestore
           .collection('matches')
           .doc(matchId)
           .set(_stamped({'isDeleted': false}), SetOptions(merge: true)),
+      onRejected: onRejected,
     );
   }
 

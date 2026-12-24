@@ -19,6 +19,7 @@ import '../widgets/brand_mascot.dart';
 import 'settings_screen.dart';
 
 import '../widgets/match_search_delegate.dart';
+import '../widgets/undo_snack_bar.dart';
 
 import '../../data/services/export_service.dart';
 import '../providers/auth_provider.dart';
@@ -818,20 +819,11 @@ class _MatchCard extends ConsumerWidget {
       await repo.trashMatch(eventId, match.id);
 
       if (messenger.mounted) {
-        messenger.showSnackBar(
-          SnackBar(
-            content: const Text("Match moved to trash"),
-            action: SnackBarAction(
-              label: "Undo",
-              onPressed: () async {
-                try {
-                  await repo.restoreMatch(eventId, match.id);
-                } catch (_) {
-                  // Silently fail undo — user can restore from trash screen
-                }
-              },
-            ),
-          ),
+        showUndoSnackBar(
+          messenger,
+          message: "Match moved to trash",
+          undo: (onRejected) =>
+              repo.restoreMatch(eventId, match.id, onRejected: onRejected),
         );
       }
     } catch (e) {
