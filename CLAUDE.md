@@ -423,9 +423,11 @@ or fewer.
   No computer trusts it, so Windows still shows a warning for the app. The user
   plans MSIX and the Microsoft Store for 2.0.0.
 - **The web app does NOT deploy automatically.** A push or merge to
-  `master` does not update the live site. The GitHub Action
-  `.github/workflows/deploy-web.yml` builds the site, and then waits. A person
-  must approve the `deploy` job in the `web` environment. Keep these rules:
+  `master` does not update the live site. A person starts the GitHub Action
+  `.github/workflows/deploy-web.yml` by hand. It builds the site, and then
+  waits. A person must approve the `deploy` job in the `web` environment. Keep
+  these rules:
+  - Do not add a `push` trigger. Each merge then waits for an approval.
   - Do not add a Google key. The job uses Workload Identity Federation. Its
     condition names the workflow file path, `master`, and `web`
     (`scripts/deploy/setup_web_deploy.sh`). A new name for one of them stops
@@ -619,7 +621,9 @@ all three run on the matching file edit. Editing a generated
 
 **CI**: `.github/workflows/test.yml` runs the Flutter tests, the pytest
 suite, and the Firestore rules suite on every push and pull request to
-`master`.
+`master`. `.github/workflows/debug-build.yml` builds debug apps for Android,
+Windows, and the web when `frontend/` changes. It needs no approval. Do not
+give it a secret, because pull requests run it.
 
 ### Code review before a merge
 

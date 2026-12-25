@@ -118,6 +118,23 @@ pip install -r requirements.txt
 python -m pytest tests/ -v     # Verify tests pass
 ```
 
+### Debug builds
+
+The GitHub Action `.github/workflows/debug-build.yml` builds debug versions for
+Android, Windows, and the web. It runs for each pull request and each push to
+`master` that changes `frontend/`. It needs no approval, and it publishes
+nothing.
+
+To get an app, open the run in **Actions** and download `android-debug` or
+`windows-debug`. GitHub deletes them after 7 days. These builds have limits:
+
+- They are for tests only. Do not give them to scouts.
+- They use the live Firebase project. Use a test team.
+- Each Android build has a new debug key. Android does not install it over a
+  release or over an older debug build. Google Sign-In does not accept this key.
+- The Windows build needs a computer with Visual Studio, because it uses the
+  debug version of the C++ libraries.
+
 ### Release builds for Android and Windows
 
 GitHub Actions builds the releases, so your computer does not need the signing
@@ -228,13 +245,13 @@ TestFlight.
 
 ### Deploying
 
-A push to `master` does not update the live app without an approval. The GitHub
-Action `.github/workflows/deploy-web.yml` builds the web app after a push that
-changes `frontend/`, `firebase.json`, or the workflow. You can also start it by
-hand. Then do these steps:
+A push to `master` does not update the live app. The GitHub Action
+`.github/workflows/deploy-web.yml` builds and deploys the web app only when you
+start it:
 
-1. Open **Actions**, and select the **deploy-web** run.
-2. Examine the commit that the run deploys.
+1. Open **Actions**, select **deploy-web**, and select **Run workflow** on
+   `master`.
+2. Open the run, and examine the commit that it deploys.
 3. Select **Review deployments**, and approve `web`.
 
 A newer run cancels an older run that waits for approval.

@@ -1,8 +1,9 @@
 name: deploy-web
 
 # Builds the web app, and deploys it to Firebase Hosting after a person
-# approves. It runs after a push to `master` that can change the web app, or by
-# hand. Set it up once with scripts/deploy/setup_web_deploy.sh.
+# approves. Start it by hand: Actions > deploy-web > Run workflow. A push does not
+# start it, so a commit never waits for an approval. debug-build.yml checks each
+# commit. Set it up once with scripts/deploy/setup_web_deploy.sh.
 #
 # This repository is public. Keep these rules when you change this file:
 # - There is no Google key. The `deploy` job gets a short-lived token through
@@ -16,12 +17,6 @@ name: deploy-web
 # - Source maps go to Sentry. Never publish them.
 
 on:
-  push:
-    branches: [master]
-    paths:
-      - 'frontend/**'
-      - 'firebase.json'
-      - '.github/workflows/deploy-web.yml'
   workflow_dispatch:
 
 permissions:
