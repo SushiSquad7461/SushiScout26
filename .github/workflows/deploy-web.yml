@@ -31,7 +31,8 @@ env:
   FLUTTER_VERSION: 3.41.4 # Keep in step with test.yml.
 
 jobs:
-  build:
+  # Runs next to the build. Nothing is deployed if it fails.
+  test:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     defaults:
@@ -49,7 +50,25 @@ jobs:
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos
-      - run: flutter test
+      - run: flutter test --concurrency="$(nproc)"
+
+  build:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Flutter
+        working-directory: ${{ runner.temp }}
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - run: flutter pub get
       - name: Build
         env:
           SENTRY_DSN: ${{ vars.SENTRY_DSN }}
@@ -74,7 +93,7 @@ jobs:
   # The only job that can get a credential. Do not add a checkout, a build step,
   # or a step that runs code from the artifact.
   deploy:
-    needs: build
+    needs: [test, build]
     runs-on: ubuntu-24.04
     environment:
       name: web

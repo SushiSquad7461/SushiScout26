@@ -625,6 +625,17 @@ suite, and the Firestore rules suite on every push and pull request to
 Windows, and the web when `frontend/` changes. It needs no approval. Do not
 give it a secret, because pull requests run it.
 
+Keep these rules for the build time:
+
+- The Windows jobs run `frontend/scripts/get_firebase_sdk.ps1`. Without it,
+  each build extracts the whole Firebase C++ SDK (7 GB). If a new Firebase
+  plugin fails to link on Windows, add its library to that script.
+- The Windows jobs do not cache Flutter. The restore is slower than a clone.
+- Do not add a cache to `release.yml` or `deploy-web.yml`. A changed cache
+  could then change an app that people install.
+- In those two workflows, the tests run in a separate `test` job. Keep `test`
+  in the `needs` of `sign`, `sign-windows`, and `deploy`.
+
 ### Code review before a merge
 
 Run `/code-review` on each pull request before you merge it. Do not wait for a

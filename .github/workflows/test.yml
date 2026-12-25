@@ -6,7 +6,31 @@ on:
   pull_request:
     branches: [master]
 
+# A new commit makes the older run of a pull request useless. Each push to
+# `master` keeps its own run.
+concurrency:
+  group: test-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
+  # Runs next to flutter-test, so that the tests do not wait for it.
+  flutter-analyze:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.41.4 # Keep in step with flutter-test.
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+      # `flutter test` skips this file, because it needs a browser.
+      - run: dart run test:test -p chrome test/core/web_error_text_web_test.dart
+
   flutter-test:
     runs-on: ubuntu-latest
     defaults:
@@ -22,10 +46,8 @@ jobs:
           flutter-version: 3.41.4
           cache: true
       - run: flutter pub get
-      - run: flutter analyze --no-fatal-infos
-      - run: flutter test
-      # `flutter test` skips this file, because it needs a browser.
-      - run: dart run test:test -p chrome test/core/web_error_text_web_test.dart
+      # The default uses only half of the processors.
+      - run: flutter test --concurrency="$(nproc)"
 
   python-test:
     runs-on: ubuntu-latest
