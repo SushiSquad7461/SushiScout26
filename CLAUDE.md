@@ -19,6 +19,22 @@ decided, FRC prior-art research, and the scope of the remaining steps.
 All four steps are done: team isolation, the one-way Sheets export, the single
 offline store, and the game files (Step 4).
 
+## Version compatibility
+
+**All app versions with the same major number must work together.** So 1.0.0 must
+work with the server and with the data of each 1.x.x release, and 2.0.0 with each
+2.x.x release. The server means the functions, the rules, and the published
+games. Scouts update late, and a report from an old app must not get lost.
+
+- Before you change a rule, a function, or a document, ask what the oldest app
+  with this major number sends and reads. For 1.x.x, that is 1.0.0.
+- Do not remove or rename a stored field, and do not change its type or meaning.
+  A new field must be optional. The server must accept a write without it.
+- Do not set `minSyncVersion` to a number that stops an app with the same major
+  number. Only a new major version can stop older apps.
+- If a change cannot follow these rules, stop and ask the user. It must wait for
+  the next major version.
+
 ## Documentation Style
 
 Write new docs, specs, and plans in **ASD-STE100 Simplified Technical
@@ -106,7 +122,10 @@ these rules:
 - `functions/services/games.py` and `sheet_style.py` use only the standard library,
   because `scripts/games.py` runs without the venv.
 - For a new kind of control, change `games.py`, `game.dart`, and `GameForm`. An old
-  app cannot read it, so increase `FORMAT` and raise the sync version.
+  app cannot read it, so increase `FORMAT`. This breaks compatibility, so it must
+  wait for a new major version.
+- The rules let no app change the `programType` or the `gameId` of an event that
+  exists. The first scout decides. Correct a wrong one in the Firebase console.
 
 ### Auth & Team Isolation
 
@@ -425,7 +444,8 @@ or fewer.
 
   This check keeps old data shapes out. It is not a security check. The
   rules cannot check the version of a delete or a read.
-- **To raise the sync version**, do these steps between events:
+- **To raise the minimum sync version**, wait for a new major version (see
+  "Version compatibility"). Then do these steps between events:
   1. Increase `syncVersion`, and release the app on every platform.
   2. Set `minSyncVersion` in `config/app` to the new number. Use the
      Firebase console.
@@ -581,7 +601,7 @@ or fewer.
   tests/test_sheet_lease_emulator.py"`.
 - The Firestore emulator needs JDK 21 or later. If it does not start, check
   `java -version` and set `JAVA_HOME`.
-- The Firestore rules have an automated isolation suite (111 tests). Run
+- The Firestore rules have an automated isolation suite (115 tests). Run
   it with `firebase emulators:exec --only firestore "cd
   test/firestore-rules && ./node_modules/.bin/jest --runInBand"`, from
   the repo root. Do not run `npm test` inside `emulators:exec` — that

@@ -23,12 +23,15 @@ Do these steps one time, some days before kickoff:
 4. Run `python scripts/games.py publish`. This sends the 2026 games, and it shows
    that your access works.
 5. Ask all scouts to update the app and to upload their reports.
-6. Set `minSyncVersion` in `config/app` to `2`. An app from before 1.2.0 has only
-   the 2026 forms, and this stops it.
 
-**Warning:** Step 6 also stops the FTC scouts who did not update. The server
-refuses the reports that they saved offline, and those reports are lost. Do
-step 6 between events.
+**Do not set `minSyncVersion` to `2`.** All 1.x.x apps must work together, and this
+stops 1.0.0. An app from before 1.2.0 stays usable, but it has only the 2026
+forms. At an event of the new season:
+
+- Its reports have no values for the new columns.
+- If it saves the first report of an event, the event gets the 2026 form for
+  everyone. So save the first report of each new event with an updated app. To
+  correct such an event, see "Problems".
 
 ## Kickoff day
 
@@ -117,7 +120,8 @@ test event:
 - **An event has the wrong program.** In the Firebase console, change `programType`
   and `gameId` of the event together. For example, use `FTC` and `ftc-2026`. With
   only one of them changed, the event moves to another game next season.
-- **An event has the wrong game.** Change `gameId` of the event in the console. Then
+- **An event has the wrong game.** Set `gameId` of the event in the console. Add the
+  field if it is not there. Then
   delete its two tabs, and tap **backfill this event**.
 - **`gcloud` does not work.** Run `python scripts/games.py print`. In the Firebase
   console, open `config/games`. Paste the text into the field `json` as a string.
