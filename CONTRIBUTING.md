@@ -7,7 +7,8 @@
 Install these tools first:
 
 - [Flutter SDK](https://docs.flutter.dev/get-started/install), version 3.10 or later
-- [Python 3.11 or later](https://www.python.org/downloads/)
+- [Python 3.11](https://www.python.org/downloads/). Use exactly 3.11, because
+  Firebase deploys with `python311`.
 - [Firebase CLI](https://firebase.google.com/docs/cli)
 - [Git](https://git-scm.com/)
 
@@ -50,6 +51,9 @@ flutter run -d chrome            # Web
 flutter run                      # Connected mobile device
 ```
 
+Do not use `flutter run -d web-server`. The app shows a blank page with no
+error.
+
 ## Testing
 
 ### Frontend (Flutter)
@@ -75,8 +79,18 @@ pytest skips the tests that need the Firestore emulator.
 ### Firestore rules and emulator tests
 
 Run these tests if you change `firestore.rules`, a membership callable, or
-the Sheets lease. The [README](README.md#tests-that-need-the-firestore-emulator)
-has the commands. CI also runs them on each pull request.
+the Sheets lease. CI also runs them on each pull request. The emulator needs
+JDK 21 or later. Run these commands from the repo root:
+
+```bash
+cd test/firestore-rules && npm ci && cd ../..
+firebase emulators:exec --only firestore \
+  "cd test/firestore-rules && ./node_modules/.bin/jest --runInBand"
+firebase emulators:exec --only firestore --project demo-sushiscout \
+  "cd functions && ./venv/bin/python -m pytest tests/test_membership_emulator.py tests/test_sheet_lease_emulator.py"
+```
+
+On Windows, use `.\node_modules\.bin\jest` and `.\venv\Scripts\python`.
 
 ## Code Generation
 

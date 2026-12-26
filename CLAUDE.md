@@ -485,7 +485,7 @@ or fewer.
   would guarantee a blank page offline, and would also force a fresh
   1.27 MB download of `main.dart.js` on every single load. Five minutes
   of staleness is the price of that grace period. A real offline launch
-  needs a hand-written service worker — see the README. Flutter's
+  needs a hand-written service worker — see `docs/OPERATIONS.md`. Flutter's
   bootstrap code fights any such worker, so this is not a drop-in
   change.
 - **This project deliberately has no SPA rewrite rule.** A `"**" ->
