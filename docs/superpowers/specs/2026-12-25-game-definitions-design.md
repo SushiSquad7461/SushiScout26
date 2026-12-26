@@ -33,7 +33,7 @@ a free map.
 ### Which game applies
 
 - A new event gets the current game, and stores it as `gameId`.
-- An event without `gameId` is from before 1.1.0. It uses the legacy game. Do not
+- An event without `gameId` is from before 1.2.0. It uses the legacy game. Do not
   change `legacy` in `catalog.json`.
 - The form, the details, and the exports use the `gameId` of the report.
 - The sheet uses the `gameId` of the event, because one tab has one layout.
@@ -42,7 +42,7 @@ a free map.
 
 ### Sync version
 
-1.1.0 is sync version 2. An older app has only the 2026 forms. If it creates an
+1.2.0 is sync version 2. An older app has only the 2026 forms. If it creates an
 event of the new season, that event gets no `gameId`, and so the 2026 form.
 
 ## What changed for the 2026 games

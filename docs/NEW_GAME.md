@@ -8,7 +8,7 @@ write no code, and nobody updates the app.
 
 Do these steps one time, some days before kickoff:
 
-1. Release the app from version 1.1.0 or later on every platform, and deploy the
+1. Release the app from version 1.2.0 or later on every platform, and deploy the
    web app. See [OPERATIONS.md](OPERATIONS.md).
 2. Run `firebase deploy --only functions`.
 3. Install the [Google Cloud CLI](https://cloud.google.com/sdk/docs/install).
@@ -16,7 +16,7 @@ Do these steps one time, some days before kickoff:
 4. Run `python scripts/games.py publish`. This sends the 2026 games, and it shows
    that your access works.
 5. Ask all scouts to update the app and to upload their reports.
-6. Set `minSyncVersion` in `config/app` to `2`. An app from before 1.1.0 has only
+6. Set `minSyncVersion` in `config/app` to `2`. An app from before 1.2.0 has only
    the 2026 forms, and this stops it.
 
 **Warning:** Step 6 also stops the FTC scouts who did not update. The server

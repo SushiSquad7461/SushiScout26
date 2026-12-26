@@ -20,7 +20,7 @@ class MatchReport {
   final String programType; // 'FRC' or 'FTC'
 
   /// The game that the report was made with. Empty for a report from before
-  /// 1.1.0. Use `GameCatalog.ofReport` to read it.
+  /// 1.2.0. Use `GameCatalog.ofReport` to read it.
   final String gameId;
 
   // Common

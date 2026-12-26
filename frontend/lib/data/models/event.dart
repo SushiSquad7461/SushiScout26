@@ -8,7 +8,7 @@ class Event {
   final DateTime startDate;
   final String teamId;
 
-  /// The game of the event's reports. Empty for an event from before 1.1.0. Use
+  /// The game of the event's reports. Empty for an event from before 1.2.0. Use
   /// `GameCatalog.ofEvent` to read it.
   final String gameId;
 

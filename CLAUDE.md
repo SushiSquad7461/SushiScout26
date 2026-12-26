@@ -412,7 +412,7 @@ or fewer.
     function. `tests/test_monitoring.py` fails without it.
 - **Only a compatible app version can sync.** `syncVersion` in
   `lib/core/sync_version.dart` is not the app version. 1.0.0 is sync
-  version 1, 1.1.0 is 2, and older apps have none. Do not remove these parts:
+  version 1, 1.2.0 is 2, and older apps have none. Do not remove these parts:
   - Each match and event write carries `syncStamp()`: `syncVersion`, and
     `syncedAt` as a server timestamp. The rules refuse a write without
     them. `syncedAt` must equal `request.time`, because a merge write from
