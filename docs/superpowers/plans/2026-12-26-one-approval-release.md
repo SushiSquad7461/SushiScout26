@@ -33,8 +33,11 @@ tests and builds end, about 5 minutes after the start.
 
 - **The Google login.** Workload Identity Federation accepts only
   `deploy-web.yml`, `master`, and `web` (`scripts/deploy/setup_web_deploy.sh`). A
-  deploy job in another file gets no token. Find out which claims a reusable
-  workflow sends before you choose. A change in Google Cloud needs the user.
+  deploy job in another file gets no token. The condition reads `workflow_ref`.
+  Find out if this claim names the calling file or the called file for a reusable
+  workflow, before you choose. A change in Google Cloud needs the user.
+- **The setup script.** `setup_web_deploy.sh` puts the reviewer back on `web`, and it
+  does not enable the workflow without that reviewer. Change it too.
 - **The weaker protection.** After step 3, each workflow on `master` can read the
   keys with no approval. The user knows this. Find out if a `CODEOWNERS` review
   covers `.github/`, and if all people who can push need that review.
