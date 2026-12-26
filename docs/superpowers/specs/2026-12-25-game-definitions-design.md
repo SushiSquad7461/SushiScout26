@@ -45,6 +45,9 @@ a free map.
 1.2.0 is sync version 2. An older app has only the 2026 forms. If it creates an
 event of the new season, that event gets no `gameId`, and so the 2026 form.
 
+All 1.x.x apps must stay compatible, so `minSyncVersion` stays at 1. The rules
+keep the program and the game of an event that exists.
+
 ## What changed for the 2026 games
 
 The columns, the colors, and the formulas of the sheet are the same. We compared

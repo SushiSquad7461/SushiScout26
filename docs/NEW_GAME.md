@@ -23,12 +23,22 @@ Do these steps one time, some days before kickoff:
 4. Run `python scripts/games.py publish`. This sends the 2026 games, and it shows
    that your access works.
 5. Ask all scouts to update the app and to upload their reports.
-6. Set `minSyncVersion` in `config/app` to `2`. An app from before 1.2.0 has only
-   the 2026 forms, and this stops it.
 
-**Warning:** Step 6 also stops the FTC scouts who did not update. The server
-refuses the reports that they saved offline, and those reports are lost. Do
-step 6 between events.
+### The 2027 FRC game needs 2.0.0
+
+All 1.x.x apps must work together, so nothing may stop 1.0.0 during 1.x. But an app
+from before 1.2.0 has only the 2026 forms. If it saves the first report of a 2027
+event, that event gets the 2026 form for everyone. So the 2027 game comes with
+2.0.0. Do these steps in this order, before you publish the game:
+
+1. Release 2.0.0 on every platform. It does not need to contain the 2027 game.
+2. Ask all scouts, FRC and FTC, to upload their reports and to install it.
+3. Set `minSyncVersion` in `config/app` to `2`. This stops 1.0.0 and 1.1.0. It does
+   not stop 1.2.0, which can show the 2027 game. To stop all 1.x.x apps, release
+   2.0.0 with sync version 3, and set `3`.
+
+**Warning:** Step 3 stops FTC scouts too. The server refuses the reports that they
+saved offline on an old app, and those reports are lost. Do step 3 between events.
 
 ## Kickoff day
 
@@ -117,7 +127,8 @@ test event:
 - **An event has the wrong program.** In the Firebase console, change `programType`
   and `gameId` of the event together. For example, use `FTC` and `ftc-2026`. With
   only one of them changed, the event moves to another game next season.
-- **An event has the wrong game.** Change `gameId` of the event in the console. Then
+- **An event has the wrong game.** Set `gameId` of the event in the console. Add the
+  field if it is not there. Then
   delete its two tabs, and tap **backfill this event**.
 - **`gcloud` does not work.** Run `python scripts/games.py print`. In the Firebase
   console, open `config/games`. Paste the text into the field `json` as a string.

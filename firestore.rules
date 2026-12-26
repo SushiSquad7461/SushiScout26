@@ -52,6 +52,17 @@ service cloud.firestore {
       return minimum is number ? minimum : 1;
     }
 
+    // The first scout decides the program and the game of an event, and they
+    // decide its form and its sheet columns. The app writes an event only to
+    // create it. With two scouts at the same moment, or one offline, the second
+    // write is a merge over the first event. An app from before 1.2.0 then
+    // changed the program and left the game.
+    //
+    // The app sends the event and the report apart, so the report still arrives.
+    function keeps(field) {
+      return request.resource.data.get(field, null) == resource.data.get(field, null);
+    }
+
     match /config/{doc} { allow read: if isSignedIn(); allow write: if false; }
 
     match /events/{eventId} {
@@ -68,7 +79,8 @@ service cloud.firestore {
       allow delete:       if resource != null && isActiveMember(resource.data.teamId);
       allow update:       if isActiveMember(resource.data.teamId)
                             && fromCompatibleApp()
-                            && request.resource.data.teamId == resource.data.teamId;
+                            && request.resource.data.teamId == resource.data.teamId
+                            && keeps('programType') && keeps('gameId');
       // The document id must carry the creating team's prefix, exactly like
       // the null-`resource` read above trusts it to. Checking only the teamId
       // FIELD let anyone create `events/{victimTeamId}_{code}` owned by their

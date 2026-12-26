@@ -7,9 +7,10 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 /// is 2: it gets the games from Firestore, and an older app has only the forms of
 /// the 2026 games.
 ///
-/// To raise it: release the new app on every platform, then set `minSyncVersion`
-/// in the Firestore document `config/app` to the new number. Do this between
-/// events. A report that an old app saved offline still has the old number, so
+/// To stop older apps: release the new app on every platform, then set
+/// `minSyncVersion` in the Firestore document `config/app` to the new number. Do
+/// this only for a new major version, because all 1.x.x apps must work together.
+/// Do it between events. A report that an old app saved offline still has the old number, so
 /// the server refuses it when it uploads.
 const int syncVersion = 2;
 

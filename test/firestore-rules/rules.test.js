@@ -234,6 +234,44 @@ test('member can read an EXISTING own-team event doc', async () => {
   await assertSucceeds(getDoc(doc(alice(), 'events/teamA_2026casf')));
 });
 
+// Two scouts can create one event at the same time, or one of them offline. The
+// second write is a merge, and it must not change the form and the columns.
+describe('the first scout decides the program and the game of an event', () => {
+  const path = 'events/teamA_2026casf';
+  const event = { teamId: 'teamA', programType: 'FTC', gameId: 'ftc-2026', name: 'x' };
+  const without = ({ gameId, ...rest }) => rest; // as an app from before 1.2.0
+  const save = (data) => setDoc(doc(alice(), path), data, { merge: true });
+
+  test('another program or game is refused', async () => {
+    await seed({ [path]: event });
+    await assertFails(save({ ...event, programType: 'FRC', gameId: 'frc-2026' }));
+    await assertFails(save({ ...event, gameId: 'ftc-2027' }));
+    await assertFails(save({ ...without(event), programType: 'FRC' }));
+    await assertFails(updateDoc(doc(alice(), path), { gameId: deleteField() }));
+  });
+
+  test('the same program is accepted, also from an app that sends no game', async () => {
+    await seed({ [path]: event });
+    await assertSucceeds(save(event));
+    await assertSucceeds(save(without(event)));
+    expect((await getDoc(doc(alice(), path))).data().gameId).toBe('ftc-2026');
+  });
+
+  test('an event from an old app gets no game later', async () => {
+    await seed({ [path]: without(event) });
+    await assertFails(save(event));
+    await assertSucceeds(save(without(event)));
+  });
+
+  test('the report of the refused scout still arrives', async () => {
+    await seed({ [path]: event });
+    await assertFails(save({ ...without(event), programType: 'FRC' }));
+    await assertSucceeds(setDoc(doc(alice(), 'matches/teamA_2026casf_qm1_7461'), {
+      eventId: 'teamA_2026casf', teamId: 'teamA', programType: 'FRC', isDeleted: false,
+    }));
+  });
+});
+
 // Two scouts save the first match of an event at the same time. Each app finds
 // no event and creates it, so the second write is an update.
 test('two members can create the same event', async () => {

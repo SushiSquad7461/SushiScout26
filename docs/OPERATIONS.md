@@ -119,7 +119,8 @@ in the Firebase logs.
 
 An app older than 1.0.0 cannot join or create a team, or upload a report.
 
-To raise the sync version, do these steps between events:
+All apps with the same major number must work together. So raise the minimum sync
+version only for a new major version. Do these steps between events:
 
 1. Increase `syncVersion`, and release the app on every platform.
 2. Ask the scouts to open the app with a connection, and to upload all reports.
