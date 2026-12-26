@@ -191,6 +191,14 @@ class TestExportBasics(ExportTestCase):
         self.export(self.write(rid, None))
         self.assertEqual(self.summary(), [])
 
+    def test_the_first_row_does_not_get_the_look_of_the_header(self):
+        """The fake refuses to insert a row under the header."""
+        self.seed((1, 254, ''))
+        self.new_service().sync_rows(BOOK, TAB, 'FRC', {
+            f'{EVENT}_qm1_254': [],
+            f'{EVENT}_qm2_118': [self.new_service().transform_match_report(self.report(2, 118))]})
+        self.assertEqual(self.summary(), [(2, 118, '')])
+
     def test_delete_never_creates_the_tab(self):
         """A team can connect a sheet mid-competition, then trash a match that
         predates the tab."""
@@ -557,8 +565,8 @@ class TestLease(ExportTestCase):
         self.assertEqual(len(set(self.summary())), 31)
         # The first report also creates the tab. Its lookups, then the batch's.
         self.assertLessEqual(self.book.count(reads=True), 4)
-        # Once per event: create the tab, color it, add the stats tab.
-        self.assertLessEqual(self.book.count(reads=False), 3 + 2)
+        # Once per event: create the tab, color it, add the stats tab and its charts.
+        self.assertLessEqual(self.book.count(reads=False), 4 + 2)
 
     def test_a_firestore_blip_does_not_stop_the_wait(self):
         self.seed()
@@ -805,7 +813,7 @@ class TestBackfill(ExportTestCase):
                     for team in (254, 118, 1678, 7461, 4198, 1323)}
 
         for comment, reads, writes in (
-                ('first', 2, 5),     # makes and colors the tab, adds its stats, then two appends
+                ('first', 2, 6),     # makes and colors the tab, two appends, adds its stats and charts
                 ('edited', 1, 2)):   # two updates
             with self.subTest(comment=comment):
                 for match, team, _ in reports(comment):

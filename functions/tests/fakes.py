@@ -390,6 +390,7 @@ class FakeSpreadsheet:
                     'index': index, 'gridProperties': {'columnCount': tab['columns']}},
                  'developerMetadata': [{'metadataKey': key} for key in tab['markers']],
                  'conditionalFormats': copy.deepcopy(tab['rules']),
+                 'charts': [{'chartId': i} for i, _ in enumerate(tab['charts'])],
                  'bandedRanges': [{'bandedRangeId': 1} for _ in tab['banding']],
                  **({'basicFilter': tab['filter']} if tab['filter'] else {}),
                  } for index, (title, tab) in enumerate(self.tabs.items())
@@ -399,6 +400,9 @@ class FakeSpreadsheet:
     def batchUpdate(self, spreadsheetId, body):
         def fn():
             backup = copy.deepcopy(self.tabs)
+            kinds = {kind for r in body['requests'] for kind in r}
+            # Google drops the colors of a chart that has no numbers yet.
+            assert not {'addChart', 'addSheet'} <= kinds, 'add the charts in a later batch'
             try:
                 return {'replies': [self._apply(*next(iter(r.items())))
                                     for r in body['requests']]}
@@ -534,11 +538,13 @@ class _Values:
                         lambda: {'valueRanges': [read.fn() for read in reads]})
 
     def append(self, spreadsheetId, range, valueInputOption, insertDataOption, body):
-        assert (valueInputOption, insertDataOption) == ('RAW', 'INSERT_ROWS')
+        assert valueInputOption == 'RAW'
 
         def fn():
             tab, _ = self.book._range(range)
             first = len(tab['rows'])
+            # Google gives an inserted row the look of the row above it.
+            assert insertDataOption == ('INSERT_ROWS' if first > 1 else 'OVERWRITE')
             for i, row in enumerate(body['values']):
                 self.book._write(tab, first + i, row)
             return {'updates': {'updatedRange': f"'x'!A{first + 1}:Y{first + 1}"}}

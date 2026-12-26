@@ -87,8 +87,8 @@ _WRAPPED = {'Died Reason', 'Comments'}
 # Kept for row identity, not for reading: _row_keys reads it, so do not remove it.
 _HIDDEN = {'Match ID'}
 
-_HEADER_FIELDS = ('userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,'
-                  'verticalAlignment,wrapStrategy)')
+_LOOK_FIELDS = ('userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,'
+                'verticalAlignment,wrapStrategy)')
 
 
 def col_letter(n: int) -> str:
@@ -150,7 +150,7 @@ def _header(cells: Dict[str, int], group: str) -> Dict[str, Any]:
         'cell': {'userEnteredFormat': {
             **_format(*_GROUPS[group], bold=True), 'horizontalAlignment': 'CENTER',
             'verticalAlignment': 'MIDDLE', 'wrapStrategy': 'WRAP'}},
-        'fields': _HEADER_FIELDS,
+        'fields': _LOOK_FIELDS,
     }}
 
 
@@ -218,7 +218,8 @@ def event_tab_requests(sheet_id: int, headers: List[str],
     """Format an event tab. This never writes a cell value.
 
     `tab` is what the API says about a tab that already exists. Its own banding,
-    filter, and rules stay. The rules of the team come first, so they win."""
+    filter, and rules stay. The rules of the team come first, so they win. A fill
+    that a person gave to a cell in our columns goes away."""
     tab = tab or {}
     n = len(headers)
     at = {header: i for i, header in enumerate(headers)}
@@ -243,13 +244,13 @@ def event_tab_requests(sheet_id: int, headers: List[str],
         look = {'horizontalAlignment': 'LEFT' if header in _LEFT_ALIGNED else 'CENTER',
                 'verticalAlignment': 'MIDDLE',
                 'wrapStrategy': 'WRAP' if header in _WRAPPED else 'CLIP'}
-        fields = 'horizontalAlignment,verticalAlignment,wrapStrategy'
         if header == 'Team #':
             look['textFormat'] = {'bold': True}
-            fields += ',textFormat.bold'
         requests.append({'repeatCell': {
             'range': _cells(sheet_id, i, start_row=1), 'cell': {'userEnteredFormat': look},
-            'fields': f'userEnteredFormat({fields})'}})
+            # This also clears the fill and the text color. In an old tab, the
+            # rows have the look of the header (see the append in _sync_rows).
+            'fields': _LOOK_FIELDS}})
         if i and group != _COLUMNS[headers[i - 1]][0]:
             requests.append({'updateBorders': {'range': _cells(sheet_id, i), 'left': _line('#5f6368')}})
 
@@ -428,8 +429,8 @@ def stats_formula_requests(sheet_id: int, tab: str, headers: List[str]) -> List[
 
 def stats_tab_requests(sheet_id: int, tab: str, headers: List[str],
                        index: Optional[int] = None) -> List[Dict[str, Any]]:
-    """Create the stats tab of an event: a row per team, best first, and charts."""
-    table, helpers, _, charts = _stats_columns(tab, headers)
+    """Create the stats tab of an event: a row per team, best first."""
+    table, helpers, _, _ = _stats_columns(tab, headers)
     end_row = 1 + TEAM_ROWS
     properties = {
         'sheetId': sheet_id, 'title': stats_title(tab),
@@ -468,9 +469,18 @@ def stats_tab_requests(sheet_id: int, tab: str, headers: List[str],
                                      'cell': {'userEnteredFormat': look},
                                      'fields': f'userEnteredFormat({fields})'}}]
     requests += _stats_rules(sheet_id, table, helpers)
-    requests += [_chart(sheet_id, title, axis, series, first_row)
-                 for (title, axis, series), first_row in zip(charts, (0, 17))]
     return requests + [marker(sheet_id, STATS_TAB_KEY)]
+
+
+def stats_chart_requests(sheet_id: int, tab: str, headers: List[str]) -> List[Dict[str, Any]]:
+    """Add the charts to a stats tab.
+
+    Send these after the batch that writes the formulas, and only when the event
+    tab holds a report. If a chart has no numbers when it is made, Google accepts
+    it but drops its colors and an axis title."""
+    charts = _stats_columns(tab, headers)[3]
+    return [_chart(sheet_id, title, axis, series, first_row)
+            for (title, axis, series), first_row in zip(charts, (0, 17))]
 
 
 def _stats_rules(sheet_id: int, table: List[_Column], helpers) -> List[Dict[str, Any]]:

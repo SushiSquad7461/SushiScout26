@@ -15,7 +15,7 @@ from googleapiclient.errors import HttpError
 from services import sheet_style
 from services.sheet_style import (
     STATS_KEY, STATS_TAB_KEY, STYLE_KEY, event_tab_requests,
-    stats_tab_requests)
+    stats_chart_requests, stats_tab_requests)
 from services.sheets_service import FRC_HEADERS, FTC_HEADERS
 from tests.fakes import http_error
 from tests.test_sheets_export import EVENT, TAB, ExportTestCase
@@ -64,7 +64,8 @@ class TestRequests(unittest.TestCase):
     def each_batch(self):
         for program, headers in PROGRAMS.items():
             for name, batch in (('event', event_tab_requests(7, headers)),
-                                ('stats', stats_tab_requests(8, "sam's", headers, 1))):
+                                ('stats', stats_tab_requests(8, "sam's", headers, 1)
+                                 + stats_chart_requests(8, "sam's", headers))):
                 with self.subTest(program=program, tab=name):
                     yield batch, headers
 
@@ -177,6 +178,13 @@ class TestWhenATabIsFormatted(ExportTestCase):
         self.assertEqual(len(event['rules']), rules)
         self.assertEqual(self.book.calls, ['get', 'values.get', 'values.append'])
 
+    def test_the_charts_come_after_the_first_report(self):
+        self.export(self.save())
+        self.assertEqual(self.book.calls, [
+            'get', 'batchUpdate', 'batchUpdate',  # the tab and its colors
+            'values.get', 'values.append',
+            'batchUpdate', 'batchUpdate'])  # the stats tab and its charts
+
     def test_each_event_has_its_own_stats(self):
         self.export(self.save())
         self.db.collection('events').document('t1_two').set({'teamId': 't1', 'programType': 'FRC'})
@@ -250,8 +258,8 @@ class TestWhenATabIsFormatted(ExportTestCase):
         self.assertEqual(len(stats['charts']), 2)
 
     def test_a_failure_never_drops_the_row_and_is_tried_again(self):
-        # The batches: create the tab, color it, add the stats tab.
-        for failing, colored in ((2, False), (3, True)):
+        # The batches: create the tab, color it, add the stats tab, add its charts.
+        for failing, colored, has_stats in ((2, False, False), (3, True, False), (4, True, True)):
             with self.subTest(failing=failing):
                 self.book.tabs.clear()
                 calls = []
@@ -266,12 +274,12 @@ class TestWhenATabIsFormatted(ExportTestCase):
                 del self.book.before['batchUpdate']
                 self.assertEqual(len(self.book.rows(TAB)), 2)
                 self.assertEqual(STYLE_KEY in self.book.tabs[TAB]['markers'], colored)
-                self.assertNotIn(STATS, self.book.tabs)
+                self.assertEqual(STATS in self.book.tabs, has_stats)
 
                 self.cold_export(2)
                 self.assertEqual(len(self.book.rows(TAB)), 3)
-                self.assertIn(STYLE_KEY, self.book.tabs[TAB]['markers'])
-                self.assertIn(STATS, self.book.tabs)
+                self.assertEqual(set(self.book.tabs[TAB]['markers']), {STYLE_KEY, STATS_KEY})
+                self.assertEqual(len(self.book.tabs[STATS]['charts']), 2)
 
     def test_two_instances_cannot_both_add_the_colors(self):
         self.export(self.save())

@@ -236,6 +236,8 @@ class SheetsService:
         # (spreadsheet id, tab name) -> sheet id, for each tab that this
         # instance already found or created. It saves one read per report.
         self._known_tabs: Dict[tuple, int] = {}
+        # The tabs that still need a stats tab, with the workbook as we found it.
+        self._stats_to_add: Dict[tuple, List[Dict[str, Any]]] = {}
 
     @property
     def service_account_email(self) -> str:
@@ -300,7 +302,7 @@ class SheetsService:
             spreadsheetId=spreadsheet_id,
             fields='sheets(properties(sheetId,title,index,gridProperties(columnCount)),'
                    'bandedRanges(bandedRangeId),basicFilter(range),conditionalFormats,'
-                   'developerMetadata(metadataKey))',
+                   'developerMetadata(metadataKey),charts(chartId))',
         ).execute().get('sheets', [])
 
     @staticmethod
@@ -340,45 +342,61 @@ class SheetsService:
                 ]},
             ).execute()
         # Separate calls, because a failure here must not undo the tab.
-        self._decorate(spreadsheet_id, sheet_name, sheet_id, program_type, sheets, before_write)
+        self._color_tab(spreadsheet_id, sheet_name, sheet_id, program_type, sheets, before_write)
         return sheet_id
 
-    def _decorate(self, spreadsheet_id: str, sheet_name: str, sheet_id: int, program_type: str,
-                  sheets: List[Dict[str, Any]], before_write: Callable[[], None]):
-        """Give an event tab its colors and its stats tab, once.
+    def _color_tab(self, spreadsheet_id: str, sheet_name: str, sheet_id: int, program_type: str,
+                   sheets: List[Dict[str, Any]], before_write: Callable[[], None]):
+        """Give an event tab its colors, once, and plan its stats tab.
 
         `sheets` is the workbook before this export. A step that fails leaves no
-        marker, so a later export tries it again. A stats tab that the team
-        deleted does not come back, because its marker is on the event tab."""
+        marker, so a later export tries it again."""
         sheet = self._tab(sheets, sheet_name)
         done = _markers(sheet)
         if {sheet_style.STYLE_KEY, sheet_style.STATS_KEY} <= done:
             return
         if sheet is not None and not self._has_our_layout(spreadsheet_id, sheet_name, program_type):
             return
-
-        headers = self.get_headers(program_type)
         if sheet_style.STYLE_KEY not in done:
             before_write()
             if not self._format(spreadsheet_id, sheet_name, sheet_style.event_tab_requests(
-                    sheet_id, headers, sheet)):
+                    sheet_id, self.get_headers(program_type), sheet)):
                 return
-
         if sheet_style.STATS_KEY not in done:
-            stats = self._tab(sheets, sheet_style.stats_title(sheet_name))
+            self._stats_to_add[(spreadsheet_id, sheet_name)] = sheets
+
+    def _add_stats(self, spreadsheet_id: str, sheet_name: str, sheet_id: int, program_type: str,
+                   before_write: Callable[[], None]):
+        """Add the stats tab of an event, if _color_tab planned it. The event tab
+        must hold a report, because the charts need numbers.
+
+        A stats tab that the team deleted does not come back, because its marker
+        is on the event tab."""
+        sheets = self._stats_to_add.pop((spreadsheet_id, sheet_name), None)
+        if sheets is None:
+            return
+        headers = self.get_headers(program_type)
+        event = self._tab(sheets, sheet_name)
+        stats = self._tab(sheets, sheet_style.stats_title(sheet_name))
+        last = [sheet_style.marker(sheet_id, sheet_style.STATS_KEY)]
+        # Without our marker on it, the team's own tab has this name.
+        if stats is None or sheet_style.STATS_TAB_KEY in _markers(stats):
             if stats is None:
-                index = sheet['properties'].get('index', 0) + 1 if sheet else None
-                requests = sheet_style.stats_tab_requests(
-                    _new_sheet_id(), sheet_name, headers, index)
-            elif sheet_style.STATS_TAB_KEY in _markers(stats):
-                # The team deleted or renamed the event tab, and this is a new one.
-                requests = sheet_style.stats_formula_requests(
-                    stats['properties']['sheetId'], sheet_name, headers)
+                stats_id = _new_sheet_id()
+                index = event['properties'].get('index', 0) + 1 if event else None
+                requests = sheet_style.stats_tab_requests(stats_id, sheet_name, headers, index)
             else:
-                requests = []  # the team's own tab has this name
+                # The team deleted or renamed the event tab, and this is a new one.
+                # Or an earlier export could not add the charts.
+                stats_id = stats['properties']['sheetId']
+                requests = sheet_style.stats_formula_requests(stats_id, sheet_name, headers)
             before_write()
-            self._format(spreadsheet_id, sheet_name, [
-                *requests, sheet_style.marker(sheet_id, sheet_style.STATS_KEY)])
+            if not self._format(spreadsheet_id, sheet_name, requests):
+                return
+            if not (stats or {}).get('charts'):
+                last += sheet_style.stats_chart_requests(stats_id, sheet_name, headers)
+        before_write()
+        self._format(spreadsheet_id, sheet_name, last)
 
     def _has_our_layout(self, spreadsheet_id: str, sheet_name: str, program_type: str) -> bool:
         """True if the columns of a tab are the ones that we format. The colors and
@@ -571,15 +589,23 @@ class SheetsService:
                 ]},
             ).execute()
 
+        rows_left = len(existing) - len(deletes)
         for chunk in _chunks(appends):
             before_write()
             values.append(
                 spreadsheetId=spreadsheet_id,
                 range=_a1(sheet_name, f'A:{last_col}'),
                 valueInputOption='RAW',
-                insertDataOption='INSERT_ROWS',
+                # An inserted row copies the look of the row above it. Under the
+                # header, each report would get the dark fill of the header. The
+                # rows there are empty, so nothing is overwritten.
+                insertDataOption='INSERT_ROWS' if rows_left > 1 else 'OVERWRITE',
                 body={'values': chunk},
             ).execute()
+            rows_left += len(chunk)
+
+        if updates or appends:
+            self._add_stats(spreadsheet_id, sheet_name, sheet_id, program_type, before_write)
 
         return len(deletes)
 
