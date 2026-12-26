@@ -80,6 +80,9 @@ has search, the trash, and export to CSV, Excel, or PDF.
 - **Sheets:** a Firestore trigger exports each report to the team's sheet. Data
   never flows from the sheet back to Firestore.
 
+Android, web, and Windows are released. macOS is not tested. Native iOS and
+Linux do not work.
+
 To run the app:
 
 ```bash
