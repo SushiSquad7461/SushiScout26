@@ -10,7 +10,7 @@ Google Sheet.
 
 | Device | How |
 | --- | --- |
-| Android | Install `app-release.apk` from the [1.0.0 release](https://github.com/SushiSquad7461/SushiScout/releases/tag/v1.0.0). |
+| Android | Install `app-release.apk` from the [latest release](https://github.com/SushiSquad7461/SushiScout/releases/latest). |
 | iPhone or iPad | Open [the web app](https://sushiscout26-a8f5d.web.app) in Safari. Tap **Share**, then **Add to Home Screen**. |
 | Any browser | Open [the web app](https://sushiscout26-a8f5d.web.app). |
 | Windows | See the steps below. |
@@ -18,7 +18,9 @@ Google Sheet.
 For Windows:
 
 1. Install the [Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe).
-2. Download `sushiscout-windows-x64.zip` from the 1.0.0 release, and unzip it.
+2. Download `sushiscout-windows-x64.zip` from the
+   [latest release](https://github.com/SushiSquad7461/SushiScout/releases/latest),
+   and unzip it.
 3. Run `frontend.exe`.
 4. If Windows shows "Windows protected your PC", select **More info**, then
    **Run anyway**. If Smart App Control blocks the app, use the web app.
