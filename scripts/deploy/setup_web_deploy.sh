@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The one-time setup of .github/workflows/deploy-web.yml. Read it before you run
-# it. You can run each part again.
+# The one-time setup of the web deploy in .github/workflows/release.yml. Read it
+# before you run it. You can run each part again.
 #
 # Usage:
 #   setup_web_deploy.sh google   Google Cloud. It needs `gcloud`, signed in as
@@ -18,9 +18,9 @@ repo=SushiSquad7461/SushiScout
 # The ids stay the same after a rename. Nobody else can get them.
 repo_id=1160455664
 owner_id=40851216
-# The person who approves each deploy: originalhawk242.
+# The only person who can approve a run: originalhawk242.
 reviewer_id=182174033
-# Keep the next three names in step with deploy-web.yml.
+# Keep the next three names in step with release.yml.
 pool=github-web-deploy
 provider=github
 account="github-web-deploy@$project.iam.gserviceaccount.com"
@@ -51,9 +51,9 @@ google() {
   # Google accepts a GitHub token only if all of these are true.
   local condition="assertion.repository_id == '$repo_id'"
   condition+=" && assertion.repository_owner_id == '$owner_id'"
-  condition+=" && assertion.environment == 'web'"
+  condition+=" && assertion.environment == 'release'"
   condition+=" && assertion.ref == 'refs/heads/master'"
-  condition+=" && assertion.workflow_ref == '$repo/.github/workflows/deploy-web.yml@refs/heads/master'"
+  condition+=" && assertion.workflow_ref == '$repo/.github/workflows/release.yml@refs/heads/master'"
 
   local verb=create-oidc
   if gcloud iam workload-identity-pools providers describe "$provider" \
@@ -77,7 +77,7 @@ google() {
 github() {
   # Without the next two calls, any branch could use the environment, and no
   # person would approve.
-  gh api --method PUT "repos/$repo/environments/web" --input - >/dev/null <<EOF
+  gh api --method PUT "repos/$repo/environments/release" --input - >/dev/null <<EOF
 {
   "reviewers": [{ "type": "User", "id": $reviewer_id }],
   "prevent_self_review": false,
@@ -86,43 +86,34 @@ github() {
 }
 EOF
   local branches
-  branches="$(gh api "repos/$repo/environments/web/deployment-branch-policies" \
+  branches="$(gh api "repos/$repo/environments/release/deployment-branch-policies" \
     --jq '.branch_policies[].name')"
   if ! grep -qx master <<<"$branches"; then
-    gh api --method POST "repos/$repo/environments/web/deployment-branch-policies" \
+    gh api --method POST "repos/$repo/environments/release/deployment-branch-policies" \
       -f name=master -f type=branch >/dev/null
   fi
 
   # `gh` asks for the value, so it does not go into your shell history.
   echo "Paste the Sentry auth token."
-  gh secret set SENTRY_AUTH_TOKEN --env web --repo "$repo"
+  gh secret set SENTRY_AUTH_TOKEN --env release --repo "$repo"
 
   echo
   echo "Branches that can use the environment:"
-  gh api "repos/$repo/environments/web/deployment-branch-policies" --jq '.branch_policies[].name'
-  if [ "$(gh api "repos/$repo/environments/web" --jq .can_admins_bypass)" != false ]; then
-    echo "Open https://github.com/$repo/settings/environments, select web, and clear"
+  gh api "repos/$repo/environments/release/deployment-branch-policies" --jq '.branch_policies[].name'
+  if [ "$(gh api "repos/$repo/environments/release" --jq .can_admins_bypass)" != false ]; then
+    echo "Open https://github.com/$repo/settings/environments, select release, and clear"
     echo "'Allow administrators to bypass configured protection rules'."
   fi
-  # A run that names a missing environment creates it with no protection. So
-  # this script enables the workflow, after it sees the reviewer and the branch.
   local reviewers allowed
-  reviewers="$(gh api "repos/$repo/environments/web" --jq \
+  reviewers="$(gh api "repos/$repo/environments/release" --jq \
     '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer.id] | join(" ")')"
-  allowed="$(gh api "repos/$repo/environments/web/deployment-branch-policies" \
+  allowed="$(gh api "repos/$repo/environments/release/deployment-branch-policies" \
     --jq '[.branch_policies[].name] | join(" ")')"
   if [ "$reviewers" != "$reviewer_id" ] || [ "$allowed" != master ]; then
-    echo "The web environment is not protected. The workflow stays off." >&2
+    echo "The release environment is not protected. Do not start the workflow." >&2
     exit 1
   fi
-  if gh api -H 'Accept: application/vnd.github.raw+json' \
-    "repos/$repo/contents/.github/workflows/deploy-web.yml?ref=master" |
-    grep -q workload_identity_provider; then
-    gh workflow enable deploy-web.yml --repo "$repo"
-    echo "The deploy-web workflow is enabled."
-  else
-    echo "The new workflow is not on master. Merge it, then run this part again."
-  fi
+  echo "GitHub is ready."
 }
 
 case "${1:-}" in

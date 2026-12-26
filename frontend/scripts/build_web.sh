@@ -11,7 +11,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# .github/workflows/deploy-web.yml passes this option. Its build job has no
+# .github/workflows/release.yml passes this option. Its build job has no
 # token, and a later job uploads the source maps and then removes them. The
 # predeploy hook passes no option.
 keep_source_maps=""
