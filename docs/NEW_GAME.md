@@ -24,14 +24,21 @@ Do these steps one time, some days before kickoff:
    that your access works.
 5. Ask all scouts to update the app and to upload their reports.
 
-**Do not set `minSyncVersion` to `2`.** All 1.x.x apps must work together, and this
-stops 1.0.0. An app from before 1.2.0 stays usable, but it has only the 2026
-forms. At an event of the new season:
+### The 2027 FRC game needs 2.0.0
 
-- Its reports have no values for the new columns.
-- If it saves the first report of an event, the event gets the 2026 form for
-  everyone. So save the first report of each new event with an updated app. To
-  correct such an event, see "Problems".
+All 1.x.x apps must work together, so nothing may stop 1.0.0 during 1.x. But an app
+from before 1.2.0 has only the 2026 forms. If it saves the first report of a 2027
+event, that event gets the 2026 form for everyone. So the 2027 game comes with
+2.0.0. Do these steps in this order, before you publish the game:
+
+1. Release 2.0.0 on every platform. It does not need to contain the 2027 game.
+2. Ask all scouts, FRC and FTC, to upload their reports and to install it.
+3. Set `minSyncVersion` in `config/app` to `2`. This stops 1.0.0 and 1.1.0. It does
+   not stop 1.2.0, which can show the 2027 game. To stop all 1.x.x apps, release
+   2.0.0 with sync version 3, and set `3`.
+
+**Warning:** Step 3 stops FTC scouts too. The server refuses the reports that they
+saved offline on an old app, and those reports are lost. Do step 3 between events.
 
 ## Kickoff day
 
