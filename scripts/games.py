@@ -123,15 +123,17 @@ def publish(args):
     catalog = load()
     write(APP_FILE, app_file(catalog))
     text = read_live()
-    if text is not None and json.loads(text) == catalog.data:
+    problem = live = None
+    try:
+        live = games.published(text) if text is not None else None
+    except games.GameError as e:  # an edit by hand in the Firebase console
+        problem = e
+    if live and live.data == catalog.data:
         print('The apps use these games already. Nothing to do.')
         return
     describe(catalog)
-    try:
-        live = games.published(text) if text is not None else None
-    except games.GameError as e:
-        print(f'\nThe published games are not usable, and this replaces them: {e}')
-        live = None
+    if problem:
+        print(f'\nThe published games are not usable, and this replaces them: {problem}')
     danger = []
     for game_id, old in (live.games if live else {}).items():
         if game_id not in catalog.games:

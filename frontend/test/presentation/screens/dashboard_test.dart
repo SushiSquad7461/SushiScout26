@@ -318,7 +318,7 @@ void main() {
       expect(find.byType(GameForm), findsOneWidget);
       expect(
         tester.widget<GameForm>(find.byType(GameForm)).game.id,
-        'ftc-2026',
+        GameCatalog.bundled.current('FTC').id,
       );
     });
 

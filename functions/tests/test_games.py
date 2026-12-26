@@ -31,7 +31,8 @@ def with_starter():
     """The files, plus a new FRC game that is the current one."""
     data = copy.deepcopy(games.bundled().data)
     data['games'].append(starter())
-    data['current']['FRC'] = 'frc-2099'
+    # Both, so that a new game file does not change what the tests expect.
+    data['current'] = {'FRC': 'frc-2099', 'FTC': 'ftc-2026'}
     return data
 
 
@@ -219,9 +220,11 @@ class TestPublish(unittest.TestCase):
         self.assertEqual(self.writes, 0)
 
     def test_replaces_a_published_text_that_is_broken(self):
-        self.live = {'json': {'stringValue': '{"format": 1}'}}
-        self.run_script('publish', '--yes')
-        self.assertEqual(games.published(script.read_live()).data, self.catalog.data)
+        for broken in ('{"format": 1}', '[]', '{', ''):
+            with self.subTest(broken):
+                self.live = {'json': {'stringValue': broken}}
+                self.run_script('publish', '--yes')
+                self.assertEqual(games.published(script.read_live()).data, self.catalog.data)
 
 
 class TestNew(unittest.TestCase):

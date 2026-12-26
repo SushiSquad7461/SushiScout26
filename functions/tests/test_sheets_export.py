@@ -406,7 +406,8 @@ class TestQuotaCost(ExportTestCase):
     def test_a_tab_from_before_a_new_column_gets_that_column(self):
         """New rows once used the new layout under the old headers: "Robot
         Broke" stood under "Comments"."""
-        for own in ((), ('Our Pick', 'Rank')):
+        # A team can have its own column with the name of our new one.
+        for own in ((), ('Our Pick', 'Rank'), ('Our Pick', 'Trench Traverse')):
             with self.subTest(own=own):
                 self._old_tab(*own)
                 self.book.calls.clear()
@@ -416,10 +417,11 @@ class TestQuotaCost(ExportTestCase):
 
                 header, old, new = self.book.rows(TAB)
                 self.assertEqual(header, [*FRC_HEADERS, *own])
-                old, new = dict(zip(header, old)), dict(zip(header, new))
+                self.assertEqual(old[len(FRC_HEADERS):], [h.lower() for h in own])
+                n = len(FRC_HEADERS)
+                old, new = dict(zip(header[:n], old)), dict(zip(header[:n], new))
                 self.assertEqual([old[h] for h in ('Team #', 'Auto Fuel', 'Comments', *self.NEW)],
                                  [254, 1, 'fast', '', '', ''])
-                self.assertEqual([old[h] for h in own], [h.lower() for h in own])
                 self.assertEqual([new[h] for h in ('Team #', 'Auto Fuel', 'Comments', *self.NEW)],
                                  [118, 7, 'slow', 'No', 'Robot Broke', '1:05'])
 

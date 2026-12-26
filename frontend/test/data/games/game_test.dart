@@ -148,7 +148,10 @@ void main() {
 
     Map firstField(Map<String, dynamic> data) =>
         ((data['games'] as List)[0]['fields'] as List)[0] as Map;
-    expect(GameCatalog.parse(changed((_) {})).games, hasLength(2));
+    expect(
+      GameCatalog.parse(changed((_) {})).games.keys,
+      GameCatalog.bundled.games.keys,
+    );
     for (final text in [
       '',
       '{',

@@ -18,7 +18,8 @@ String publishedWithStarter() {
       .replaceFirst('"ID"', '"$starterId"')
       .replaceFirst('"PROGRAM"', '"FRC"');
   (data['games'] as List).add(jsonDecode(starter));
-  (data['current'] as Map)['FRC'] = starterId;
+  // Both, so that a new game file does not change what the tests expect.
+  data['current'] = {'FRC': starterId, 'FTC': 'ftc-2026'};
   return jsonEncode(data);
 }
 

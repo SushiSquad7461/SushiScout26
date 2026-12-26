@@ -304,6 +304,18 @@ class TestWhenATabIsFormatted(ExportTestCase):
         self.assertEqual(stats['formulas'], wanted)
         self.assertEqual(len(stats['charts']), 2)
 
+    def test_a_stats_tab_from_before_a_new_field_is_not_touched(self):
+        """Its titles are in other columns, so new formulas would be wrong."""
+        self.export(self.save())
+        stats = self.book.tabs[STATS]
+        stats['rows'][0].remove('Teleop fuel')
+        before = dict(stats['formulas'])
+        stats['formulas'][1] = before[1] = '#REF!'
+        del self.book.tabs[TAB]
+        self.cold_export()
+        self.assertEqual(stats['formulas'], before)
+        self.assertIn(STATS_KEY, self.book.tabs[TAB]['markers'])
+
     def test_a_failure_never_drops_the_row_and_is_tried_again(self):
         # The batches: create the tab, color it, add the stats tab, add its charts.
         for failing, colored, has_stats in ((2, False, True), (3, True, False), (4, True, True)):

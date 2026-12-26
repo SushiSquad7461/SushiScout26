@@ -458,6 +458,13 @@ def _stats_columns(tab: str, game: Game):
     return table, helpers, teams, charts
 
 
+def stats_titles(tab: str, game: Game) -> List[str]:
+    """The first row of the stats tab. It shows which layout the tab has."""
+    table, helpers, _, _ = _stats_columns(tab, game)
+    return ([column[0] for column in table] + [''] * (_first_helper(table) - len(table))
+            + [title for title, _ in helpers])
+
+
 def stats_formula_requests(sheet_id: int, tab: str, game: Game) -> List[Dict[str, Any]]:
     """Write the formulas. This also repairs a stats tab whose event tab was
     deleted and made again: its formulas then say #REF!."""
@@ -488,7 +495,7 @@ def stats_tab_requests(sheet_id: int, tab: str, game: Game,
     }
     if index is not None:
         properties['index'] = index
-    titles = [column[0] for column in table] + [''] * (first_helper - len(table)) + [title for title, _ in helpers]
+    titles = stats_titles(tab, game)
     requests = [
         {'addSheet': {'properties': properties}},
         {'updateCells': {

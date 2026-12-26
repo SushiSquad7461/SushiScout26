@@ -144,14 +144,21 @@ class FirestoreRepository implements ScoutingRepository {
     return snapshot.docs.map((doc) => MatchReport.fromFirestore(doc)).toList();
   }
 
+  /// [newEventGameId] is the game for the event, if this report creates it. It can
+  /// differ from the game of the report: a scout who opened the form offline can
+  /// have the form of last season, and the event must not keep that for everyone.
   @override
-  Future<void> createMatch(String eventId, MatchReport match) async {
+  Future<void> createMatch(
+    String eventId,
+    MatchReport match, {
+    String? newEventGameId,
+  }) async {
     _logger.d('Writing match to: matches/${match.id}');
 
     final programType = await _getOrCreateEvent(
       eventId,
       fallbackProgramType: match.programType,
-      gameId: match.gameId,
+      gameId: newEventGameId ?? match.gameId,
       teamId: teamId,
     );
 

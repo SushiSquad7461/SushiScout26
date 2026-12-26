@@ -107,6 +107,11 @@ test event:
 
 ## Problems
 
+- **An event has the wrong program.** In the Firebase console, change `programType`
+  and `gameId` of the event together. For example, use `FTC` and `ftc-2026`. With
+  only one of them changed, the event moves to another game next season.
+- **An event has the wrong game.** Change `gameId` of the event in the console. Then
+  delete its two tabs, and tap **backfill this event**.
 - **`gcloud` does not work.** Run `python scripts/games.py print`. In the Firebase
   console, open `config/games`. Paste the text into the field `json` as a string.
 - **A scout sees the old form.** The device had no connection after you published,

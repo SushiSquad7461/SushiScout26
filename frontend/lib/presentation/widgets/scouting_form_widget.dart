@@ -524,6 +524,8 @@ mixin DuplicateReportMixin<T extends ScoutingFormWidget> on ConsumerState<T> {
       // Riverpod pauses the dashboard's subscription while this form covers
       // it. Without this one, a report that arrives meanwhile stays unseen.
       ref.listenManual(matchesViewProvider, (_, _) {});
+      // The same for a game that is published meanwhile.
+      ref.listenManual(gameCatalogProvider, (_, _) {});
     }
   }
 
@@ -583,7 +585,14 @@ mixin DuplicateReportMixin<T extends ScoutingFormWidget> on ConsumerState<T> {
             _agreedToReplace.contains(_versionOf(match)))
           match.id,
     ];
-    await repository.createMatch(widget.eventId, report);
+    await repository.createMatch(
+      widget.eventId,
+      report,
+      newEventGameId: ref
+          .read(gameCatalogProvider)
+          .current(report.programType)
+          .id,
+    );
     for (final id in oldIds) {
       await repository.trashMatch(widget.eventId, id);
     }

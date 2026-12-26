@@ -109,11 +109,13 @@ def _missing_columns(current: List[Any], headers: List[str]) -> List[tuple]:
     wanted = [_plain(h) for h in headers]
     if plain[:4] != wanted[:4]:
         return []  # not our table
+    # To the right of our last column, the names are the team's own.
+    ours = len(plain) - plain[::-1].index(wanted[-1]) if wanted[-1] in plain else len(plain)
     missing, at = [], 0
     for index, name in enumerate(wanted):
         if at < len(plain) and plain[at] == name:
             at += 1
-        elif name not in plain[at:] and (at == len(plain) or plain[at] in wanted):
+        elif name not in plain[at:ours] and (at == len(plain) or plain[at] in wanted):
             missing.append((index, headers[index], at < len(plain)))
         else:
             return []
@@ -304,7 +306,22 @@ class SheetsService:
         stats = self._tab(sheets, sheet_style.stats_title(sheet_name))
         last = [sheet_style.marker(sheet_id, sheet_style.STATS_KEY)]
         # Without our marker on it, the team's own tab has this name.
-        if stats is None or sheet_style.STATS_TAB_KEY in _markers(stats):
+        ours = stats is None or sheet_style.STATS_TAB_KEY in _markers(stats)
+        if stats is not None and ours:
+            # A tab from before the game got a new field has other columns. The
+            # formulas would stand under the wrong titles, so leave it alone.
+            try:
+                result = self.service.spreadsheets().values().get(
+                    spreadsheetId=spreadsheet_id,
+                    range=_a1(sheet_style.stats_title(sheet_name), '1:1')).execute()
+            except Exception as e:
+                import logging
+                logging.warning(f"Could not check the stats of {sheet_name!r}: {e}")
+                self._try_later(spreadsheet_id, sheet_name, e)
+                return
+            titles = (result.get('values') or [[]])[0]
+            ours = titles == sheet_style.stats_titles(sheet_name, game)
+        if ours:
             if stats is None:
                 stats_id = _new_sheet_id()
                 index = event['properties'].get('index', 0) + 1 if event else None

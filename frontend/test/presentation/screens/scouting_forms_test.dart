@@ -206,8 +206,14 @@ class _TestRepository extends FirestoreRepository {
   }
 
   @override
-  Future<void> createMatch(String eventId, MatchReport match) =>
-      _save(match, () => super.createMatch(eventId, match));
+  Future<void> createMatch(
+    String eventId,
+    MatchReport match, {
+    String? newEventGameId,
+  }) => _save(
+    match,
+    () => super.createMatch(eventId, match, newEventGameId: newEventGameId),
+  );
 
   @override
   Future<void> updateMatch(String eventId, MatchReport match) =>
@@ -403,8 +409,12 @@ void _formTests(_Form form) {
       // from the report. A report with no program once made an FTC event FRC.
       final event = await driver.fake.collection('events').doc(_eventId).get();
       expect(event.data()!['programType'], form.program);
-      // The next scouts get the same form, and the sheet its columns.
-      expect(event.data()!['gameId'], form.gameId);
+      // The current game, also if this device opened the form of an older one.
+      // The next scouts get this form, and the sheet its columns.
+      expect(
+        event.data()!['gameId'],
+        catalogWithStarter.current(form.program).id,
+      );
     });
 
     testWidgets('"mark now" saves what the match clock of the program shows', (
@@ -1040,6 +1050,7 @@ class _FormDriver {
         overrides: [
           sharedPreferencesProvider.overrideWithValue(prefs),
           firestoreRepositoryProvider.overrideWithValue(repo),
+          gameCatalogProvider.overrideWithValue(catalogWithStarter),
         ],
         child: MaterialApp(
           // The real theme: a banner was once illegible only in this one.
@@ -1084,6 +1095,7 @@ class _FormDriver {
       ).updateOverrides([
         sharedPreferencesProvider.overrideWithValue(_prefs),
         firestoreRepositoryProvider.overrideWithValue(repository),
+        gameCatalogProvider.overrideWithValue(catalogWithStarter),
       ]);
 
   Future<void> goTo(String page) async {
