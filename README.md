@@ -57,7 +57,8 @@ has search, the trash, and export to CSV, Excel, or PDF.
 - **Google Sheet:** open **settings**, paste the sheet link under **sheets
   export**, and select **save**. If the app cannot open the sheet, share the
   sheet as Editor with the address in the error message. Use **backfill this
-  event** to export reports again.
+  event** to export reports again. Each event
+  gets a colored tab with its reports, and a stats tab that ranks the teams.
 - **Members:** open **settings** to remove a member or to change the invite code.
 - **Owner:** each team has one owner. Only the owner can change admins, transfer
   the team, or delete it.
