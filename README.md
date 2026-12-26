@@ -10,7 +10,7 @@ SushiScout is a scouting app for FRC and FTC robotics competitions. It is built 
 - **Offline-first.** The app works fully without internet access. It syncs when the connection returns.
 - **FRC and FTC support.** The app shows a different scouting form for each program.
 - **Team isolation.** The server enforces this rule: a team's events and matches stay private to that team. Two teams can scout the same competition at the same time and not see each other's data.
-- **Sheets export.** Each team can connect its own Google Sheet. Match data flows one way, from Firestore to that sheet, for analysis.
+- **Sheets export.** Each team can connect its own Google Sheet. Match data flows one way, from Firestore to that sheet, for analysis. Each event has a colored tab with its reports, and a stats tab that ranks the teams.
 
 ## Supported platforms
 

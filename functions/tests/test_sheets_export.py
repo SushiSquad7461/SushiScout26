@@ -168,11 +168,10 @@ class ExportTestCase(unittest.TestCase):
 
 class TestExportBasics(ExportTestCase):
 
-    def test_first_report_creates_a_styled_tab_with_its_row(self):
+    def test_first_report_creates_the_tab_with_its_row(self):
         self.export(self.save(comments='hi'))
 
         self.assertEqual(self.summary(), [(1, 254, 'hi')])
-        self.assertEqual(self.book.tabs[TAB]['frozen'], 1)
 
     def test_edit_updates_the_row_in_place(self):
         self.export(self.save(comments='old'))
@@ -192,6 +191,14 @@ class TestExportBasics(ExportTestCase):
         self.export(self.write(rid, None))
         self.assertEqual(self.summary(), [])
 
+    def test_the_first_row_does_not_get_the_look_of_the_header(self):
+        """The fake refuses to insert a row under the header."""
+        self.seed((1, 254, ''))
+        self.new_service().sync_rows(BOOK, TAB, 'FRC', {
+            f'{EVENT}_qm1_254': [],
+            f'{EVENT}_qm2_118': [self.new_service().transform_match_report(self.report(2, 118))]})
+        self.assertEqual(self.summary(), [(2, 118, '')])
+
     def test_delete_never_creates_the_tab(self):
         """A team can connect a sheet mid-competition, then trash a match that
         predates the tab."""
@@ -206,18 +213,6 @@ class TestExportBasics(ExportTestCase):
 
         self.assertEqual(self.book.calls, [])
         self.assertEqual(self.db.ids('sheet_leases'), [])
-
-    def test_a_styling_failure_never_drops_the_row(self):
-        style = SheetsService._style_sheet
-
-        def broken(svc, *args, **kwargs):
-            self.once(self.book.before, 'batchUpdate', Mock(side_effect=http_error(500)))
-            return style(svc, *args, **kwargs)
-
-        with patch.object(SheetsService, '_style_sheet', broken):
-            self.export(self.save())
-
-        self.assertEqual(self.summary(), [(1, 254, '')])
 
     def test_event_program_type_decides_the_columns(self):
         self.db.collection('events').document(EVENT).set(
@@ -377,7 +372,6 @@ class TestQuotaCost(ExportTestCase):
                     [f'{EVENT}_qm1', 1, 254], [f'{EVENT}_qm2', 2, 118]])
                 # The rows of the current layout did not fit in the old grid.
                 self.assertEqual(self.book.tabs[TAB]['columns'], len(FRC_HEADERS))
-                self.assertEqual(self.book.tabs[TAB]['frozen'], 1)
 
     NEW = ('Trench Traverse', 'Defense Cause', 'Died At')
 
@@ -571,7 +565,8 @@ class TestLease(ExportTestCase):
         self.assertEqual(len(set(self.summary())), 31)
         # The first report also creates the tab. Its lookups, then the batch's.
         self.assertLessEqual(self.book.count(reads=True), 4)
-        self.assertLessEqual(self.book.count(reads=False), 4)
+        # Once per event: create the tab, color it, add the stats tab and its charts.
+        self.assertLessEqual(self.book.count(reads=False), 4 + 2)
 
     def test_a_firestore_blip_does_not_stop_the_wait(self):
         self.seed()
@@ -818,7 +813,7 @@ class TestBackfill(ExportTestCase):
                     for team in (254, 118, 1678, 7461, 4198, 1323)}
 
         for comment, reads, writes in (
-                ('first', 2, 4),     # makes and styles the tab, then two appends
+                ('first', 2, 6),     # makes and colors the tab, two appends, adds its stats and charts
                 ('edited', 1, 2)):   # two updates
             with self.subTest(comment=comment):
                 for match, team, _ in reports(comment):

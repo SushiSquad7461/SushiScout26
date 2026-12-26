@@ -19,6 +19,8 @@ from google.api_core.exceptions import Aborted, AlreadyExists, FailedPreconditio
 from google.cloud.firestore import DELETE_FIELD, SERVER_TIMESTAMP, Increment
 from googleapiclient.errors import HttpError
 
+from services.sheet_style import STATS_KEY, STYLE_KEY
+
 
 def http_error(status, message='error', reason=None):
     """An HttpError with a body in the shape Google sends."""
@@ -294,7 +296,8 @@ READS = {'get', 'values.get'}
 _WITH_FIELDS = {'updateCells', 'updateSheetProperties', 'updateSpreadsheetProperties',
                 'updateDimensionProperties', 'repeatCell'}
 _WITHOUT_FIELDS = {'addSheet', 'deleteDimension', 'insertDimension', 'setBasicFilter', 'addBanding',
-                   'deleteBanding', 'addConditionalFormatRule'}
+                   'addConditionalFormatRule', 'deleteConditionalFormatRule', 'updateBorders',
+                   'addChart', 'createDeveloperMetadata'}
 
 
 class _Request:
@@ -347,11 +350,13 @@ class FakeSpreadsheet:
         self.lock = threading.RLock()
 
     # Test side.
-    def add_tab(self, title, rows=(), sheet_id=None, styled=True, columns=26):
+    def add_tab(self, title, rows=(), sheet_id=None, styled=True, columns=26, rules=()):
+        """A styled tab already has its colors and had its stats tab."""
         self.tabs[title] = {
             'id': sheet_id if sheet_id is not None else 100 + len(self.tabs),
             'rows': [list(r) for r in rows], 'columns': columns,
-            'frozen': 1 if styled else 0,
+            'markers': {STYLE_KEY: 1, STATS_KEY: 2} if styled else {},
+            'rules': list(rules), 'banding': [], 'filter': None, 'formulas': {}, 'charts': [],
         }
 
     def rows(self, title):
@@ -382,15 +387,22 @@ class FakeSpreadsheet:
             return {'properties': {'title': 'Scouting'}, 'sheets': [
                 {'properties': {
                     'title': title, 'sheetId': tab['id'],
-                    'gridProperties': {'columnCount': tab['columns'],
-                                       'frozenRowCount': tab['frozen']},
-                }} for title, tab in self.tabs.items()
+                    'index': index, 'gridProperties': {'columnCount': tab['columns']}},
+                 'developerMetadata': [{'metadataKey': key} for key in tab['markers']],
+                 'conditionalFormats': copy.deepcopy(tab['rules']),
+                 'charts': [{'chartId': i} for i, _ in enumerate(tab['charts'])],
+                 'bandedRanges': [{'bandedRangeId': 1} for _ in tab['banding']],
+                 **({'basicFilter': tab['filter']} if tab['filter'] else {}),
+                 } for index, (title, tab) in enumerate(self.tabs.items())
             ]}
         return _Request(self, 'get', fn)
 
     def batchUpdate(self, spreadsheetId, body):
         def fn():
             backup = copy.deepcopy(self.tabs)
+            kinds = {kind for r in body['requests'] for kind in r}
+            # Google drops the colors of a chart that has no numbers yet.
+            assert not {'addChart', 'addSheet'} <= kinds, 'add the charts in a later batch'
             try:
                 return {'replies': [self._apply(*next(iter(r.items())))
                                     for r in body['requests']]}
@@ -423,8 +435,36 @@ class FakeSpreadsheet:
             if tab.get('header_is_protected') and not request['start'].get('rowIndex', 0):
                 raise http_error(400, 'You are trying to edit a protected cell or object.')
             for i, row in enumerate(request['rows'], start=request['start'].get('rowIndex', 0)):
-                self._write(tab, i, [None] * left + [
-                    v['userEnteredValue']['stringValue'] for v in row['values']])
+                values = [v['userEnteredValue'] for v in row['values']]
+                for column, value in enumerate(values, start=left):
+                    if 'formulaValue' in value:
+                        tab['formulas'][column] = value['formulaValue']
+                self._write(tab, i, [None] * left + [v.get('stringValue') for v in values])
+        elif kind == 'repeatCell' and 'userEnteredValue' in request['cell']:
+            self._by_id(request['range']['sheetId'])['formulas'][
+                request['range']['startColumnIndex']] = request['cell']['userEnteredValue']['formulaValue']
+        elif kind == 'createDeveloperMetadata':
+            data = request['developerMetadata']
+            if any(data['metadataId'] in tab['markers'].values() for tab in self.tabs.values()):
+                raise http_error(400, 'Developer metadata with this ID already exists.')
+            self._by_id(data['location']['sheetId'])['markers'][data['metadataKey']] = data['metadataId']
+        elif kind == 'addConditionalFormatRule':
+            rules = self._by_id(request['rule']['ranges'][0]['sheetId'])['rules']
+            if request['index'] > len(rules):
+                raise http_error(400, 'No conditional format at this index.')
+            rules.insert(request['index'], request['rule'])
+        elif kind == 'deleteConditionalFormatRule':
+            del self._by_id(request['sheetId'])['rules'][request['index']]
+        elif kind == 'addBanding':
+            tab = self._by_id(request['bandedRange']['range']['sheetId'])
+            if tab['banding']:
+                raise http_error(400, 'You cannot add alternating background colors to a range that has them.')
+            tab['banding'].append(request['bandedRange'])
+        elif kind == 'setBasicFilter':
+            self._by_id(request['filter']['range']['sheetId'])['filter'] = request['filter']
+        elif kind == 'addChart':
+            anchor = request['chart']['position']['overlayPosition']['anchorCell']
+            self._by_id(anchor['sheetId'])['charts'].append(request['chart'])
         elif kind == 'insertDimension':
             span = request['range']
             assert span['dimension'] == 'COLUMNS'
@@ -442,7 +482,6 @@ class FakeSpreadsheet:
         elif kind == 'updateSheetProperties':
             grid = request['properties'].get('gridProperties', {})
             tab = self._by_id(request['properties']['sheetId'])
-            tab['frozen'] = grid.get('frozenRowCount', tab['frozen'])
             tab['columns'] = grid.get('columnCount', tab['columns'])
         return {}
 
@@ -499,11 +538,13 @@ class _Values:
                         lambda: {'valueRanges': [read.fn() for read in reads]})
 
     def append(self, spreadsheetId, range, valueInputOption, insertDataOption, body):
-        assert (valueInputOption, insertDataOption) == ('RAW', 'INSERT_ROWS')
+        assert valueInputOption == 'RAW'
 
         def fn():
             tab, _ = self.book._range(range)
             first = len(tab['rows'])
+            # Google gives an inserted row the look of the row above it.
+            assert insertDataOption == ('INSERT_ROWS' if first > 1 else 'OVERWRITE')
             for i, row in enumerate(body['values']):
                 self.book._write(tab, first + i, row)
             return {'updates': {'updatedRange': f"'x'!A{first + 1}:Y{first + 1}"}}
