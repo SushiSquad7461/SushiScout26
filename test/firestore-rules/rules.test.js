@@ -257,6 +257,7 @@ const everyDocument = {
   'teamSettings/teamA': { defaultEventCode: '2026casf' },
   'users/alice': { displayName: 'Alice' },
   'config/app': { minSyncVersion: 1 },
+  'config/games': { json: '{}' },
   'tba_cache/2026casf': { matches: [] },
   'ftc_cache/USCASF': { matches: [] },
   'schedules/2026casf_qm1': { matchNumber: 1 },
@@ -414,6 +415,7 @@ describe('a user profile belongs to one person', () => {
 describe('collections that only the server writes', () => {
   test.each([
     'config/app',
+    'config/games',
     'tba_cache/2026casf',
     'ftc_cache/USCASF',
     'schedules/2026casf_qm1',
@@ -885,9 +887,10 @@ describe('only a compatible app version can write reports and events', () => {
   });
 
   // The app shows UpdateRequiredScreen before the person picks a team.
-  test('every signed-in person can read config/app', async () => {
+  test('every signed-in person can read config/app and the games', async () => {
     await assertSucceeds(getDoc(doc(alice(), 'config/app')));
     await assertSucceeds(getDoc(doc(newcomer(), 'config/app')));
+    await assertSucceeds(getDoc(doc(alice(), 'config/games')));
   });
 
   // A report saved offline waits in the app. Firestore fills in syncedAt when

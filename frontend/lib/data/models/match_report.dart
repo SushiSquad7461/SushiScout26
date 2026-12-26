@@ -1,21 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
-// These read a stored value and never throw. One report that throws stops the
-// match list for the whole team. The app writes the right types, but an edit in
-// the Firebase console can store "12" for 12.
-
-num? _asNum(Object? value) {
-  final number = value is String ? num.tryParse(value) : value;
-  return number is num && number.isFinite ? number : null;
-}
-
-int? _asInt(Object? value) => _asNum(value)?.toInt();
-
-bool _asBool(Object? value) =>
-    value == true || (value is String && value.toLowerCase() == 'true');
-
-String? _asString(Object? value) =>
-    value is String || value is num || value is bool ? '$value' : null;
+import 'stored_values.dart';
 
 class MatchReport {
   final String id;
@@ -25,7 +10,7 @@ class MatchReport {
   final String alliance; // 'Red' or 'Blue'
   final String scouterName;
   final Map<String, dynamic>
-  gameData; // Includes robot_died, auto_fuel, teleop_fuel, etc.
+  gameData; // The fields of the game (data/games), and robot_died etc.
   final String comments;
   final DateTime createdAt;
   final bool isSynced;
@@ -34,47 +19,24 @@ class MatchReport {
   final String teamId;
   final String programType; // 'FRC' or 'FTC'
 
-  // Common
-  bool get robotDied => _asBool(gameData['robot_died']);
+  /// The game that the report was made with. Empty for a report from before
+  /// 1.1.0. Use `GameCatalog.ofReport` to read it.
+  final String gameId;
 
-  /// True for an FTC report. The key checks catch a report whose
+  // Common
+  bool get robotDied => asBool(gameData['robot_died']);
+
+  /// True for an FTC report with no [gameId]. The key checks catch a report whose
   /// programType was never set: `hive_tips_auto` marks a BIOBUZZ report,
   /// and `artifacts_auto` marks a legacy DECODE report still in Firestore.
   bool get isFtc =>
       programType == 'FTC' ||
       gameData.containsKey('hive_tips_auto') ||
       gameData.containsKey('artifacts_auto');
-  int? get diedAtSeconds => _asInt(gameData['died_at_seconds']);
-  String get diedReason => _asString(gameData['died_reason']) ?? '';
+  int? get diedAtSeconds => asInt(gameData['died_at_seconds']);
+  String get diedReason => asString(gameData['died_reason']) ?? '';
 
-  // FRC getters
-  int get autoFuel => _asInt(gameData['auto_fuel']) ?? 0;
-  bool get autoTowerL1 => _asBool(gameData['auto_tower_l1']);
-  int get teleopFuel => _asInt(gameData['teleop_fuel']) ?? 0;
-  int get teleopTowerLevel => _asInt(gameData['teleop_tower_level']) ?? 0;
-  int get defenseRating => _asInt(gameData['defense_rating']) ?? 0;
-  int get driverSkill => _asInt(gameData['driver_skill']) ?? 0;
-  int get drivetrainSpeed => _asInt(gameData['drivetrain_speed']) ?? 0;
-  int get intakeSpeed => _asInt(gameData['intake_speed']) ?? 0;
-  int get shooterSpeed => _asInt(gameData['shooter_speed']) ?? 0;
-  String? get defenseCause => _asString(gameData['defense_cause']);
-  bool get trenchTraverse => _asBool(gameData['trench_traverse']);
-  bool get bumpTraverse => _asBool(gameData['bump_traverse']);
-  bool get shootingRangeClose => _asBool(gameData['shooting_range_close']);
-  bool get shootingRangeMid => _asBool(gameData['shooting_range_mid']);
-  bool get shootingRangeFar => _asBool(gameData['shooting_range_far']);
-
-  // FTC getters (2026-27 BIOBUZZ)
-  bool get leave => _asBool(gameData['leave']);
-  int get hiveTipsAuto => _asInt(gameData['hive_tips_auto']) ?? 0;
-  int get hiveTipsTeleop => _asInt(gameData['hive_tips_teleop']) ?? 0;
-  bool get flowerScore => _asBool(gameData['flower_score']);
-  bool get flowerDescore => _asBool(gameData['flower_descore']);
-  bool get pollenShooter => _asBool(gameData['pollen_shooter']);
-  bool get nectarShooter => _asBool(gameData['nectar_shooter']);
-  bool get park => _asBool(gameData['park']);
-  double get driverQuality =>
-      _asNum(gameData['driver_quality'])?.toDouble() ?? 0;
+  String? get defenseCause => asString(gameData['defense_cause']);
 
   MatchReport({
     required this.id,
@@ -91,6 +53,7 @@ class MatchReport {
     this.eventId = '',
     this.teamId = '',
     this.programType = 'FRC',
+    this.gameId = '',
   });
 
   factory MatchReport.fromFirestore(DocumentSnapshot doc) {
@@ -99,21 +62,22 @@ class MatchReport {
     final createdAt = data['createdAt'];
     return MatchReport(
       id: doc.id,
-      matchId: _asString(data['matchId']) ?? '',
-      matchNumber: _asInt(data['matchNumber']) ?? 0,
-      teamNumber: _asInt(data['teamNumber']) ?? 0,
-      alliance: _asString(data['alliance']) ?? 'Red',
-      scouterName: _asString(data['scouterName']) ?? '',
+      matchId: asString(data['matchId']) ?? '',
+      matchNumber: asInt(data['matchNumber']) ?? 0,
+      teamNumber: asInt(data['teamNumber']) ?? 0,
+      alliance: asString(data['alliance']) ?? 'Red',
+      scouterName: asString(data['scouterName']) ?? '',
       gameData: gameData is Map<String, dynamic> ? gameData : {},
-      comments: _asString(data['comments']) ?? '',
+      comments: asString(data['comments']) ?? '',
       createdAt: createdAt is Timestamp
           ? createdAt.toDate()
           : DateTime.tryParse('$createdAt') ?? DateTime.now(),
       isSynced: !doc.metadata.hasPendingWrites,
-      isDeleted: _asBool(data['isDeleted']),
-      eventId: _asString(data['eventId']) ?? '',
-      teamId: _asString(data['teamId']) ?? '',
-      programType: _asString(data['programType']) ?? 'FRC',
+      isDeleted: asBool(data['isDeleted']),
+      eventId: asString(data['eventId']) ?? '',
+      teamId: asString(data['teamId']) ?? '',
+      programType: asString(data['programType']) ?? 'FRC',
+      gameId: asString(data['gameId']) ?? '',
     );
   }
 
@@ -131,6 +95,7 @@ class MatchReport {
       'eventId': eventId,
       'teamId': teamId,
       'programType': programType,
+      if (gameId.isNotEmpty) 'gameId': gameId,
     };
   }
 
@@ -149,6 +114,7 @@ class MatchReport {
     String? eventId,
     String? teamId,
     String? programType,
+    String? gameId,
   }) {
     return MatchReport(
       id: id ?? this.id,
@@ -165,7 +131,7 @@ class MatchReport {
       eventId: eventId ?? this.eventId,
       teamId: teamId ?? this.teamId,
       programType: programType ?? this.programType,
+      gameId: gameId ?? this.gameId,
     );
   }
-
 }

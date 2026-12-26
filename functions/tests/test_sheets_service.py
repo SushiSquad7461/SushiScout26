@@ -3,10 +3,8 @@ How rows get into a tab is in test_sheets_export.py, and the colors and the stat
 tab are in test_sheet_style.py."""
 
 import json
-import re
 import unittest
 from datetime import datetime
-from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 from google.auth.exceptions import RefreshError, TransportError
@@ -14,10 +12,14 @@ from googleapiclient.errors import HttpError
 
 import services.sheets_service as sheets_service
 from services.sheets_service import (
-    SheetsCredentialsError, SheetsService, get_sheets_service, FRC_HEADERS, FTC_HEADERS,
+    SheetsCredentialsError, SheetsService, get_sheets_service,
     ids_with_same_key, report_key, _a1, _cell, _rating, _row_keys)
+from services import games
 from services.sheet_style import col_letter
 from tests.fakes import http_error
+
+
+GAMES = {'FRC': games.bundled().games['frc-2026'], 'FTC': games.bundled().games['ftc-2026']}
 
 
 def _service():
@@ -114,15 +116,15 @@ class TestReportRow(unittest.TestCase):
 
     def cells(self, program, game_data, **fields):
         """The row as header -> cell."""
-        headers = _service().get_headers(program)
+        headers = GAMES[program].headers
         row = _service().transform_match_report(
-            {**self.REPORT, 'programType': program, 'gameData': game_data, **fields})
+            {**self.REPORT, 'programType': program, 'gameData': game_data, **fields}, GAMES[program])
         self.assertEqual(len(row), len(headers))
         return dict(zip(headers, row))
 
     def test_the_columns_and_their_order(self):
-        for headers, columns in ((FRC_HEADERS, self.FRC), (FTC_HEADERS, self.FTC)):
-            self.assertEqual(headers, [*self.FIRST_COLUMNS, *columns, 'Comments'])
+        for program, columns in (('FRC', self.FRC), ('FTC', self.FTC)):
+            self.assertEqual(GAMES[program].headers, [*self.FIRST_COLUMNS, *columns, 'Comments'])
 
     def test_each_game_field_changes_only_the_cell_under_its_header(self):
         for program, columns in (('FRC', self.FRC), ('FTC', self.FTC)):
@@ -143,19 +145,6 @@ class TestReportRow(unittest.TestCase):
                 with self.subTest(program=program, key=key):
                     self.assertEqual(self.cells(program, {}, **{key: value}),
                                      {**before, header: value})
-
-    def test_the_app_saves_the_fields_that_the_sheet_shows(self):
-        """Nothing else ties the two together. If the app renames a field, the
-        sheet shows 0, "No", or a blank cell for every report, with no error."""
-        screens = Path(__file__).parents[2] / 'frontend/lib/presentation/screens'
-        for form, columns in (('frc_rebuilt_form.dart', self.FRC),
-                              ('ftc_biobuzz_form.dart', self.FTC)):
-            with self.subTest(form=form):
-                source = (screens / form).read_text(encoding='utf-8')
-                game_data = re.search(r'get _gameData => \{(.*?)\};', source, re.DOTALL)
-                self.assertIsNotNone(game_data, 'the form changed, so find its fields again')
-                self.assertEqual(set(re.findall(r"^\s*'(\w+)':", game_data[1], re.MULTILINE)),
-                                 {key for key, *_ in columns.values()})
 
     def test_values_that_need_a_label(self):
         for header, key, labels in (

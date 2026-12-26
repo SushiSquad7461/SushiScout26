@@ -8,6 +8,10 @@ class Event {
   final DateTime startDate;
   final String teamId;
 
+  /// The game of the event's reports. Empty for an event from before 1.1.0. Use
+  /// `GameCatalog.ofEvent` to read it.
+  final String gameId;
+
   Event({
     required this.id,
     required this.name,
@@ -15,6 +19,7 @@ class Event {
     required this.tbaKey,
     required this.startDate,
     this.teamId = '',
+    this.gameId = '',
   });
 
   /// Strips the `{teamId}_` prefix from a composite event id (see CLAUDE.md's
@@ -43,6 +48,7 @@ class Event {
       tbaKey: data['tbaKey'] ?? '',
       startDate: (data['startDate'] as Timestamp?)?.toDate() ?? DateTime.now(),
       teamId: data['teamId'] ?? '',
+      gameId: data['gameId'] ?? '',
     );
   }
 
@@ -56,14 +62,15 @@ class Event {
           programType == other.programType &&
           tbaKey == other.tbaKey &&
           startDate == other.startDate &&
-          teamId == other.teamId;
+          teamId == other.teamId &&
+          gameId == other.gameId;
 
   @override
   int get hashCode =>
-      Object.hash(id, name, programType, tbaKey, startDate, teamId);
+      Object.hash(id, name, programType, tbaKey, startDate, teamId, gameId);
 
   @override
   String toString() =>
       'Event(id: $id, name: $name, programType: $programType, '
-      'tbaKey: $tbaKey, startDate: $startDate, teamId: $teamId)';
+      'tbaKey: $tbaKey, startDate: $startDate, teamId: $teamId, gameId: $gameId)';
 }

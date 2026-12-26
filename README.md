@@ -95,5 +95,6 @@ flutter run -d chrome    # or windows, or the id of an Android device
 More information:
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): setup, tests, and commit rules
+- [docs/NEW_GAME.md](docs/NEW_GAME.md): add the game of a new season
 - [docs/OPERATIONS.md](docs/OPERATIONS.md): releases, deploys, and crash reports
 - [CLAUDE.md](CLAUDE.md): detailed design rules and their reasons

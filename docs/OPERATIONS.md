@@ -1,5 +1,9 @@
 # Operations
 
+## New game
+
+Follow [NEW_GAME.md](NEW_GAME.md). It needs no release.
+
 ## Release Android and Windows
 
 1. Set the new version in `frontend/pubspec.yaml`, and merge it into `master`.

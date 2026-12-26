@@ -1,16 +1,19 @@
 import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:frontend/data/games/game.dart';
 import 'package:frontend/presentation/theme/app_theme.dart';
 import 'package:frontend/presentation/theme/team_brand.dart';
 import 'package:frontend/presentation/widgets/match_timer.dart';
+
+import '../support/games.dart';
 
 void main() {
   Future<void> pumpTimer(
     WidgetTester tester, {
     MatchTimerController? controller,
     ValueChanged<Color>? onPhaseChanged,
-    MatchTiming timing = MatchTiming.frc,
+    MatchTiming? timing,
     ThemeData? theme,
   }) => tester.pumpWidget(
     MaterialApp(
@@ -21,7 +24,7 @@ void main() {
           bottom: MatchTimer(
             controller: controller,
             onPhaseChanged: onPhaseChanged,
-            timing: timing,
+            timing: timing ?? frcGame.timing,
           ),
         ),
       ),
@@ -168,7 +171,7 @@ void main() {
       tester,
     ) async {
       final controller = MatchTimerController();
-      await pumpTimer(tester, controller: controller, timing: MatchTiming.ftc);
+      await pumpTimer(tester, controller: controller, timing: ftcGame.timing);
       expectTimer('2:30', 'pre-match');
 
       await tapPlay(tester);
@@ -191,7 +194,7 @@ void main() {
     });
 
     testWidgets('FTC timing: endgame starts with 20s left', (tester) async {
-      await pumpTimer(tester, timing: MatchTiming.ftc);
+      await pumpTimer(tester, timing: ftcGame.timing);
       await tapPlay(tester);
       await tester.pump(const Duration(seconds: 30 + 8 + 99));
       expectTimer('0:21', 'teleop');
@@ -200,8 +203,8 @@ void main() {
     });
 
     for (final (program, timing) in [
-      ('FRC', MatchTiming.frc),
-      ('FTC', MatchTiming.ftc),
+      ('FRC', frcGame.timing),
+      ('FTC', ftcGame.timing),
     ]) {
       testWidgets('$program: follows the field clock second by second', (
         tester,
@@ -452,7 +455,7 @@ void main() {
   group('MatchTiming', () {
     // Game manual 6.4: 20 s auto, a 3 s delay, then 2:20 of teleop.
     test('frc: 2:40 to 2:20 in auto, 2:20 in the transition, then teleop', () {
-      const frc = MatchTiming.frc;
+      final frc = frcGame.timing;
       expect(frc.totalSeconds, 163);
       expect(frc.clockSeconds(163), 160); // 2:40 at the start
       expect(frc.clockSeconds(144), 141); // last auto second
@@ -465,7 +468,7 @@ void main() {
     });
 
     test('ftc: 30s auto, 8s transition, 2:00 teleop', () {
-      const ftc = MatchTiming.ftc;
+      final ftc = ftcGame.timing;
       expect(ftc.totalSeconds, 158);
       expect(ftc.clockSeconds(158), 150); // 2:30 at the start
       expect(ftc.clockSeconds(129), 121); // last auto second

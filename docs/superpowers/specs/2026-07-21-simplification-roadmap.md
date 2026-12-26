@@ -172,7 +172,10 @@ own named test file — it had produced bugs three times before and produced non
 **What survived and is now tested** (25 repository tests where there were zero): `FirestoreRepository`,
 covering CRUD, team-scoped reads, trash lifecycle, and the empty-DB first-run path, via `fake_cloud_firestore`.
 
-## 7. Step 4 — Schema-driven scouting forms
+## 7. Step 4 — Schema-driven scouting forms — **DONE (2026-12-25)**
+
+Design: [`2026-12-25-game-definitions-design.md`](2026-12-25-game-definitions-design.md).
+The event picker and the split of `dashboard.dart` are not a part of it.
 
 **Why:** FRC/FTC games change **every year**, and the forms hardcode a field per game element
 (`_autoFuel`, `_trenchTraverse`, `_shootingRangeClose`…). Every season is a hand-rewrite of an

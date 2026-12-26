@@ -1,0 +1,36 @@
+{
+  "id": "frc-2026",
+  "program": "FRC",
+  "name": "REBUILT",
+  "timing": {"auto": 20, "transition": 3, "teleop": 140, "endgame": 30},
+  "summary": "auto {auto_fuel} · tele {teleop_fuel}",
+  "fields": [
+    {"key": "auto_fuel", "type": "counter", "page": "auto", "label": "Auto Fuel", "help": "Pieces scored during autonomous", "short": "Auto fuel", "points": 1, "part": "Auto (fuel + L1)", "steps": true},
+    {"key": "auto_tower_l1", "type": "bool", "page": "auto", "label": "L1 Hang", "help": "Robot achieved L1 hang", "column": "Auto L1 Hang", "short": "L1 hang", "points": 15, "part": "Auto (fuel + L1)"},
+
+    {"key": "teleop_fuel", "type": "counter", "page": "teleop", "label": "Teleop Fuel", "help": "Pieces scored during teleop", "short": "Teleop fuel", "points": 1, "steps": true},
+    {"key": "trench_traverse", "type": "bool", "page": "teleop", "group": "Mobility", "label": "Trench Traverse", "help": "Robot can traverse the trench", "short": "Trench"},
+    {"key": "bump_traverse", "type": "bool", "page": "teleop", "group": "Mobility", "label": "Bump Traverse", "help": "Robot can traverse the bump", "short": "Bump"},
+    {"key": "shooting_range_close", "type": "bool", "page": "teleop", "group": "Shooting Range", "label": "Close Range", "column": "Shooting Close", "short": "Close"},
+    {"key": "shooting_range_mid", "type": "bool", "page": "teleop", "group": "Shooting Range", "label": "Mid Range", "column": "Shooting Mid", "short": "Mid"},
+    {"key": "shooting_range_far", "type": "bool", "page": "teleop", "group": "Shooting Range", "label": "Far Range", "column": "Shooting Far", "short": "Far"},
+
+    {"key": "teleop_tower_level", "type": "select", "page": "endgame", "label": "Climb Result", "column": "Climb Level", "short": "Climb pts", "part": "Climb", "options": [
+      {"value": 0, "label": "No Climb", "points": 0},
+      {"value": 1, "label": "Level 1", "points": 10},
+      {"value": 2, "label": "Level 2", "points": 20},
+      {"value": 3, "label": "Level 3", "points": 30}
+    ]},
+
+    {"key": "defense_rating", "type": "rating", "page": "endgame", "group": "Qualitative Metrics", "label": "Defense Rating", "short": "Defense"},
+    {"key": "driver_skill", "type": "rating", "page": "endgame", "group": "Qualitative Metrics", "label": "Driver Skill", "short": "Driver"},
+    {"key": "drivetrain_speed", "type": "rating", "page": "endgame", "group": "Qualitative Metrics", "label": "Drivetrain Speed", "short": "Drive-train"},
+    {"key": "intake_speed", "type": "rating", "page": "endgame", "group": "Qualitative Metrics", "label": "Intake Speed", "short": "Intake"},
+    {"key": "shooter_speed", "type": "rating", "page": "endgame", "group": "Qualitative Metrics", "label": "Shooter Speed", "short": "Shooter"}
+  ],
+  "columnOrder": [
+    "auto_fuel", "auto_tower_l1", "teleop_fuel", "teleop_tower_level", "defense_rating", "driver_skill",
+    "robot_died", "trench_traverse", "bump_traverse", "shooting_range_close", "shooting_range_mid",
+    "shooting_range_far", "drivetrain_speed", "intake_speed", "shooter_speed"
+  ]
+}

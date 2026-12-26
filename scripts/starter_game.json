@@ -1,0 +1,27 @@
+{
+  "id": "ID",
+  "program": "PROGRAM",
+  "name": "NAME",
+  "timing": {"auto": 20, "transition": 3, "teleop": 140, "endgame": 30},
+  "summary": "auto {auto_scored} · tele {teleop_scored}",
+  "fields": [
+    {"key": "auto_leave", "type": "bool", "page": "auto", "label": "Leave", "help": "Robot left the starting line", "points": 3},
+    {"key": "auto_scored", "type": "counter", "page": "auto", "label": "Auto Scored", "help": "Pieces scored during autonomous", "points": 4},
+
+    {"key": "teleop_scored", "type": "counter", "page": "teleop", "label": "Teleop Scored", "help": "Pieces scored during teleop", "points": 2, "steps": true},
+    {"key": "teleop_missed", "type": "counter", "page": "teleop", "label": "Teleop Missed", "help": "Shots that missed"},
+    {"key": "ground_intake", "type": "bool", "page": "teleop", "group": "Capabilities", "label": "Ground Intake", "help": "Robot takes pieces from the floor", "short": "Ground"},
+    {"key": "station_intake", "type": "bool", "page": "teleop", "group": "Capabilities", "label": "Station Intake", "help": "Robot takes pieces from the human player", "short": "Station"},
+
+    {"key": "endgame_result", "type": "select", "page": "endgame", "label": "Endgame", "options": [
+      {"value": 0, "label": "None", "points": 0},
+      {"value": 1, "label": "Park", "points": 2},
+      {"value": 2, "label": "Climb", "points": 12}
+    ]},
+
+    {"key": "defense_rating", "type": "rating", "page": "endgame", "group": "Qualitative Metrics", "label": "Defense Rating", "short": "Defense"},
+    {"key": "driver_skill", "type": "rating", "page": "endgame", "group": "Qualitative Metrics", "label": "Driver Skill", "short": "Driver"},
+    {"key": "drivetrain_speed", "type": "rating", "page": "endgame", "group": "Qualitative Metrics", "label": "Drivetrain Speed", "short": "Drive-train"},
+    {"key": "intake_speed", "type": "rating", "page": "endgame", "group": "Qualitative Metrics", "label": "Intake Speed", "short": "Intake"}
+  ]
+}

@@ -151,6 +151,7 @@ class FirestoreRepository implements ScoutingRepository {
     final programType = await _getOrCreateEvent(
       eventId,
       fallbackProgramType: match.programType,
+      gameId: match.gameId,
       teamId: teamId,
     );
 
@@ -211,6 +212,7 @@ class FirestoreRepository implements ScoutingRepository {
   Future<String> _getOrCreateEvent(
     String eventId, {
     String fallbackProgramType = 'FRC',
+    String gameId = '',
     String? teamId,
   }) async {
     final eventDoc = _firestore.collection('events').doc(eventId);
@@ -265,6 +267,9 @@ class FirestoreRepository implements ScoutingRepository {
       () => eventDoc.set({
         'name': rawCode,
         'programType': fallbackProgramType,
+        // Decides the columns of the event's sheet, and the form of the next
+        // scouts.
+        if (gameId.isNotEmpty) 'gameId': gameId,
         'tbaKey': rawCode,
         'startDate': Timestamp.fromDate(DateTime.now()),
         'createdAt': Timestamp.fromDate(DateTime.now()),
@@ -283,6 +288,7 @@ class FirestoreRepository implements ScoutingRepository {
     final programType = await _getOrCreateEvent(
       eventId,
       fallbackProgramType: match.programType,
+      gameId: match.gameId,
       teamId: teamId,
     );
 

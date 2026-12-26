@@ -16,10 +16,8 @@ or any "why is this so complex" work, read
 [`docs/superpowers/specs/2026-07-21-simplification-roadmap.md`](docs/superpowers/specs/2026-07-21-simplification-roadmap.md).**
 That document holds the audit evidence, the requirements the user already
 decided, FRC prior-art research, and the scope of the remaining steps.
-Step 1 (team isolation), Step 2 (Sheets one-way export), and Step 3
-(collapse to a single offline store) are shipped on `master`. Step 4
-(schema-driven forms) has not started. It still needs its own brainstorm,
-spec, and plan.
+All four steps are done: team isolation, the one-way Sheets export, the single
+offline store, and the game files (Step 4).
 
 ## Documentation Style
 
@@ -83,10 +81,32 @@ match list and the connection-status widgets share this subscription.
   `eventId` field (this collection was recently refactored out of a
   subcollection)
 - `tba_cache` — cached Blue Alliance API responses, with a 24-hour TTL
+- `config/games` — the published games, as one JSON string (see "Games").
 - `config/app` — one document. `minSyncVersion` is the oldest sync version
   that can write. If the document does not exist, the minimum is 1.
 - `sheet_leases` — server-only locks for the Sheets export. No rule names
   this collection, so clients cannot read it or write it.
+
+### Games
+
+**No code knows a game.** One JSON file in `functions/games` describes each game.
+The form (`GameForm`), the details screen, the exports, the sheet, and the stats
+tab read it. For a new game, follow [`docs/NEW_GAME.md`](docs/NEW_GAME.md). Keep
+these rules:
+
+- After a change in `functions/games`, run `python scripts/games.py check`. It
+  writes `bundled_games.g.dart`. A test fails if the two differ.
+- `config/games` in Firestore holds the published copy. It wins over the files,
+  in the app and in the export. A merge does not publish a game.
+- `gameId` on an event decides its sheet columns. `gameId` on a report decides its
+  form. Without a `gameId`, the legacy game applies. Do not change `legacy` in
+  `catalog.json`.
+- `GameCatalog.ofEvent` and `Catalog.resolve` in `functions/services/games.py`
+  must follow the same rules.
+- `functions/services/games.py` and `sheet_style.py` use only the standard library,
+  because `scripts/games.py` runs without the venv.
+- For a new kind of control, change `games.py`, `game.dart`, and `GameForm`. An old
+  app cannot read it, so increase `FORMAT` and raise the sync version.
 
 ### Auth & Team Isolation
 
@@ -277,14 +297,14 @@ match list and the connection-status widgets share this subscription.
   `fetch_ftc_schedule` were not deployed on 2026-12-22, and the app does
   not call them.
 - `functions/services/sheets_service.py` — a wrapper around the Google
-  Sheets API. It uses a different column schema for FRC and for FTC.
+  Sheets API. The columns come from the game of the event.
   This wrapper only exports data one way. It keeps no row-tracking
   collection. Use `sync_rows` for every row change.
-- **Put a new sheet column in front of "Comments".** `sync_rows` inserts the
+- **"Comments" is always the last sheet column.** `sync_rows` inserts the
   missing columns into a tab that already exists. After "Comments", it cannot
   tell a new column from a column that the team added. Run a backfill after a
-  release that adds a column. Add the column to `_COLUMNS` in
-  `sheet_style.py` too.
+  game gets a new field. `sync_rows` cannot rename, move, or remove a column, so
+  `scripts/games.py publish` refuses such a change.
 - `functions/services/sheet_style.py` — the colors of an event tab, and its
   stats tab (`<event> Stats`). Keep these rules:
   - It builds requests only. `SheetsService._decorate` sends them once per
@@ -301,7 +321,7 @@ match list and the connection-status widgets share this subscription.
   - A rating of 0 means "not rated". It is grey, and no average counts it.
   - In formulas, reference whole columns, and use `;` between arguments. The
     top of the file gives the reasons.
-  - The point values are in `_stats_columns`. Check them for each new game.
+  - The point values come from the game file.
   - A change of the colors does not reach a tab that has the marker. It needs a
     new marker, and code that deletes our old rules.
   - `docs/superpowers/specs/2026-12-25-sheet-stats-ideas.md` describes two more
@@ -328,7 +348,7 @@ or fewer.
 - Firestore persistence is on, with an unlimited cache. It is the
   **only** offline store — this project has no Drift and no SQLite.
 - The `gameData` field on `MatchReport` is a flexible
-  `Map<String, dynamic>`. Its shape varies by program type (FRC or FTC).
+  `Map<String, dynamic>`. Its keys come from the game file.
 - **Connection status comes from Firestore's snapshot metadata**
   (`isFromCache`, `hasPendingWrites`), never from `connectivity_plus`
   (removed from this project). Link-layer state reports "wifi" even on a
@@ -372,8 +392,8 @@ or fewer.
 - A Riverpod provider that must react to state changes needs
   `overrideWith((ref) =>)`. Do not use `overrideWithValue()` for this
   case.
-- **`MatchTiming` holds the match lengths from the game manual.** Check them
-  for each new game. Before 1.0.0, the FRC values were wrong
+- **`timing` in the game file holds the match lengths from the game manual.** Check
+  them for each new game. Before 1.0.0, the FRC values were wrong
   (15 s and 2:15, not 20 s and 2:20), so a "died at" time was 10 s off.
 - **Sentry reports must hold no personal data and no scouting data.** This
   rule applies to the app and to the functions:
@@ -392,7 +412,7 @@ or fewer.
     function. `tests/test_monitoring.py` fails without it.
 - **Only a compatible app version can sync.** `syncVersion` in
   `lib/core/sync_version.dart` is not the app version. 1.0.0 is sync
-  version 1, and older apps have none. Do not remove these parts:
+  version 1, 1.1.0 is 2, and older apps have none. Do not remove these parts:
   - Each match and event write carries `syncStamp()`: `syncVersion`, and
     `syncedAt` as a server timestamp. The rules refuse a write without
     them. `syncedAt` must equal `request.time`, because a merge write from
@@ -545,13 +565,13 @@ or fewer.
 ## Testing
 
 - Run `flutter test` from `frontend/` to run the full Dart suite
-  (currently 882 tests). The repository tests use `fake_cloud_firestore`.
+  (currently 941 tests). The repository tests use `fake_cloud_firestore`.
 - `flutter test` skips `test/core/web_error_text_web_test.dart`, because it
   needs a browser. CI runs it. To run it yourself, use this command from
   `frontend/`: `dart run test:test -p chrome
   test/core/web_error_text_web_test.dart`.
 - Run `./venv/bin/python -m pytest tests/` from `functions/` to run the
-  Python suite (currently 310 tests). Twenty-four of these tests need the
+  Python suite (currently 330 tests). Twenty-four of these tests need the
   Firestore emulator, and pytest skips them without it. They make calls
   overlap, which the in-memory fakes cannot do. CI runs them in the
   `firestore-rules-test` job. After you change a membership callable or the
@@ -561,7 +581,7 @@ or fewer.
   tests/test_sheet_lease_emulator.py"`.
 - The Firestore emulator needs JDK 21 or later. If it does not start, check
   `java -version` and set `JAVA_HOME`.
-- The Firestore rules have an automated isolation suite (108 tests). Run
+- The Firestore rules have an automated isolation suite (111 tests). Run
   it with `firebase emulators:exec --only firestore "cd
   test/firestore-rules && ./node_modules/.bin/jest --runInBand"`, from
   the repo root. Do not run `npm test` inside `emulators:exec` — that

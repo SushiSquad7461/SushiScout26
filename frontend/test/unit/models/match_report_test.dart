@@ -3,65 +3,6 @@ import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:frontend/data/models/match_report.dart';
 
-/// Every number, yes/no value and text that a form stores in gameData.
-const _countKeys = [
-  'auto_fuel',
-  'teleop_fuel',
-  'teleop_tower_level',
-  'defense_rating',
-  'driver_skill',
-  'drivetrain_speed',
-  'intake_speed',
-  'shooter_speed',
-  'hive_tips_auto',
-  'hive_tips_teleop',
-  'driver_quality',
-];
-List<num> _counts(MatchReport r) => [
-  r.autoFuel,
-  r.teleopFuel,
-  r.teleopTowerLevel,
-  r.defenseRating,
-  r.driverSkill,
-  r.drivetrainSpeed,
-  r.intakeSpeed,
-  r.shooterSpeed,
-  r.hiveTipsAuto,
-  r.hiveTipsTeleop,
-  r.driverQuality,
-];
-
-const _flagKeys = [
-  'robot_died',
-  'auto_tower_l1',
-  'trench_traverse',
-  'bump_traverse',
-  'shooting_range_close',
-  'shooting_range_mid',
-  'shooting_range_far',
-  'leave',
-  'flower_score',
-  'flower_descore',
-  'pollen_shooter',
-  'nectar_shooter',
-  'park',
-];
-List<bool> _flags(MatchReport r) => [
-  r.robotDied,
-  r.autoTowerL1,
-  r.trenchTraverse,
-  r.bumpTraverse,
-  r.shootingRangeClose,
-  r.shootingRangeMid,
-  r.shootingRangeFar,
-  r.leave,
-  r.flowerScore,
-  r.flowerDescore,
-  r.pollenShooter,
-  r.nectarShooter,
-  r.park,
-];
-
 MatchReport _withGameData(Map<String, dynamic> gameData) => MatchReport(
   id: 'm1',
   matchId: 'qm1',
@@ -104,6 +45,7 @@ void main() {
           eventId: 'teamA_2026casj',
           teamId: 'teamA',
           programType: 'FTC',
+          gameId: 'ftc-2026',
         );
         await doc.set(report.toFirestore());
         final stored = await doc.get();
@@ -122,6 +64,7 @@ void main() {
           'eventId': 'teamA_2026casj',
           'teamId': 'teamA',
           'programType': 'FTC',
+          'gameId': 'ftc-2026',
         });
         final read = MatchReport.fromFirestore(stored);
         expect(read.id, report.id);
@@ -142,6 +85,9 @@ void main() {
         expect(read.robotDied, isFalse);
         expect(read.isDeleted, isFalse);
         expect(read.programType, 'FRC');
+        expect(read.gameId, '');
+        // The rules and the export see no new field on an old report.
+        expect(read.toFirestore(), isNot(contains('gameId')));
       });
 
       // The app never writes a wrong type, but an edit in the Firebase console
@@ -193,8 +139,7 @@ void main() {
       ]) {
         final report = _withGameData({
           for (final key in [
-            ..._countKeys,
-            ..._flagKeys,
+            'robot_died',
             'died_at_seconds',
             'died_reason',
             'defense_cause',
@@ -202,8 +147,7 @@ void main() {
             key: stored,
         });
 
-        expect(_counts(report), everyElement(count), reason: '$stored');
-        expect(_flags(report), everyElement(flag), reason: '$stored');
+        expect(report.robotDied, flag, reason: '$stored');
         expect(report.diedAtSeconds ?? 0, count, reason: '$stored');
         expect(report.diedReason, stored is List ? '' : '$stored');
         expect(report.defenseCause, stored is List ? isNull : '$stored');
@@ -258,47 +202,7 @@ void main() {
       },
     );
 
-    test(
-      'subsystem speed and defense-cause getters default when absent, read back when present',
-      () {
-        final defaults = MatchReport(
-          id: 'm3',
-          matchId: 'qm3',
-          matchNumber: 3,
-          teamNumber: 3,
-          alliance: 'Red',
-          scouterName: 'Scouter',
-          gameData: const {},
-          createdAt: DateTime.now(),
-        );
-        expect(defaults.drivetrainSpeed, 0);
-        expect(defaults.intakeSpeed, 0);
-        expect(defaults.shooterSpeed, 0);
-        expect(defaults.defenseCause, isNull);
-
-        final populated = MatchReport(
-          id: 'm4',
-          matchId: 'qm4',
-          matchNumber: 4,
-          teamNumber: 4,
-          alliance: 'Blue',
-          scouterName: 'Scouter',
-          gameData: const {
-            'drivetrain_speed': 4,
-            'intake_speed': 3,
-            'shooter_speed': 5,
-            'defense_cause': 'strategic',
-          },
-          createdAt: DateTime.now(),
-        );
-        expect(populated.drivetrainSpeed, 4);
-        expect(populated.intakeSpeed, 3);
-        expect(populated.shooterSpeed, 5);
-        expect(populated.defenseCause, 'strategic');
-      },
-    );
-
-    group('FTC BIOBUZZ', () {
+    group('isFtc', () {
       MatchReport build(
         Map<String, dynamic> gameData, {
         String programType = 'FRC',
@@ -313,45 +217,6 @@ void main() {
         createdAt: DateTime(2026, 11, 1),
         programType: programType,
       );
-
-      test('getters read every BIOBUZZ key', () {
-        final r = build({
-          'leave': true,
-          'hive_tips_auto': 2,
-          'hive_tips_teleop': 4,
-          'flower_score': true,
-          'flower_descore': true,
-          'pollen_shooter': true,
-          'nectar_shooter': true,
-          'park': true,
-          'driver_quality': 3,
-        });
-        expect(r.leave, isTrue);
-        expect(r.hiveTipsAuto, 2);
-        expect(r.hiveTipsTeleop, 4);
-        expect(r.flowerScore, isTrue);
-        expect(r.flowerDescore, isTrue);
-        expect(r.pollenShooter, isTrue);
-        expect(r.nectarShooter, isTrue);
-        expect(r.park, isTrue);
-        expect(r.driverQuality, 3.0);
-      });
-
-      test('getters default when keys are missing', () {
-        final r = build({});
-        expect(r.hiveTipsAuto, 0);
-        expect(r.hiveTipsTeleop, 0);
-        expect(r.flowerScore, isFalse);
-        expect(r.flowerDescore, isFalse);
-        expect(r.pollenShooter, isFalse);
-        expect(r.nectarShooter, isFalse);
-        expect(r.park, isFalse);
-      });
-
-      test('a num stored as a double still reads as an int count', () {
-        expect(build({'hive_tips_auto': 2.0}).hiveTipsAuto, 2);
-        expect(build({'hive_tips_teleop': 4.0}).hiveTipsTeleop, 4);
-      });
 
       test('isFtc is true for a hive_tips_auto map', () {
         expect(build({'hive_tips_auto': 1}).isFtc, isTrue);

@@ -195,6 +195,7 @@ sushiscout26/
 │   │   ├── core/            # Auth, errors, Result type, utilities
 │   │   ├── data/
 │   │   │   ├── local/       # Local preferences (no local database)
+│   │   │   ├── games/       # The game files, as the app reads them
 │   │   │   ├── models/      # Event, MatchReport, Team, UserProfile
 │   │   │   ├── repositories/ # Firestore, Auth, Team, Scouting repos
 │   │   │   └── services/    # Schedule service, export service
@@ -202,7 +203,6 @@ sushiscout26/
 │   │   │   ├── providers/   # Riverpod providers (auth, settings)
 │   │   │   ├── screens/     # Dashboard, auth, scouting forms
 │   │   │   ├── widgets/     # Reusable components
-│   │   │   ├── factories/   # Form factory (FRC vs FTC)
 │   │   │   └── theme/       # App theme
 │   │   └── main.dart
 │   └── test/
@@ -210,6 +210,7 @@ sushiscout26/
 │   ├── main.py              # Firestore triggers, callable functions
 │   ├── tba_sync.py          # FRC schedule fetching (TBA API)
 │   ├── ftc_api.py           # FTC schedule fetching (FIRST Events API)
+│   ├── games/               # One file for each game (docs/NEW_GAME.md)
 │   ├── services/
 │   │   └── sheets_service.py  # Google Sheets API wrapper (one-way export)
 │   └── tests/

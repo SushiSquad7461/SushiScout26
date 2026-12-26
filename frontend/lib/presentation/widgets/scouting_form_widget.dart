@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../data/games/game.dart';
 import '../../data/models/event.dart';
 import '../../data/models/match_report.dart';
 import '../../data/repositories/firestore_repository.dart';
@@ -11,9 +12,8 @@ import 'color_bar.dart';
 import 'connection_status.dart';
 import 'match_timer.dart';
 
-/// Fixed width for both sides of a wizard's bottom bar. Both
-/// [FrcRebuiltForm] and [FtcBioBuzzForm] wrap their back-button slot and
-/// their [ScoutingWizardNextButton] in a [ScoutingWizardBottomSlot] of this
+/// Fixed width for both sides of the wizard's bottom bar. The form wraps its
+/// back-button slot and its [ScoutingWizardNextButton] in a [ScoutingWizardBottomSlot] of this
 /// width, so [ScoutingWizardPageIndicator] sits at the true center of the
 /// bar. Before this constant existed, the back slot was a bare
 /// `SizedBox(width: 100)` while the next/submit button sized itself to its
@@ -632,19 +632,22 @@ class ScoutingFormBrandBand extends StatelessWidget
   final MatchTimerController timerController;
   final ValueChanged<Color>? onPhaseChanged;
 
-  /// The phase lengths the timer runs. Defaults to FRC.
+  /// The phase lengths the timer runs.
   final MatchTiming timing;
 
   const ScoutingFormBrandBand({
     super.key,
     required this.timerController,
     this.onPhaseChanged,
-    this.timing = MatchTiming.frc,
+    required this.timing,
   });
 
   @override
   Size get preferredSize => Size.fromHeight(
-    MatchTimer(controller: timerController).preferredSize.height +
+    MatchTimer(
+          controller: timerController,
+          timing: timing,
+        ).preferredSize.height +
         AppTheme.colorBarThickness,
   );
 

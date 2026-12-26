@@ -3,6 +3,7 @@ the retry rules. The membership callables are in test_membership_callables.py,
 and what the export writes is in test_sheets_export.py."""
 
 import copy
+import json
 import ssl
 import unittest
 from unittest.mock import Mock, patch
@@ -18,7 +19,9 @@ from tests.fakes import FakeFirestore, http_error, transactional
 with patch('firebase_admin.initialize_app'):
     import main  # noqa: E402
 
+from services.games import GameError  # noqa: E402
 from services.sheets_service import SheetsCredentialsError  # noqa: E402
+from tests.test_games import with_starter  # noqa: E402
 
 
 class TestIsTeamMember(unittest.TestCase):
@@ -47,6 +50,7 @@ class TestLookups(unittest.TestCase):
         self.db = FakeFirestore({
             'events/ftc': {'programType': 'FTC', 'teamId': 't1'},
             'events/bare': {},
+            'events/new': {'programType': 'FRC', 'gameId': 'frc-2099'},
             'teamSettings/t1': {'googleSheetId': 'sheet-abc', 'defaultEventCode': 'waore'},
             'teamSettings/t2': {'defaultEventCode': 'waore'},
         })
@@ -62,7 +66,29 @@ class TestLookups(unittest.TestCase):
                 ('bare', {'programType': 'FTC'}, 'FTC'), ('none', {'programType': 'FTC'}, 'FTC'),
                 ('none', {}, 'FRC'), ('none', None, 'FRC')):
             with self.subTest(event=event, report=report):
-                self.assertEqual(main._resolve_event_program_type(event, report), expected)
+                self.assertEqual(main._resolve_game(event, report).program, expected)
+
+    def test_the_event_decides_the_game(self):
+        """All rows of a tab need one layout. An event from before the game files
+        keeps the layout of its season."""
+        self.db.docs['config/games'] = {'json': json.dumps(with_starter())}
+        for event, report, expected in (
+                ('new', {'gameId': 'frc-2026'}, 'frc-2099'), ('ftc', {'gameId': 'frc-2099'}, 'ftc-2026'),
+                ('none', {'gameId': 'frc-2099'}, 'frc-2099'), ('none', {}, 'frc-2026')):
+            with self.subTest(event=event, report=report):
+                self.assertEqual(main._resolve_game(event, report).id, expected)
+
+    def test_a_game_that_is_not_published_is_an_error(self):
+        """Not the columns of another game: the numbers would look right."""
+        with self.assertRaises(GameError):
+            main._resolve_game('new')
+
+    def test_a_published_text_that_is_broken_does_not_stop_the_export(self):
+        for text in ('{', None, '{"format": 99}'):
+            self.db.docs['config/games'] = {'json': text}
+            with patch.object(main.logger, 'error') as log, patch('main.monitoring.report'):
+                self.assertEqual(main._resolve_game('ftc').id, 'ftc-2026')
+            log.assert_called_once()
 
     def test_the_report_names_its_team_and_the_event_is_the_fallback(self):
         for event, report, expected in (
