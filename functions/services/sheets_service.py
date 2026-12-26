@@ -13,6 +13,7 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 from services import sheet_style
+from services.games import DEFENSE_CAUSE_LABELS, Game, rating as _rating
 
 SCOPES = ['https://www.googleapis.com/auth/spreadsheets']
 
@@ -25,68 +26,6 @@ class SheetsCredentialsError(Exception):
     a credentials failure is the operator's. Conflating them tells the
     admin to re-share a sheet they already shared correctly."""
 
-# Put a new column in front of "Comments", in both lists. After it, a column that
-# a team added on the right looks the same as a renamed one (_missing_columns),
-# and our values would replace theirs. Add the column to sheet_style._COLUMNS too.
-
-# Column headers for FRC match reports
-FRC_HEADERS = [
-    "Timestamp",
-    "Match ID",
-    "Match #",
-    "Team #",
-    "Alliance",
-    "Scouter",
-    "Auto Fuel",
-    "Auto L1 Hang",
-    "Teleop Fuel",
-    "Climb Level",
-    "Defense Rating (/5)",
-    "Driver Skill (/5)",
-    "Robot Died",
-    "Trench Traverse",
-    "Bump Traverse",
-    "Shooting Close",
-    "Shooting Mid",
-    "Shooting Far",
-    "Drivetrain Speed (/5)",
-    "Intake Speed (/5)",
-    "Shooter Speed (/5)",
-    "Defense Cause",
-    "Died At",
-    "Died Reason",
-    "Comments"
-]
-
-# Column headers for FTC match reports
-FTC_HEADERS = [
-    "Timestamp",
-    "Match ID",
-    "Match #",
-    "Team #",
-    "Alliance",
-    "Scouter",
-    "Leave",
-    "Auto Hive Tips",
-    "Teleop Hive Tips",
-    "Flower Score",
-    "Flower Descore",
-    "Pollen Shooter",
-    "Nectar Shooter",
-    "Park",
-    "Driver Quality (/5)",
-    "Robot Died",
-    "Defense Rating (/5)",
-    "Drivetrain Speed (/5)",
-    "Intake Speed (/5)",
-    "Shooter Speed (/5)",
-    "Defense Cause",
-    "Died At",
-    "Died Reason",
-    "Comments"
-]
-
-DEFENSE_CAUSE_LABELS = {'broke': 'Robot Broke', 'strategic': 'Strategic'}
 
 # Google recommends a payload of 2 MB at most.
 _ROWS_PER_CALL = 500
@@ -170,11 +109,13 @@ def _missing_columns(current: List[Any], headers: List[str]) -> List[tuple]:
     wanted = [_plain(h) for h in headers]
     if plain[:4] != wanted[:4]:
         return []  # not our table
+    # To the right of our last column, the names are the team's own.
+    ours = len(plain) - plain[::-1].index(wanted[-1]) if wanted[-1] in plain else len(plain)
     missing, at = [], 0
     for index, name in enumerate(wanted):
         if at < len(plain) and plain[at] == name:
             at += 1
-        elif name not in plain[at:] and (at == len(plain) or plain[at] in wanted):
+        elif name not in plain[at:ours] and (at == len(plain) or plain[at] in wanted):
             missing.append((index, headers[index], at < len(plain)))
         else:
             return []
@@ -194,21 +135,6 @@ def is_rate_limit(error: HttpError) -> bool:
     """True for a quota error. Some Google APIs send it as 403, not 429."""
     return error.resp.status == 429 or (
         error.resp.status == 403 and b'ateLimitExceeded' in error.content)
-
-
-def _rating(value: Any) -> Any:
-    """A 0-5 rating as a plain number, so the sheet can sort and average it.
-    The "/5" scale lives in the column header. A missing rating is a blank
-    cell, not 0, so it cannot drag an AVERAGE down."""
-    if value is None or value == '':
-        return ''
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return ''
-    if not math.isfinite(number):
-        return ''
-    return int(number) if number.is_integer() else number
 
 
 def _format_died_at(seconds_remaining: Optional[int]) -> str:
@@ -296,10 +222,6 @@ class SheetsService:
             logging.warning(f"No write access to spreadsheet {spreadsheet_id}: {e}")
             return False
 
-    def get_headers(self, program_type: str = 'FRC') -> List[str]:
-        """Get column headers based on program type."""
-        return FTC_HEADERS if program_type == 'FTC' else FRC_HEADERS
-    
     def _sheets(self, spreadsheet_id: str) -> List[Dict[str, Any]]:
         """What we need to know about every tab, in one read."""
         return self.service.spreadsheets().get(
@@ -313,10 +235,10 @@ class SheetsService:
     def _tab(sheets: List[Dict[str, Any]], title: str) -> Optional[Dict[str, Any]]:
         return next((s for s in sheets if s['properties']['title'] == title), None)
 
-    def get_or_create_sheet(self, spreadsheet_id: str, sheet_name: str, program_type: str = 'FRC',
+    def get_or_create_sheet(self, spreadsheet_id: str, sheet_name: str, game: Game,
                             before_write: Callable[[], None] = lambda: None) -> int:
         """Get sheet ID by name, create if doesn't exist. Returns sheet ID."""
-        headers = self.get_headers(program_type)
+        headers = game.headers
         sheets = self._sheets(spreadsheet_id)
         sheet = self._tab(sheets, sheet_name)
 
@@ -346,10 +268,10 @@ class SheetsService:
                 ]},
             ).execute()
         # Separate calls, because a failure here must not undo the tab.
-        self._color_tab(spreadsheet_id, sheet_name, sheet_id, program_type, sheets, before_write)
+        self._color_tab(spreadsheet_id, sheet_name, sheet_id, game, sheets, before_write)
         return sheet_id
 
-    def _color_tab(self, spreadsheet_id: str, sheet_name: str, sheet_id: int, program_type: str,
+    def _color_tab(self, spreadsheet_id: str, sheet_name: str, sheet_id: int, game: Game,
                    sheets: List[Dict[str, Any]], before_write: Callable[[], None]):
         """Give an event tab its colors, once, and plan its stats tab.
 
@@ -359,18 +281,18 @@ class SheetsService:
         done = _markers(sheet)
         if {sheet_style.STYLE_KEY, sheet_style.STATS_KEY} <= done:
             return
-        if sheet is not None and not self._has_our_layout(spreadsheet_id, sheet_name, program_type):
+        if sheet is not None and not self._has_our_layout(spreadsheet_id, sheet_name, game):
             return
         if sheet_style.STYLE_KEY not in done:
             before_write()
             # The stats tab does not need the colors. If the team protected the
             # header row, Google refuses the colors each time.
             self._format(spreadsheet_id, sheet_name, sheet_style.event_tab_requests(
-                sheet_id, self.get_headers(program_type), sheet))
+                sheet_id, game, sheet))
         if sheet_style.STATS_KEY not in done:
             self._stats_to_add[(spreadsheet_id, sheet_name)] = sheets
 
-    def _add_stats(self, spreadsheet_id: str, sheet_name: str, sheet_id: int, program_type: str,
+    def _add_stats(self, spreadsheet_id: str, sheet_name: str, sheet_id: int, game: Game,
                    before_write: Callable[[], None]):
         """Add the stats tab of an event, if _color_tab planned it. The event tab
         must hold a report, because the charts need numbers.
@@ -380,35 +302,49 @@ class SheetsService:
         sheets = self._stats_to_add.pop((spreadsheet_id, sheet_name), None)
         if sheets is None:
             return
-        headers = self.get_headers(program_type)
         event = self._tab(sheets, sheet_name)
         stats = self._tab(sheets, sheet_style.stats_title(sheet_name))
         last = [sheet_style.marker(sheet_id, sheet_style.STATS_KEY)]
         # Without our marker on it, the team's own tab has this name.
-        if stats is None or sheet_style.STATS_TAB_KEY in _markers(stats):
+        ours = stats is None or sheet_style.STATS_TAB_KEY in _markers(stats)
+        if stats is not None and ours:
+            # A tab from before the game got a new field has other columns. The
+            # formulas would stand under the wrong titles, so leave it alone.
+            try:
+                result = self.service.spreadsheets().values().get(
+                    spreadsheetId=spreadsheet_id,
+                    range=_a1(sheet_style.stats_title(sheet_name), '1:1')).execute()
+            except Exception as e:
+                import logging
+                logging.warning(f"Could not check the stats of {sheet_name!r}: {e}")
+                self._try_later(spreadsheet_id, sheet_name, e)
+                return
+            titles = (result.get('values') or [[]])[0]
+            ours = titles == sheet_style.stats_titles(sheet_name, game)
+        if ours:
             if stats is None:
                 stats_id = _new_sheet_id()
                 index = event['properties'].get('index', 0) + 1 if event else None
-                requests = sheet_style.stats_tab_requests(stats_id, sheet_name, headers, index)
+                requests = sheet_style.stats_tab_requests(stats_id, sheet_name, game, index)
             else:
                 # The team deleted or renamed the event tab, and this is a new one.
                 # Or an earlier export could not add the charts.
                 stats_id = stats['properties']['sheetId']
-                requests = sheet_style.stats_formula_requests(stats_id, sheet_name, headers)
+                requests = sheet_style.stats_formula_requests(stats_id, sheet_name, game)
             before_write()
             if not self._format(spreadsheet_id, sheet_name, requests):
                 return
             if not (stats or {}).get('charts'):
-                last += sheet_style.stats_chart_requests(stats_id, sheet_name, headers)
+                last += sheet_style.stats_chart_requests(stats_id, sheet_name, game)
         before_write()
         self._format(spreadsheet_id, sheet_name, last)
 
-    def _has_our_layout(self, spreadsheet_id: str, sheet_name: str, program_type: str) -> bool:
+    def _has_our_layout(self, spreadsheet_id: str, sheet_name: str, game: Game) -> bool:
         """True if the columns of a tab are the ones that we format. The colors and
         the formulas would be wrong on other columns.
 
         Rewrites the header row if it differs only in the "(/5)" labels."""
-        headers = self.get_headers(program_type)
+        headers = game.headers
         try:
             result = self.service.spreadsheets().values().get(
                 spreadsheetId=spreadsheet_id, range=_a1(sheet_name, '1:1')
@@ -421,7 +357,7 @@ class SheetsService:
             if [_plain(h) for h in ours] != [_plain(h) for h in headers]:
                 return False
             if ours != headers:
-                self._write_headers(spreadsheet_id, sheet_name, program_type)
+                self._write_headers(spreadsheet_id, sheet_name, game)
             return True
         except Exception as e:
             import logging
@@ -484,9 +420,9 @@ class SheetsService:
         self.service.spreadsheets().batchUpdate(
             spreadsheetId=spreadsheet_id, body={'requests': requests}).execute()
 
-    def _write_headers(self, spreadsheet_id: str, sheet_name: str, program_type: str = 'FRC'):
+    def _write_headers(self, spreadsheet_id: str, sheet_name: str, game: Game):
         """Write header row to sheet."""
-        headers = self.get_headers(program_type)
+        headers = game.headers
         range_name = _a1(sheet_name, '1:1')
         body = {
             'values': [headers]
@@ -500,7 +436,7 @@ class SheetsService:
         ).execute()
         
 
-    def sync_rows(self, spreadsheet_id: str, sheet_name: str, program_type: str,
+    def sync_rows(self, spreadsheet_id: str, sheet_name: str, game: Game,
                   rows_by_key: Dict[str, List[List[Any]]],
                   before_write: Callable[[], None] = lambda: None) -> int:
         """Make the tab hold exactly the given rows for each given report key.
@@ -514,7 +450,7 @@ class SheetsService:
         The number of API calls does not depend on the number of reports. Row
         numbers are only valid while nobody else writes, so the caller must
         hold the tab's lease. `before_write` must raise if the lease is gone."""
-        args = (spreadsheet_id, sheet_name, program_type, rows_by_key, before_write)
+        args = (spreadsheet_id, sheet_name, game, rows_by_key, before_write)
         try:
             return self._sync_rows(*args)
         except HttpError as e:
@@ -525,7 +461,7 @@ class SheetsService:
             self._known_tabs.pop((spreadsheet_id, sheet_name), None)
             return self._sync_rows(*args, last_try=True)
 
-    def _sync_rows(self, spreadsheet_id, sheet_name, program_type, rows_by_key, before_write,
+    def _sync_rows(self, spreadsheet_id, sheet_name, game, rows_by_key, before_write,
                    last_try=False) -> int:
         tab = (spreadsheet_id, sheet_name)
         if tab in self._look_again:
@@ -534,7 +470,7 @@ class SheetsService:
         sheet_id = self._known_tabs.get(tab)
         if sheet_id is None and any(rows_by_key.values()):
             sheet_id = self.get_or_create_sheet(
-                spreadsheet_id, sheet_name, program_type, before_write)
+                spreadsheet_id, sheet_name, game, before_write)
             self._known_tabs[tab] = sheet_id
         elif sheet_id is None:
             # Nothing to write, so do not create a tab just to look inside it.
@@ -564,9 +500,9 @@ class SheetsService:
             deletes.update(numbers[len(rows):])
             appends += rows[len(numbers):]
         if appends and not existing:
-            appends.insert(0, self.get_headers(program_type))
+            appends.insert(0, game.headers)
 
-        missing = _missing_columns(header[0] if header else [], self.get_headers(program_type))
+        missing = _missing_columns(header[0] if header else [], game.headers)
         if missing and (updates or appends):
             before_write()
             try:
@@ -581,7 +517,7 @@ class SheetsService:
                 import logging
                 logging.warning(f"Could not add columns to {sheet_name!r}: {e}")
 
-        last_col = sheet_style.col_letter(len(self.get_headers(program_type)))
+        last_col = sheet_style.col_letter(len(game.headers))
         values = self.service.spreadsheets().values()
 
         for chunk in _chunks(updates):
@@ -623,42 +559,28 @@ class SheetsService:
             rows_left += len(chunk)
 
         if updates or appends:
-            self._add_stats(spreadsheet_id, sheet_name, sheet_id, program_type, before_write)
+            self._add_stats(spreadsheet_id, sheet_name, sheet_id, game, before_write)
 
         return len(deletes)
 
-    def report_row(self, report_id: str, report_data: Dict[str, Any]) -> List[Any]:
+    def report_row(self, report_id: str, report_data: Dict[str, Any], game: Game) -> List[Any]:
         """The sheet row of a report, always findable by the report's id."""
-        row = [_cell(value) for value in self.transform_match_report(report_data)]
+        row = [_cell(value) for value in self.transform_match_report(report_data, game)]
         if report_key(report_id) not in _row_keys(row):
             # The document does not follow the `{matchId}_{teamNumber}` naming.
             # Without its id in the row, every export would append it again.
             row[1] = report_id
         return row
 
-    def transform_match_report(self, report_data: Dict[str, Any]) -> List[Any]:
-        """Transform Firestore match report to row format based on program type."""
+    def transform_match_report(self, report_data: Dict[str, Any], game: Game) -> List[Any]:
+        """The cells of a Firestore match report, in the order of game.headers."""
         game_data = report_data.get('gameData', {})
-        program_type = report_data.get('programType', 'FRC')
-        
-        # Handle timestamp formatting
+
         created_at = report_data.get('createdAt', '')
         if isinstance(created_at, datetime):
             timestamp_str = created_at.strftime('%Y-%m-%d %H:%M:%S')
         else:
             timestamp_str = str(created_at)
-        
-        if program_type == 'FTC':
-            return self._transform_ftc_report(report_data, game_data, timestamp_str)
-        else:
-            return self._transform_frc_report(report_data, game_data, timestamp_str)
-    
-    def _transform_frc_report(self, report_data: Dict[str, Any], game_data: Dict[str, Any], timestamp_str: str) -> List[Any]:
-        """Transform FRC match report to row format."""
-        # Climb level mapping
-        climb_level = game_data.get('teleop_tower_level', 0)
-        climb_map = {0: 'No Climb', 1: 'Level 1', 2: 'Level 2', 3: 'Level 3'}
-        climb_str = climb_map.get(climb_level, f'Level {climb_level}')
 
         return [
             timestamp_str,
@@ -667,51 +589,7 @@ class SheetsService:
             report_data.get('teamNumber', 0),
             report_data.get('alliance', ''),
             report_data.get('scouterName', ''),
-            game_data.get('auto_fuel', 0),
-            'Yes' if game_data.get('auto_tower_l1', False) else 'No',
-            game_data.get('teleop_fuel', 0),
-            climb_str,
-            _rating(game_data.get('defense_rating')),
-            _rating(game_data.get('driver_skill')),
-            'Yes' if game_data.get('robot_died', False) else 'No',
-            'Yes' if game_data.get('trench_traverse', False) else 'No',
-            'Yes' if game_data.get('bump_traverse', False) else 'No',
-            'Yes' if game_data.get('shooting_range_close', False) else 'No',
-            'Yes' if game_data.get('shooting_range_mid', False) else 'No',
-            'Yes' if game_data.get('shooting_range_far', False) else 'No',
-            _rating(game_data.get('drivetrain_speed')),
-            _rating(game_data.get('intake_speed')),
-            _rating(game_data.get('shooter_speed')),
-            DEFENSE_CAUSE_LABELS.get(game_data.get('defense_cause'), ''),
-            _format_died_at(game_data.get('died_at_seconds')),
-            game_data.get('died_reason', ''),
-            report_data.get('comments', '')
-        ]
-
-    def _transform_ftc_report(self, report_data: Dict[str, Any], game_data: Dict[str, Any], timestamp_str: str) -> List[Any]:
-        """Transform FTC match report to row format."""
-
-        return [
-            timestamp_str,
-            report_data.get('matchId', ''),
-            report_data.get('matchNumber', 0),
-            report_data.get('teamNumber', 0),
-            report_data.get('alliance', ''),
-            report_data.get('scouterName', ''),
-            'Yes' if game_data.get('leave', False) else 'No',
-            game_data.get('hive_tips_auto', 0),
-            game_data.get('hive_tips_teleop', 0),
-            'Yes' if game_data.get('flower_score', False) else 'No',
-            'Yes' if game_data.get('flower_descore', False) else 'No',
-            'Yes' if game_data.get('pollen_shooter', False) else 'No',
-            'Yes' if game_data.get('nectar_shooter', False) else 'No',
-            'Yes' if game_data.get('park', False) else 'No',
-            _rating(game_data.get('driver_quality')),
-            'Yes' if game_data.get('robot_died', False) else 'No',
-            _rating(game_data.get('defense_rating')),
-            _rating(game_data.get('drivetrain_speed')),
-            _rating(game_data.get('intake_speed')),
-            _rating(game_data.get('shooter_speed')),
+            *game.cells(game_data),
             DEFENSE_CAUSE_LABELS.get(game_data.get('defense_cause'), ''),
             _format_died_at(game_data.get('died_at_seconds')),
             game_data.get('died_reason', ''),

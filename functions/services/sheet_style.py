@@ -14,6 +14,9 @@ import re
 import zlib
 from typing import Any, Dict, List, Optional, Tuple
 
+from services.games import (
+    DEFENSE_KEY, MAX_OPTIONS, RATING_LABEL, Column, Game, header_of, scores, short_of)
+
 # Markers on a tab, so that each step runs once. They do not show in the sheet.
 STYLE_KEY = 'sushiscout.style'       # on an event tab: it has our colors
 STATS_KEY = 'sushiscout.stats'       # on an event tab: it had its stats tab
@@ -36,10 +39,13 @@ _COLORS = {
     'rating 5': ('#00695c', '#ffffff', True),
     'yes': ('#b4dfd3', '#004d40', False),
     'no': ('#fce8e6', '#a50e0e', False),
-    'No Climb': ('#fce8e6', '#a50e0e', False),
-    'Level 1': ('#dcf0ea', '#004d40', False),
-    'Level 2': ('#a1d9ca', '#202124', False),
-    'Level 3': ('#00695c', '#ffffff', True),
+    # The options of a select, from the worst to the best (_option_colors).
+    'option 0': ('#fce8e6', '#a50e0e', False),
+    'option 1': ('#eef7f5', '#004d40', False),
+    'option 2': ('#dcf0ea', '#004d40', False),
+    'option 3': ('#a1d9ca', '#202124', False),
+    'option 4': ('#1f7a68', '#ffffff', False),
+    'option 5': ('#00695c', '#ffffff', True),
     'Red': ('#f4c7c3', '#8c1d18', True),
     'Blue': ('#c6dafc', '#0b3d91', True),
     'dead row': ('#f4b4ae', '#3c0a07', False),
@@ -56,32 +62,20 @@ _GROUPS = {
     'trouble': ('#a50e0e', '#ffffff'),
     'notes': ('#5f6368', '#ffffff'),
 }
-# Header -> (group, width). A new column needs an entry here.
+# The columns that every game has: header -> (group, width).
 _COLUMNS = {
     'Timestamp': ('info', 130), 'Match ID': ('info', 100), 'Match #': ('info', 52),
     'Team #': ('info', 58), 'Alliance': ('info', 62), 'Scouter': ('info', 72),
-    'Auto Fuel': ('auto', 60), 'Auto L1 Hang': ('auto', 68),
-    'Leave': ('auto', 58), 'Auto Hive Tips': ('auto', 66),
-    'Teleop Fuel': ('teleop', 60), 'Climb Level': ('teleop', 72),
-    'Teleop Hive Tips': ('teleop', 66), 'Park': ('teleop', 58),
-    'Defense Rating (/5)': ('rating', 76), 'Driver Skill (/5)': ('rating', 76),
-    'Driver Quality (/5)': ('rating', 76), 'Drivetrain Speed (/5)': ('rating', 76),
-    'Intake Speed (/5)': ('rating', 76), 'Shooter Speed (/5)': ('rating', 76),
-    'Defense Cause': ('rating', 92),
-    'Trench Traverse': ('ability', 68), 'Bump Traverse': ('ability', 68),
-    'Shooting Close': ('ability', 68), 'Shooting Mid': ('ability', 68),
-    'Shooting Far': ('ability', 68), 'Flower Score': ('ability', 68),
-    'Flower Descore': ('ability', 68), 'Pollen Shooter': ('ability', 68),
-    'Nectar Shooter': ('ability', 68),
-    'Robot Died': ('trouble', 58), 'Died At': ('trouble', 52), 'Died Reason': ('trouble', 130),
-    'Comments': ('notes', 250),
+    'Robot Died': ('trouble', 58), 'Defense Cause': ('rating', 92),
+    'Died At': ('trouble', 52), 'Died Reason': ('trouble', 130), 'Comments': ('notes', 250),
 }
-# "Robot Died" is not here, because its "Yes" is bad.
-_YES_NO = {'Auto L1 Hang', 'Leave', 'Park', 'Trench Traverse', 'Bump Traverse', 'Shooting Close',
-           'Shooting Mid', 'Shooting Far', 'Flower Score', 'Flower Descore', 'Pollen Shooter',
-           'Nectar Shooter'}
-_AMOUNTS = {'Auto Fuel', 'Teleop Fuel', 'Auto Hive Tips', 'Teleop Hive Tips'}
-_CLIMBS = ('No Climb', 'Level 1', 'Level 2', 'Level 3')
+_WIDTHS = {'counter': 66, 'bool': 68, 'select': 80, 'rating': 76}
+
+# Chart colors. The auto parts are purple, and the others are blue and green.
+_AUTO_PARTS = ('#b39ddb', '#6a3d9a', '#d1c4e9', '#4a148c')
+_OTHER_PARTS = ('#2a6fdb', '#8ab4f8', '#0b3d91', '#c6dafc', '#00838f', '#80cbc4')
+_OPTION_PARTS = ('#d9665c', '#b9ded6', '#72bcab', '#2a8c79', '#14705f', '#00574b')
+
 _LEFT_ALIGNED = {'Timestamp', 'Scouter', 'Died Reason', 'Comments'}
 _WRAPPED = {'Died Reason', 'Comments'}
 # Kept for row identity, not for reading: _row_keys reads it, so do not remove it.
@@ -89,6 +83,28 @@ _HIDDEN = {'Match ID'}
 
 _LOOK_FIELDS = ('userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,'
                 'verticalAlignment,wrapStrategy)')
+
+
+def _look(column: Column) -> Tuple[str, int]:
+    """The (group, width) of a column of an event tab."""
+    field = column.field
+    if field is None:
+        return _COLUMNS[column.header]
+    if field['type'] == 'rating':
+        group = 'rating'
+    elif field['type'] == 'bool' and not scores(field):
+        group = 'ability'
+    else:
+        group = 'auto' if field['page'] == 'auto' else 'teleop'
+    return group, _WIDTHS[field['type']]
+
+
+def _option_colors(count: int) -> List[int]:
+    """Which of the colors the options get. The first and the last option always
+    get the first and the last color."""
+    last = MAX_OPTIONS - 1
+    return {2: [0, last], 3: [0, 3, last], 4: [0, 2, 3, last],
+            5: [0, 2, 3, 4, last]}.get(count, list(range(MAX_OPTIONS)))
 
 
 def col_letter(n: int) -> str:
@@ -213,7 +229,7 @@ def _is_old_rule(rule: Dict[str, Any]) -> bool:
                for name, value in zip(('red', 'green', 'blue'), old))
 
 
-def event_tab_requests(sheet_id: int, headers: List[str],
+def event_tab_requests(sheet_id: int, game: Game,
                        tab: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """Format an event tab. This never writes a cell value.
 
@@ -221,13 +237,14 @@ def event_tab_requests(sheet_id: int, headers: List[str],
     filter, and rules stay. The rules of the team come first, so they win. A fill
     that a person gave to a cell in our columns goes away."""
     tab = tab or {}
+    headers = game.headers
+    looks = [_look(column) for column in game.columns]
     n = len(headers)
-    at = {header: i for i, header in enumerate(headers)}
     requests = [
         {'updateSheetProperties': {
             'properties': {
                 'sheetId': sheet_id,
-                'gridProperties': {'frozenRowCount': 1, 'frozenColumnCount': at['Team #'] + 1},
+                'gridProperties': {'frozenRowCount': 1, 'frozenColumnCount': headers.index('Team #') + 1},
                 'tabColorStyle': {'rgbColor': _rgb(_GROUPS['info'][0])},
             },
             'fields': 'gridProperties.frozenRowCount,gridProperties.frozenColumnCount,tabColorStyle',
@@ -238,7 +255,7 @@ def event_tab_requests(sheet_id: int, headers: List[str],
                            'innerHorizontal': _line('#ffffff'), 'innerVertical': _line('#ffffff')}},
     ]
     for i, header in enumerate(headers):
-        group, width = _COLUMNS[header]
+        group, width = looks[i]
         requests += [_header(_cells(sheet_id, i, end_row=1), group),
                      _width(sheet_id, i, width, header in _HIDDEN)]
         look = {'horizontalAlignment': 'LEFT' if header in _LEFT_ALIGNED else 'CENTER',
@@ -251,7 +268,7 @@ def event_tab_requests(sheet_id: int, headers: List[str],
             # This also clears the fill and the text color. In an old tab, the
             # rows have the look of the header (see the append in _sync_rows).
             'fields': _LOOK_FIELDS}})
-        if i and group != _COLUMNS[headers[i - 1]][0]:
+        if i and group != looks[i - 1][0]:
             requests.append({'updateBorders': {'range': _cells(sheet_id, i), 'left': _line('#5f6368')}})
 
     if not tab.get('bandedRanges'):
@@ -265,40 +282,46 @@ def event_tab_requests(sheet_id: int, headers: List[str],
     old = [i for i, rule in enumerate(current) if _is_old_rule(rule)]
     requests += [{'deleteConditionalFormatRule': {'sheetId': sheet_id, 'index': i}}
                  for i in reversed(old)]
-    requests += _event_rules(sheet_id, headers, len(current) - len(old))
+    requests += _event_rules(sheet_id, game, len(current) - len(old))
     return requests + [marker(sheet_id, STYLE_KEY)]
 
 
-def _event_rules(sheet_id: int, headers: List[str], first_index: int) -> List[Dict[str, Any]]:
+def _event_rules(sheet_id: int, game: Game, first_index: int) -> List[Dict[str, Any]]:
     # The ranges start at the header row, so a row that is inserted under it stays
     # inside them. No header text matches a rule.
     rules = _Rules(first_index)
-    at = {header: i for i, header in enumerate(headers)}
+    headers = game.headers
 
     def columns(wanted):
         return [_cells(sheet_id, i) for i, header in enumerate(headers) if header in wanted]
 
+    def of_type(kind):
+        return [header_of(field) for field in game.fields if field['type'] == kind]
+
     rules.when(columns({'Robot Died'}), 'TEXT_EQ', 'Yes', 'died')
     rules.when(columns({'Robot Died'}), 'TEXT_EQ', 'No', 'alive')
-    ratings = [header for header in headers if '(/5)' in header]
+    ratings = [header for header in headers if RATING_LABEL in header]
     for header in ratings:
         # NUMBER_EQ 0 could also match an empty cell.
-        cell = f'{col_letter(at[header] + 1)}1'
+        cell = f'{col_letter(headers.index(header) + 1)}1'
         rules.when(columns({header}), 'CUSTOM_FORMULA', f'=AND(ISNUMBER({cell});{cell}=0)', 'rating 0')
     for value in range(1, 6):
         rules.when(columns(ratings), 'NUMBER_EQ', str(value), f'rating {value}')
-    rules.when(columns(_YES_NO), 'TEXT_EQ', 'Yes', 'yes')
-    rules.when(columns(_YES_NO), 'TEXT_EQ', 'No', 'no')
-    if 'Climb Level' in at:
-        for level in _CLIMBS:
-            rules.when(columns({'Climb Level'}), 'TEXT_EQ', level, level)
+    # "Robot Died" is not here, because its "Yes" is bad.
+    if yes_no := columns(of_type('bool')):
+        rules.when(yes_no, 'TEXT_EQ', 'Yes', 'yes')
+        rules.when(yes_no, 'TEXT_EQ', 'No', 'no')
+    for field in game.fields:
+        for option, color in zip(field.get('options', []),
+                                 _option_colors(len(field.get('options', [])))):
+            rules.when(columns({header_of(field)}), 'TEXT_EQ', option['label'], f'option {color}')
     for alliance in ('Red', 'Blue'):
         rules.when(columns({'Alliance'}), 'TEXT_EQ', alliance, alliance)
-    for column in columns(_AMOUNTS):  # one rule each, because each has its own highest value
+    for column in columns(of_type('counter')):  # one rule each, because each has its own highest value
         rules.amount([column])
     # The last rule, so it fills only the cells that no other rule claimed.
     rules.when([_cells(sheet_id, 0, len(headers))], 'CUSTOM_FORMULA',
-               f'=${col_letter(at["Robot Died"] + 1)}1="Yes"', 'dead row')
+               f'=${col_letter(headers.index("Robot Died") + 1)}1="Yes"', 'dead row')
     return rules.requests
 
 
@@ -306,14 +329,19 @@ def _event_rules(sheet_id: int, headers: List[str], first_index: int) -> List[Di
 
 # One visible column: (title, group, formula, number format, color, width).
 _Column = Tuple[str, str, Optional[str], Optional[str], Optional[str], int]
-_FIRST_HELPER = 17  # column R. Column Q is a gap, and the charts start there.
+_CHART_ROWS = 17  # the height of a chart
 
 
-def _stats_columns(tab: str, headers: List[str]):
+def _first_helper(table) -> int:
+    """The first hidden column. The charts start in the gap in front of it."""
+    return max(17, len(table) + 1)
+
+
+def _stats_columns(tab: str, game: Game):
     """The table, the hidden helper columns, the first formula, and the charts.
 
     A helper is (title, formula). A chart is (title, axis title, [(column, color)])."""
-    program_is_ftc = 'Leave' in headers
+    headers = game.headers
 
     def source(header):
         letter = col_letter(headers.index(header) + 1)
@@ -340,63 +368,75 @@ def _stats_columns(tab: str, headers: List[str]):
         cells = source(header)
         return row(f'IFERROR(AVERAGEIFS({cells};{team};$B2;{cells};">0");"–")')
 
-    def total(header):
-        return f'SUMIF({team};x;{source(header)})'
+    def points_of(field, who):
+        """All the points that a team got with a field."""
+        header = header_of(field)
+        if field['type'] == 'select':
+            return '+'.join(f'{o["points"]}*' + count(header, f'"{o["label"]}"', who)
+                            for o in field['options'] if o.get('points'))
+        times = f'{field["points"]}*' if field['points'] != 1 else ''
+        amount = yes(header, who) if field['type'] == 'bool' else f'SUMIF({team};{who};{source(header)})'
+        return times + amount
 
-    # Points: the FRC 2026 and FTC 2026-27 game manuals. Check them for a new game.
-    if program_is_ftc:
-        points = (f'3*{yes("Leave", "x")}+20*{total("Auto Hive Tips")}'
-                  f'+20*{total("Teleop Hive Tips")}+5*{yes("Park", "x")}')
-        phases = [('Leave', 'auto', share('Leave'), '0%', 'share', 58),
-                  ('Auto tips', 'auto', mean('Auto Hive Tips'), '0.0', 'amount', 56),
-                  ('Teleop tips', 'teleop', mean('Teleop Hive Tips'), '0.0', 'amount', 62),
-                  ('Park', 'teleop', share('Park'), '0%', 'share', 58)]
-        parts = [('Leave', '3*E2', '#b39ddb'), ('Auto tips', '20*F2', '#6a3d9a'),
-                 ('Teleop tips', '20*G2', '#2a6fdb'), ('Park', '5*H2', '#8ab4f8')]
-        abilities = [('Flower Score', 'Flower'), ('Flower Descore', 'Descore'),
-                     ('Pollen Shooter', 'Pollen'), ('Nectar Shooter', 'Nectar')]
-        climbs, driver = [], 'Driver Quality (/5)'
-    else:
-        def climb_points(who):
-            return '+'.join(f'{10 * level}*' + count('Climb Level', f'"Level {level}"', who)
-                            for level in (1, 2, 3))
+    # The points come from the game file.
+    scoring = [field for field in game.fields if scores(field)]
+    points = '+'.join(points_of(field, 'x') for field in scoring)
+    phases: List[_Column] = []
+    parts: Dict[str, List[str]] = {}  # title -> the points of each field, per match
+    in_auto = set()
+    for field in game.fields:
+        kind, title = field['type'], short_of(field)
+        if not scores(field) and kind != 'counter':
+            continue
+        if kind == 'counter':
+            formula, number, color = mean(header_of(field)), '0.0', 'amount'
+        elif kind == 'bool':
+            formula, number, color = share(header_of(field)), '0%', 'share'
+        else:
+            formula, number, color = row(f'({points_of(field, "$B2")})/$C2'), '0.0', 'amount'
+        phases.append((title, 'auto' if field['page'] == 'auto' else 'teleop',
+                       formula, number, color, 62))
+        if scores(field):
+            cell = f'{col_letter(4 + len(phases))}2'  # the table starts with 4 other columns
+            times = field.get('points', 1)
+            part = field.get('part', title)
+            parts.setdefault(part, []).append(cell if times == 1 else f'{times}*{cell}')
+            if field['page'] == 'auto':
+                in_auto.add(part)
 
-        points = (f'{total("Auto Fuel")}+{total("Teleop Fuel")}'
-                  f'+15*{yes("Auto L1 Hang", "x")}+{climb_points("x")}')
-        phases = [('Auto fuel', 'auto', mean('Auto Fuel'), '0.0', 'amount', 58),
-                  ('L1 hang', 'auto', share('Auto L1 Hang'), '0%', 'share', 56),
-                  ('Teleop fuel', 'teleop', mean('Teleop Fuel'), '0.0', 'amount', 62),
-                  ('Climb pts', 'teleop', row(f'({climb_points("$B2")})/$C2'), '0.0', 'amount', 58)]
-        parts = [('Auto (fuel + L1)', 'E2+15*F2', '#6a3d9a'), ('Teleop fuel', 'G2', '#2a6fdb'),
-                 ('Climb', 'H2', '#8ab4f8')]
-        abilities = [('Trench Traverse', 'Trench'), ('Bump Traverse', 'Bump'),
-                     ('Shooting Close', 'Close'), ('Shooting Mid', 'Mid'), ('Shooting Far', 'Far')]
-        climbs = [('Level 3', '#00574b'), ('Level 2', '#2a8c79'), ('Level 1', '#72bcab'),
-                  ('No Climb', '#d9665c')]
-        driver = 'Driver Skill (/5)'
+    ratings = [field for field in game.fields if field['type'] == 'rating' and field['key'] != DEFENSE_KEY]
+    rated = [(header_of(field), f'{short_of(field)} /5') for field in ratings]
+    defense = game.header(DEFENSE_KEY)
+    abilities = [(header_of(field), short_of(field)) for field in game.fields
+                 if field['type'] == 'bool' and not scores(field)]
+    selects = [field for field in scoring if field['type'] == 'select']
 
-    rated = [(driver, 'Driver /5', 60), ('Drivetrain Speed (/5)', 'Drive-train /5', 66),
-             ('Intake Speed (/5)', 'Intake /5', 60), ('Shooter Speed (/5)', 'Shooter /5', 62)]
-
-    first_part = _FIRST_HELPER + 1
-    first_climb = first_part + len(parts)
     helpers = [('Label', row('TO_TEXT($B2)'))]  # a chart draws a number as a position
-    helpers += [(title, row(formula)) for title, formula, _ in parts]
-    helpers += [(level, row(count('Climb Level', f'"{level}"'))) for level, _ in climbs]
-    helpers += [('n ' + title, row(count(header, '">0"'))) for header, title, _ in rated]
+    helpers += [(title, row('+'.join(cells))) for title, cells in parts.items()]
+    levels = {}  # field -> its options, the best one first, as (helper number, color)
+    for field in selects:
+        options = list(zip(field['options'], _option_colors(len(field['options']))))[::-1]
+        levels[field['key']] = [(len(helpers) + i, _OPTION_PARTS[color])
+                                for i, (_, color) in enumerate(options)]
+        helpers += [(option['label'], row(count(header_of(field), f'"{option["label"]}"')))
+                    for option, _ in options]
+    helpers += [('n ' + title, row(count(header, '">0"'))) for header, title in rated]
 
-    points_sum = '+'.join(f'{col_letter(first_part + i + 1)}2' for i in range(len(parts)))
     # An ability counts when the team showed it in half of its matches or more.
-    can_do = ';'.join(f'IF(2*{yes(header)}>=$C2;"{word}";"")' for header, word in abilities)
+    can_do = ';'.join(f'IF(2*{yes(header)}>=$C2;"{word}";"")' for header, word in abilities) or '""'
+    # The table comes first, because its width decides where the helpers are.
+    width = 4 + len(phases) + len(rated) + 4
+    first_helper = _first_helper(range(width))
+    points_sum = '+'.join(f'{col_letter(first_helper + 2 + i)}2' for i in range(len(parts)))
     table: List[_Column] = [
         ('#', 'info', row('ROW()-1'), None, None, 40),
         ('Team', 'info', None, None, None, 60),
         ('Matches', 'info', row(f'COUNTIF({team};$B2)'), None, None, 62),
         ('Est. points', 'info', row(points_sum), '0.0', 'amount', 70),
         *phases,
-        *((title, 'rating', rating(header), '0.0', 'rating', width) for header, title, width in rated),
-        ('Defense /5', 'rating', rating('Defense Rating (/5)'), '0.0', 'rating', 64),
-        ('def. n', 'rating', row(count('Defense Rating (/5)', '">0"')), None, None, 46),
+        *((title, 'rating', rating(header), '0.0', 'rating', 62) for header, title in rated),
+        ('Defense /5', 'rating', rating(defense), '0.0', 'rating', 64),
+        ('def. n', 'rating', row(count(defense, '">0"')), None, None, 46),
         ('Deaths', 'trouble', row(yes('Robot Died')), None, 'deaths', 56),
         ('Can do (half of matches or more)', 'ability',
          row(f'TEXTJOIN(" · ";TRUE;{can_do})'), None, None, 236),
@@ -406,20 +446,31 @@ def _stats_columns(tab: str, headers: List[str]):
              # the tab is an error instead of a list.
              f'ARRAY_CONSTRAIN(SORT(t;MAP(t;LAMBDA(x;({points})/COUNTIF({team};x)));FALSE)'
              f';{TEAM_ROWS};1));"")')
+    autos = iter(_AUTO_PARTS[1:] if len(in_auto) == 1 else _AUTO_PARTS * len(parts))
+    others = iter(_OTHER_PARTS * len(parts))
     charts = [(f'Estimated points per match (top {CHART_TEAMS})', 'points',
-               [(first_part + i, color) for i, (_, _, color) in enumerate(parts)])]
-    if climbs:
-        charts.append(('Climb results, same teams', 'matches',
-                       [(first_climb + i, color) for i, (_, color) in enumerate(climbs)]))
+               [(first_helper + 1 + i, next(autos if title in in_auto else others))
+                for i, title in enumerate(parts)])]
+    for field in selects:
+        charts.append((f'{header_of(field)}, same teams', 'matches',
+                       [(first_helper + number, color) for number, color in levels[field['key']]]))
+    assert len(table) == width
     return table, helpers, teams, charts
 
 
-def stats_formula_requests(sheet_id: int, tab: str, headers: List[str]) -> List[Dict[str, Any]]:
+def stats_titles(tab: str, game: Game) -> List[str]:
+    """The first row of the stats tab. It shows which layout the tab has."""
+    table, helpers, _, _ = _stats_columns(tab, game)
+    return ([column[0] for column in table] + [''] * (_first_helper(table) - len(table))
+            + [title for title, _ in helpers])
+
+
+def stats_formula_requests(sheet_id: int, tab: str, game: Game) -> List[Dict[str, Any]]:
     """Write the formulas. This also repairs a stats tab whose event tab was
     deleted and made again: its formulas then say #REF!."""
-    table, helpers, teams, _ = _stats_columns(tab, headers)
+    table, helpers, teams, _ = _stats_columns(tab, game)
     formulas = [(i, column[2]) for i, column in enumerate(table) if column[2]]
-    formulas += [(_FIRST_HELPER + i, formula) for i, (_, formula) in enumerate(helpers)]
+    formulas += [(_first_helper(table) + i, formula) for i, (_, formula) in enumerate(helpers)]
     return [{'updateCells': {
         'start': {'sheetId': sheet_id, 'rowIndex': 1, 'columnIndex': 1},
         'rows': [{'values': [{'userEnteredValue': {'formulaValue': teams}}]}],
@@ -430,20 +481,21 @@ def stats_formula_requests(sheet_id: int, tab: str, headers: List[str]) -> List[
     }} for i, formula in formulas]
 
 
-def stats_tab_requests(sheet_id: int, tab: str, headers: List[str],
+def stats_tab_requests(sheet_id: int, tab: str, game: Game,
                        index: Optional[int] = None) -> List[Dict[str, Any]]:
     """Create the stats tab of an event: a row per team, best first."""
-    table, helpers, _, _ = _stats_columns(tab, headers)
+    table, helpers, _, _ = _stats_columns(tab, game)
     end_row = 1 + TEAM_ROWS
+    first_helper = _first_helper(table)
     properties = {
         'sheetId': sheet_id, 'title': stats_title(tab),
-        'gridProperties': {'rowCount': 100, 'columnCount': 40,
+        'gridProperties': {'rowCount': 100, 'columnCount': max(40, first_helper + len(helpers)),
                            'frozenRowCount': 1, 'frozenColumnCount': 2},
         'tabColorStyle': {'rgbColor': _rgb('#00695c')},
     }
     if index is not None:
         properties['index'] = index
-    titles = [column[0] for column in table] + [''] + [title for title, _ in helpers]
+    titles = stats_titles(tab, game)
     requests = [
         {'addSheet': {'properties': properties}},
         {'updateCells': {
@@ -451,11 +503,11 @@ def stats_tab_requests(sheet_id: int, tab: str, headers: List[str],
             'rows': [{'values': [{'userEnteredValue': {'stringValue': t}} for t in titles]}],
             'fields': 'userEnteredValue'}},
         _header_height(sheet_id, 40),
-        *stats_formula_requests(sheet_id, tab, headers),
+        *stats_formula_requests(sheet_id, tab, game),
         {'updateBorders': {'range': _cells(sheet_id, 0, len(table), 1, end_row),
                            'innerHorizontal': _line('#ffffff'), 'innerVertical': _line('#ffffff')}},
         _width(sheet_id, len(table), 24),
-        *(_width(sheet_id, _FIRST_HELPER + i, 60, hidden=True) for i in range(len(helpers))),
+        *(_width(sheet_id, first_helper + i, 60, hidden=True) for i in range(len(helpers))),
     ]
     for i, (title, group, _, number, _, width) in enumerate(table):
         look: Dict[str, Any] = {'horizontalAlignment': 'LEFT' if group == 'ability' else 'CENTER',
@@ -475,15 +527,15 @@ def stats_tab_requests(sheet_id: int, tab: str, headers: List[str],
     return requests + [marker(sheet_id, STATS_TAB_KEY)]
 
 
-def stats_chart_requests(sheet_id: int, tab: str, headers: List[str]) -> List[Dict[str, Any]]:
+def stats_chart_requests(sheet_id: int, tab: str, game: Game) -> List[Dict[str, Any]]:
     """Add the charts to a stats tab.
 
     Send these after the batch that writes the formulas, and only when the event
     tab holds a report. If a chart has no numbers when it is made, Google accepts
     it but drops its colors and an axis title."""
-    charts = _stats_columns(tab, headers)[3]
-    return [_chart(sheet_id, title, axis, series, first_row)
-            for (title, axis, series), first_row in zip(charts, (0, 17))]
+    table, _, _, charts = _stats_columns(tab, game)
+    return [_chart(sheet_id, title, axis, series, i * _CHART_ROWS, _first_helper(table))
+            for i, (title, axis, series) in enumerate(charts)]
 
 
 def _stats_rules(sheet_id: int, table: List[_Column], helpers) -> List[Dict[str, Any]]:
@@ -497,8 +549,8 @@ def _stats_rules(sheet_id: int, table: List[_Column], helpers) -> List[Dict[str,
 
     # Fewer than 3 ratings say little, so such an average is grey.
     titles = [column[0] for column in table]
-    counts = {title[2:]: _FIRST_HELPER + i for i, (title, _) in enumerate(helpers)
-              if title.startswith('n ')}
+    counts = {title[2:]: _first_helper(table) + i for i, (title, _) in enumerate(helpers)
+              if title.startswith('n ') and title.endswith(' /5')}
     counts['Defense /5'] = titles.index('def. n')
     for title, count_column in counts.items():
         column = titles.index(title)
@@ -518,7 +570,7 @@ def _stats_rules(sheet_id: int, table: List[_Column], helpers) -> List[Dict[str,
 
 
 def _chart(sheet_id: int, title: str, axis: str, series: List[Tuple[int, str]],
-           first_row: int) -> Dict[str, Any]:
+           first_row: int, first_helper: int) -> Dict[str, Any]:
     def data(column):
         return {'sourceRange': {'sources': [_cells(sheet_id, column, end_row=1 + CHART_TEAMS)]}}
 
@@ -531,11 +583,11 @@ def _chart(sheet_id: int, title: str, axis: str, series: List[Tuple[int, str]],
                 'headerCount': 1,
                 'axis': [{'position': 'BOTTOM_AXIS', 'title': 'Team'},
                          {'position': 'LEFT_AXIS', 'title': axis}],
-                'domains': [{'domain': data(_FIRST_HELPER)}],
+                'domains': [{'domain': data(first_helper)}],
                 'series': [{'series': data(column), 'targetAxis': 'LEFT_AXIS',
                             'colorStyle': {'rgbColor': _rgb(color)}} for column, color in series],
             }},
         'position': {'overlayPosition': {
-            'anchorCell': {'sheetId': sheet_id, 'rowIndex': first_row, 'columnIndex': _FIRST_HELPER - 1},
+            'anchorCell': {'sheetId': sheet_id, 'rowIndex': first_row, 'columnIndex': first_helper - 1},
             'offsetXPixels': 8, 'offsetYPixels': 4, 'widthPixels': 760, 'heightPixels': 340}},
     }}}

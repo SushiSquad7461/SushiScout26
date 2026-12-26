@@ -1,0 +1,30 @@
+{
+  "id": "ftc-2026",
+  "program": "FTC",
+  "name": "BIOBUZZ",
+  "timing": {"auto": 30, "transition": 8, "teleop": 120, "endgame": 20},
+  "summary": "hive tips: auto {hive_tips_auto} · tele {hive_tips_teleop}",
+  "fields": [
+    {"key": "leave", "type": "bool", "page": "auto", "label": "Leave Start Area", "help": "Robot left the starting zone", "column": "Leave", "short": "Leave", "points": 3},
+    {"key": "hive_tips_auto", "type": "counter", "page": "auto", "label": "Auto Hive Tips", "help": "Times the hive tipped during autonomous", "short": "Auto tips", "points": 20},
+
+    {"key": "hive_tips_teleop", "type": "counter", "page": "teleop", "label": "Teleop Hive Tips", "help": "Times the hive tipped during teleop", "short": "Teleop tips", "points": 20},
+    {"key": "flower_score", "type": "bool", "page": "teleop", "group": "Capabilities", "label": "Can Score Flowers", "help": "Places pollen or nectar in a flower", "column": "Flower Score", "short": "Flower"},
+    {"key": "flower_descore", "type": "bool", "page": "teleop", "group": "Capabilities", "label": "Can Descore Flowers", "help": "Removes pollen through a flower's base", "column": "Flower Descore", "short": "Descore"},
+    {"key": "pollen_shooter", "type": "bool", "page": "teleop", "group": "Capabilities", "label": "Pollen Shooter", "help": "Launches pollen into the hive", "short": "Pollen"},
+    {"key": "nectar_shooter", "type": "bool", "page": "teleop", "group": "Capabilities", "label": "Nectar Shooter", "help": "Launches nectar into the hive", "short": "Nectar"},
+
+    {"key": "park", "type": "bool", "page": "endgame", "label": "Park", "help": "Robot parked in the loading zone at the end", "points": 5},
+
+    {"key": "driver_quality", "type": "rating", "page": "endgame", "group": "Qualitative Metrics", "label": "Driver Quality", "short": "Driver"},
+    {"key": "defense_rating", "type": "rating", "page": "endgame", "group": "Qualitative Metrics", "label": "Defense Rating", "short": "Defense"},
+    {"key": "drivetrain_speed", "type": "rating", "page": "endgame", "group": "Qualitative Metrics", "label": "Drivetrain Speed", "short": "Drive-train"},
+    {"key": "intake_speed", "type": "rating", "page": "endgame", "group": "Qualitative Metrics", "label": "Intake Speed", "short": "Intake"},
+    {"key": "shooter_speed", "type": "rating", "page": "endgame", "group": "Qualitative Metrics", "label": "Shooter Speed", "short": "Shooter"}
+  ],
+  "columnOrder": [
+    "leave", "hive_tips_auto", "hive_tips_teleop", "flower_score", "flower_descore", "pollen_shooter",
+    "nectar_shooter", "park", "driver_quality", "robot_died", "defense_rating", "drivetrain_speed",
+    "intake_speed", "shooter_speed"
+  ]
+}

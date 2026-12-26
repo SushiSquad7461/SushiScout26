@@ -2,6 +2,7 @@
 spreadsheet. Each test runs the real trigger or callable and then looks at the
 rows that are left in the sheet."""
 
+import json
 import ssl
 import threading
 import time
@@ -16,10 +17,14 @@ with patch('firebase_admin.initialize_app'):
     import main  # noqa: E402
 
 from services.sheet_lease import LEASE_SECONDS, LeaseLostError, TabBusyError, TabLease
-from services.sheets_service import FRC_HEADERS, FTC_HEADERS, SheetsService
+from services import games
+from services.sheets_service import SheetsService
 from tests.fakes import (
     FakeDocument, FakeFirestore, FakeSheetsApi, FakeSpreadsheet, http_error)
+from tests.test_games import with_starter
 
+FRC, FTC = (games.bundled().games[i] for i in ('frc-2026', 'ftc-2026'))
+FRC_HEADERS, FTC_HEADERS = FRC.headers, FTC.headers
 TEAM, EVENT, TAB, BOOK = 't1', 't1_evt', 'evt', 'book1'
 _real_sleep = time.sleep
 
@@ -156,7 +161,7 @@ class ExportTestCase(unittest.TestCase):
         """A styled tab that already holds these (match, team, comment) rows."""
         svc = self.new_service()
         self.book.add_tab(TAB, [FRC_HEADERS] + [
-            svc.transform_match_report(self.report(m, t, comments=c))
+            svc.transform_match_report(self.report(m, t, comments=c), FRC)
             for m, t, c in reports])
 
     def summary(self, book=None):
@@ -194,9 +199,9 @@ class TestExportBasics(ExportTestCase):
     def test_the_first_row_does_not_get_the_look_of_the_header(self):
         """The fake refuses to insert a row under the header."""
         self.seed((1, 254, ''))
-        self.new_service().sync_rows(BOOK, TAB, 'FRC', {
+        self.new_service().sync_rows(BOOK, TAB, FRC, {
             f'{EVENT}_qm1_254': [],
-            f'{EVENT}_qm2_118': [self.new_service().transform_match_report(self.report(2, 118))]})
+            f'{EVENT}_qm2_118': [self.new_service().transform_match_report(self.report(2, 118), FRC)]})
         self.assertEqual(self.summary(), [(2, 118, '')])
 
     def test_delete_never_creates_the_tab(self):
@@ -224,6 +229,18 @@ class TestExportBasics(ExportTestCase):
         header, row = self.book.rows(TAB)
         self.assertEqual(header, FTC_HEADERS)
         self.assertEqual(row[header.index('Auto Hive Tips')], 7)
+
+    def test_a_new_game_needs_no_new_code(self):
+        self.db.collection('config').document('games').set({'json': json.dumps(with_starter())})
+        self.db.collection('events').document(EVENT).set(
+            {'teamId': TEAM, 'programType': 'FRC', 'gameId': 'frc-2099'})
+        self.export(self.save(gameId='frc-2099', gameData={'auto_scored': 7, 'endgame_result': 2}))
+
+        header, row = self.book.rows(TAB)
+        row = dict(zip(header, row))
+        self.assertEqual([row[h] for h in ('Team #', 'Auto Scored', 'Endgame', 'Leave')],
+                         [254, 7, 'Climb', 'No'])
+        self.assertIn(f'{TAB} Stats', self.book.tabs)
 
     def test_each_team_exports_to_its_own_spreadsheet(self):
         """Both teams scout the same competition, so both tabs have one name."""
@@ -359,7 +376,7 @@ class TestQuotaCost(ExportTestCase):
         labels over columns that hold something else."""
         unlabelled = [h.replace(' (/5)', '') for h in FRC_HEADERS]
         other = ['Timestamp', 'Match ID', 'Match #', 'Team #', 'Notes']
-        old_row = self.new_service().transform_match_report(self.report(1, 254))
+        old_row = self.new_service().transform_match_report(self.report(1, 254), FRC)
         for before, after in ((unlabelled, FRC_HEADERS), (other, other)):
             with self.subTest(before=before[4:7]):
                 self.instance = threading.local()
@@ -379,7 +396,7 @@ class TestQuotaCost(ExportTestCase):
         """A styled tab from before the NEW columns, with one report. A person
         added `own_headers` after our columns, and wrote in them."""
         self.instance = threading.local()  # a deploy starts new instances
-        row = self.new_service().transform_match_report(self.report(1, 254, comments='fast'))
+        row = self.new_service().transform_match_report(self.report(1, 254, comments='fast'), FRC)
         kept = [i for i, h in enumerate(FRC_HEADERS) if h not in self.NEW]
         header = [FRC_HEADERS[i] for i in kept]
         self.book.add_tab(TAB, [[*header, *own_headers], [*(row[i] for i in kept), *map(str.lower, own_headers)]],
@@ -389,7 +406,8 @@ class TestQuotaCost(ExportTestCase):
     def test_a_tab_from_before_a_new_column_gets_that_column(self):
         """New rows once used the new layout under the old headers: "Robot
         Broke" stood under "Comments"."""
-        for own in ((), ('Our Pick', 'Rank')):
+        # A team can have its own column with the name of our new one.
+        for own in ((), ('Our Pick', 'Rank'), ('Our Pick', 'Trench Traverse')):
             with self.subTest(own=own):
                 self._old_tab(*own)
                 self.book.calls.clear()
@@ -399,10 +417,11 @@ class TestQuotaCost(ExportTestCase):
 
                 header, old, new = self.book.rows(TAB)
                 self.assertEqual(header, [*FRC_HEADERS, *own])
-                old, new = dict(zip(header, old)), dict(zip(header, new))
+                self.assertEqual(old[len(FRC_HEADERS):], [h.lower() for h in own])
+                n = len(FRC_HEADERS)
+                old, new = dict(zip(header[:n], old)), dict(zip(header[:n], new))
                 self.assertEqual([old[h] for h in ('Team #', 'Auto Fuel', 'Comments', *self.NEW)],
                                  [254, 1, 'fast', '', '', ''])
-                self.assertEqual([old[h] for h in own], [h.lower() for h in own])
                 self.assertEqual([new[h] for h in ('Team #', 'Auto Fuel', 'Comments', *self.NEW)],
                                  [118, 7, 'slow', 'No', 'Robot Broke', '1:05'])
 
@@ -439,7 +458,7 @@ class TestQuotaCost(ExportTestCase):
     def test_new_columns_need_the_lease(self):
         header = self._old_tab()
         with self.assertRaises(LeaseLostError):
-            self.new_service().sync_rows(BOOK, TAB, 'FRC', {'x_1': [['row']]},
+            self.new_service().sync_rows(BOOK, TAB, FRC, {'x_1': [['row']]},
                                          Mock(side_effect=LeaseLostError('gone')))
         self.assertEqual(self.book.rows(TAB)[0], header)
 

@@ -5,6 +5,7 @@ import 'package:excel/excel.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:frontend/data/games/game.dart';
 import 'package:frontend/data/models/match_report.dart';
 import 'package:frontend/data/services/export_service.dart';
 
@@ -31,6 +32,11 @@ MatchReport _match({
     createdAt: DateTime(2026, 1, 1),
   );
 }
+
+/// The CSV and the Excel file have the same columns.
+List<String> _csvHeaders({required bool ftc}) => ExportService.buildCsvString([
+  _match(gameData: {ftc ? 'hive_tips_auto' : 'auto_fuel': 1}),
+], GameCatalog.bundled).split('\n').first.split(',');
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
@@ -64,17 +70,17 @@ void main() {
   final exports =
       <String, (Future<void> Function(List<MatchReport>), String, List<int>)>{
         'csv': (
-          ExportService.exportToCsv,
+          (m) => ExportService.exportToCsv(m, GameCatalog.bundled),
           'text/csv',
           [0xEF, 0xBB, 0xBF], // UTF-8 byte order mark
         ),
         'xlsx': (
-          ExportService.exportToExcel,
+          (m) => ExportService.exportToExcel(m, GameCatalog.bundled),
           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           ascii.encode('PK'),
         ),
         'pdf': (
-          ExportService.exportToPdf,
+          (m) => ExportService.exportToPdf(m, GameCatalog.bundled),
           'application/pdf',
           ascii.encode('%PDF'),
         ),
@@ -129,12 +135,12 @@ void main() {
     'csv: is UTF-8 with one byte order mark, so Excel keeps accents',
     () async {
       final matches = [_match(comments: 'café, "fast"')];
-      await ExportService.exportToCsv(matches);
+      await ExportService.exportToCsv(matches, GameCatalog.bundled);
 
       final bytes = sharedBytes();
       expect(
         utf8.decode(bytes.sublist(3)),
-        ExportService.buildCsvString(matches),
+        ExportService.buildCsvString(matches, GameCatalog.bundled),
       );
       expect(utf8.decode(bytes.sublist(3)), contains('Zoë Nuñez'));
       expect(bytes[3], ascii.encode('M').single, reason: 'only one mark');
@@ -144,14 +150,14 @@ void main() {
   test('csv: the shared file still neutralizes formulas', () async {
     await ExportService.exportToCsv([
       _match(scouter: '@SUM(A1)', comments: '=1+1'),
-    ]);
+    ], GameCatalog.bundled);
     final text = utf8.decode(sharedBytes().sublist(3));
     expect(text, contains("'@SUM(A1)"));
     expect(text, contains("'=1+1"));
   });
 
   test('xlsx: the shared file opens and holds the match', () async {
-    await ExportService.exportToExcel([_match()]);
+    await ExportService.exportToExcel([_match()], GameCatalog.bundled);
     final file = Excel.decodeBytes(sharedBytes());
     // An empty first sheet makes the whole export look empty in a preview.
     expect(file.tables.keys, ['Matches']);
@@ -159,7 +165,7 @@ void main() {
       for (final cells in file['Matches'].rows)
         [for (final cell in cells) cell?.value?.toString() ?? ''],
     ];
-    expect(headers, ExportService.headers(ftc: false));
+    expect(headers, _csvHeaders(ftc: false));
     final values = Map.fromIterables(headers, row);
     expect(values['Match'], '1');
     expect(values['Team'], '7461');
@@ -173,7 +179,7 @@ void main() {
       _match(gameData: const {'hive_tips_auto': 7}),
       _match(),
       _match(gameData: const {'hive_tips_auto': 9}),
-    ]);
+    ], GameCatalog.bundled);
     final file = Excel.decodeBytes(sharedBytes());
 
     expect(file.tables.keys, ['FTC Matches', 'FRC Matches']);
@@ -185,7 +191,7 @@ void main() {
         for (final cells in file[sheet].rows)
           [for (final cell in cells) cell?.value?.toString() ?? ''],
       ];
-      expect(headers, ExportService.headers(ftc: ftc));
+      expect(headers, _csvHeaders(ftc: ftc));
       final column = headers.indexOf(header);
       expect([for (final row in rows) row[column]], values);
     }
@@ -195,7 +201,7 @@ void main() {
   test('xlsx: numbers and yes/no values are not text', () async {
     Future<Map<String, CellValue?>> cellsOf(MatchReport match) async {
       shares.clear();
-      await ExportService.exportToExcel([match]);
+      await ExportService.exportToExcel([match], GameCatalog.bundled);
       final [headers, row] = Excel.decodeBytes(sharedBytes())['Matches'].rows;
       return {
         for (final (i, header) in headers.indexed)
@@ -220,12 +226,12 @@ void main() {
     expect(frc['Team'], const IntCellValue(7461));
     expect(frc['Auto Fuel'], const IntCellValue(3));
     expect(frc['Teleop Fuel'], const IntCellValue(0));
-    expect(frc['Auto Tower L1'], const BoolCellValue(true));
+    expect(frc['Auto L1 Hang'], const BoolCellValue(true));
     expect(frc['Robot Died'], const BoolCellValue(false));
+    expect(frc['Intake Speed'], const IntCellValue(0));
     for (final (header, text) in [
       ('Alliance', 'Red'),
       ('Scouter', '0254'),
-      ('Intake Speed', 'NaN'),
       ('Died At', '1:35'),
       ('Comments', '12'),
     ]) {
@@ -243,7 +249,9 @@ void main() {
 
   // Unlike the CSV, this file holds typed cells, so the text needs no guard.
   test('xlsx: a formula that a scout types stays text', () async {
-    await ExportService.exportToExcel([_match(comments: '=1+1')]);
+    await ExportService.exportToExcel([
+      _match(comments: '=1+1'),
+    ], GameCatalog.bundled);
     final row = Excel.decodeBytes(sharedBytes())['Matches'].rows[1];
 
     expect(row.last?.value, isA<TextCellValue>());

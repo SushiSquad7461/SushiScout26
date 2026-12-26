@@ -7,12 +7,14 @@ import 'package:frontend/data/local/preferences.dart';
 import 'package:frontend/data/models/match_report.dart';
 import 'package:frontend/data/repositories/firestore_repository.dart';
 import 'package:frontend/data/repositories/providers.dart';
-import 'package:frontend/presentation/factories/scouting_form_factory.dart';
+import 'package:frontend/presentation/screens/game_form.dart';
 import 'package:frontend/presentation/providers/auth_provider.dart';
 import 'package:frontend/presentation/screens/dashboard.dart';
 import 'package:frontend/presentation/widgets/connection_status.dart';
 import 'package:frontend/presentation/widgets/scouting_form_widget.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../support/games.dart';
 
 const _eventId = 'teamA_2026casj';
 
@@ -363,7 +365,7 @@ void _newReportTests(String program) {
           .push(
             MaterialPageRoute<void>(
               builder: (_) =>
-                  ScoutingFormFactory.create(event, existingMatch: match),
+                  GameForm(event: event, game: frcGame, existingMatch: match),
             ),
           );
       await tester.pumpAndSettle();

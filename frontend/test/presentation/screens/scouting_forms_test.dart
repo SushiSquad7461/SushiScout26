@@ -12,18 +12,19 @@ import 'package:frontend/data/models/event.dart';
 import 'package:frontend/data/models/match_report.dart';
 import 'package:frontend/data/repositories/firestore_repository.dart';
 import 'package:frontend/data/repositories/providers.dart';
-import 'package:frontend/presentation/factories/scouting_form_factory.dart';
+import 'package:frontend/presentation/screens/game_form.dart';
 import 'package:frontend/presentation/theme/app_theme.dart';
 import 'package:frontend/presentation/widgets/match_timer.dart';
 import 'package:frontend/presentation/widgets/scouting_form_widget.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../support/games.dart';
+
 const _eventId = 'teamA_2026test';
 
-/// The controls of one program's form, and the `gameData` they must write.
-///
-/// `test_sheets_service.py` checks that the Sheets export reads the same keys.
+/// The controls of one game's form, and the `gameData` they must write.
 class _Form {
+  final String gameId;
   final String program;
 
   /// The `gameData` of a report whose controls the scout never touched. The
@@ -44,6 +45,7 @@ class _Form {
   final String phaseAfter26s;
 
   const _Form({
+    required this.gameId,
     required this.program,
     required this.untouched,
     required this.toggles,
@@ -54,6 +56,7 @@ class _Form {
 }
 
 const _frc = _Form(
+  gameId: 'frc-2026',
   program: 'FRC',
   untouched: {
     'auto_fuel': 0,
@@ -99,6 +102,7 @@ const _frc = _Form(
 );
 
 const _ftc = _Form(
+  gameId: 'ftc-2026',
   program: 'FTC',
   untouched: {
     'leave': false,
@@ -142,6 +146,48 @@ const _ftc = _Form(
   phaseAfter26s: 'auto',
 );
 
+/// The game of `scripts/starter_game.json`. The app has no code for it, so these
+/// tests show that a new game needs none.
+const _starter = _Form(
+  gameId: starterId,
+  program: 'FRC',
+  untouched: {
+    'auto_leave': false,
+    'auto_scored': 0,
+    'teleop_scored': 0,
+    'teleop_missed': 0,
+    'ground_intake': false,
+    'station_intake': false,
+    'endgame_result': 0,
+    'defense_rating': 0,
+    'defense_cause': null,
+    'driver_skill': 0,
+    'drivetrain_speed': 0,
+    'intake_speed': 0,
+    'robot_died': false,
+    'died_at_seconds': null,
+    'died_reason': '',
+  },
+  toggles: [
+    ('autonomous', 'Leave', 'auto_leave'),
+    ('teleop', 'Robot Died / Disabled', 'robot_died'),
+    ('teleop', 'Ground Intake', 'ground_intake'),
+    ('teleop', 'Station Intake', 'station_intake'),
+  ],
+  counters: [
+    ('autonomous', 'Auto Scored', 'auto_scored'),
+    ('teleop', 'Teleop Scored', 'teleop_scored'),
+    ('teleop', 'Teleop Missed', 'teleop_missed'),
+  ],
+  sliders: [
+    ('Defense Rating', 'defense_rating'),
+    ('Driver Skill', 'driver_skill'),
+    ('Drivetrain Speed', 'drivetrain_speed'),
+    ('Intake Speed', 'intake_speed'),
+  ],
+  phaseAfter26s: 'teleop',
+);
+
 /// A repository whose saves can fail or hang, and that counts them.
 class _TestRepository extends FirestoreRepository {
   _TestRepository(super.firestore) : super(teamId: 'teamA');
@@ -160,19 +206,25 @@ class _TestRepository extends FirestoreRepository {
   }
 
   @override
-  Future<void> createMatch(String eventId, MatchReport match) =>
-      _save(match, () => super.createMatch(eventId, match));
+  Future<void> createMatch(
+    String eventId,
+    MatchReport match, {
+    String? newEventGameId,
+  }) => _save(
+    match,
+    () => super.createMatch(eventId, match, newEventGameId: newEventGameId),
+  );
 
   @override
   Future<void> updateMatch(String eventId, MatchReport match) =>
       _save(match, () => super.updateMatch(eventId, match));
 }
 
-/// Both forms repeat the same code, so every test runs on both.
+/// Every test runs on each game.
 /// `new_report_test.dart` covers duplicate reports and document ids.
 void main() {
-  for (final form in [_frc, _ftc]) {
-    group('${form.program} form', () => _formTests(form));
+  for (final form in [_frc, _ftc, _starter]) {
+    group('${form.gameId} form', () => _formTests(form));
   }
 
   // The counter of the FRC form can count several pieces for each tap.
@@ -203,15 +255,15 @@ void main() {
     await driver.openNew();
     await driver.goTo('endgame');
     await driver.tap(find.text('No Climb'));
-    await driver.tap(find.text('Level 2 Climb').last);
+    await driver.tap(find.text('Level 2').last);
     await driver.finish('submit');
     final report = await driver.savedReport();
     expect(report.gameData, {..._frc.untouched, 'teleop_tower_level': 2});
 
     await driver.openEdit(report);
     await driver.goTo('endgame');
-    await driver.tap(find.text('Level 2 Climb'));
-    await driver.tap(find.text('Level 3 Climb').last);
+    await driver.tap(find.text('Level 2'));
+    await driver.tap(find.text('Level 3').last);
     await driver.finish('save');
     expect((await driver.savedReport()).gameData['teleop_tower_level'], 3);
   });
@@ -351,11 +403,18 @@ void _formTests(_Form form) {
       expect(report.eventId, _eventId);
       expect(report.teamId, 'teamA');
       expect(report.programType, form.program);
+      expect(report.gameId, form.gameId);
 
       // This save also creates the event, and the event takes its program
       // from the report. A report with no program once made an FTC event FRC.
       final event = await driver.fake.collection('events').doc(_eventId).get();
       expect(event.data()!['programType'], form.program);
+      // The current game, also if this device opened the form of an older one.
+      // The next scouts get this form, and the sheet its columns.
+      expect(
+        event.data()!['gameId'],
+        catalogWithStarter.current(form.program).id,
+      );
     });
 
     testWidgets('"mark now" saves what the match clock of the program shows', (
@@ -991,6 +1050,7 @@ class _FormDriver {
         overrides: [
           sharedPreferencesProvider.overrideWithValue(prefs),
           firestoreRepositoryProvider.overrideWithValue(repo),
+          gameCatalogProvider.overrideWithValue(catalogWithStarter),
         ],
         child: MaterialApp(
           // The real theme: a banner was once illegible only in this one.
@@ -1000,8 +1060,9 @@ class _FormDriver {
               body: TextButton(
                 onPressed: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
-                    builder: (_) => ScoutingFormFactory.create(
-                      event,
+                    builder: (_) => GameForm(
+                      event: event,
+                      game: catalogWithStarter.games[form.gameId]!,
                       existingMatch: existing,
                     ),
                   ),
@@ -1034,6 +1095,7 @@ class _FormDriver {
       ).updateOverrides([
         sharedPreferencesProvider.overrideWithValue(_prefs),
         firestoreRepositoryProvider.overrideWithValue(repository),
+        gameCatalogProvider.overrideWithValue(catalogWithStarter),
       ]);
 
   Future<void> goTo(String page) async {

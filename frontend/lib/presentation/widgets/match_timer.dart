@@ -4,69 +4,9 @@ import 'dart:math';
 import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import '../../core/animations.dart';
+import '../../data/games/game.dart';
 import '../theme/app_theme.dart';
 import '../theme/team_brand.dart';
-
-/// The phase lengths of one program's match. [MatchTimer] takes one of these
-/// so the FRC and FTC forms can share the widget and still follow their own
-/// field clock.
-class MatchTiming {
-  final int autoSeconds;
-
-  /// The field-disabled pause between auto and teleop. The match clock holds
-  /// through it.
-  final int transitionSeconds;
-
-  /// Teleop length, including the endgame window.
-  final int teleopSeconds;
-
-  /// How many seconds before the end the ENDGAME phase starts.
-  final int endgameSeconds;
-
-  const MatchTiming({
-    required this.autoSeconds,
-    required this.transitionSeconds,
-    required this.teleopSeconds,
-    required this.endgameSeconds,
-  });
-
-  /// FRC 2026 REBUILT (game manual 6.4): 20s auto, 3s delay, 2:20 teleop, last
-  /// 30s is endgame. Check these numbers for each new game.
-  static const MatchTiming frc = MatchTiming(
-    autoSeconds: 20,
-    transitionSeconds: 3,
-    teleopSeconds: 140,
-    endgameSeconds: 30,
-  );
-
-  /// FTC 2026-27 BIOBUZZ: 30s auto, 8s transition, 2:00 teleop. The endgame
-  /// signal sounds with 20s left.
-  static const MatchTiming ftc = MatchTiming(
-    autoSeconds: 30,
-    transitionSeconds: 8,
-    teleopSeconds: 120,
-    endgameSeconds: 20,
-  );
-
-  /// The internal tick count that drives phases and progress. This is NOT
-  /// the clock the scout sees — see [clockSeconds].
-  int get totalSeconds => autoSeconds + transitionSeconds + teleopSeconds;
-
-  /// What the match clock reads before the match starts.
-  int get clockStartSeconds => autoSeconds + teleopSeconds;
-
-  /// The match clock reading for [remaining] internal ticks. Auto counts
-  /// down from [clockStartSeconds]. The clock then holds at the teleop
-  /// length through the transition, as on a real field, and teleop counts
-  /// down to 0:00. Teleop and endgame readings equal the internal count.
-  int clockSeconds(int remaining) {
-    if (remaining > totalSeconds - autoSeconds) {
-      return remaining - transitionSeconds;
-    }
-    if (remaining > teleopSeconds) return teleopSeconds;
-    return remaining;
-  }
-}
 
 /// Match timer.
 ///
@@ -90,9 +30,9 @@ class MatchTimerController extends ChangeNotifier {
   ///
   /// This is the match CLOCK reading (see [MatchTimer.clockSeconds]), so a
   /// "died at" time recorded from it matches what the scout was looking at.
-  final ValueNotifier<int> secondsRemaining = ValueNotifier<int>(
-    MatchTiming.frc.clockStartSeconds,
-  );
+  ///
+  /// [MatchTimer] sets it as soon as it is on the screen.
+  final ValueNotifier<int> secondsRemaining = ValueNotifier<int>(0);
 
   void start() {
     notifyListeners();
@@ -118,15 +58,14 @@ class MatchTimer extends StatefulWidget implements PreferredSizeWidget {
   /// to PRE-MATCH.
   final ValueChanged<Color>? onPhaseChanged;
 
-  /// The phase lengths this timer runs. Defaults to FRC; the FTC form passes
-  /// [MatchTiming.ftc].
+  /// The phase lengths this timer runs, from the game.
   final MatchTiming timing;
 
   const MatchTimer({
     super.key,
     this.controller,
     this.onPhaseChanged,
-    this.timing = MatchTiming.frc,
+    required this.timing,
   });
 
   @override

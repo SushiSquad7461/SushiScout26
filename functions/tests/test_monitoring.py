@@ -198,9 +198,9 @@ class TestSwallowedExportFailure(unittest.TestCase):
     """A report that cannot be converted is skipped, so nothing raises."""
 
     @patch('main.monitoring.report')
-    @patch('main._resolve_event_program_type', return_value='FRC')
+    @patch('main._resolve_game')
     @patch('services.sheets_service.get_sheets_service')
-    def test_is_reported(self, get_service, _program_type, report):
+    def test_is_reported(self, get_service, _game, report):
         failure = ValueError('bad value')
         service = get_service.return_value
         service.report_row.side_effect = failure

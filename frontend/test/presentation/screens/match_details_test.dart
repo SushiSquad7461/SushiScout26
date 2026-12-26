@@ -67,8 +67,7 @@ Finder _value(String label, String value) => find.descendant(
   matching: find.text(value),
 );
 
-/// Every label and value on the screen, in order. A label can repeat, such as
-/// "Fuel Scored" in the autonomous and in the teleop section.
+/// Every label and value on the screen, in order.
 List<(String, String)> _rows(WidgetTester tester, Set<String> labels) {
   final texts = [
     for (final text in tester.widgetList<Text>(find.byType(Text))) text.data!,
@@ -181,15 +180,15 @@ void main() {
         'shooting_range_far': false,
       },
       [
-        ('Fuel Scored', '3'),
+        ('Auto Fuel', '3'),
         ('L1 Hang', 'Yes'),
-        ('Fuel Scored', '17'),
-        ('Climb Level', 'Level 2'),
+        ('Teleop Fuel', '17'),
         ('Trench Traverse', 'Yes'),
         ('Bump Traverse', 'No'),
         ('Close Range', 'No'),
         ('Mid Range', 'Yes'),
         ('Far Range', 'No'),
+        ('Climb Result', 'Level 2'),
       ],
     ),
     (
@@ -205,9 +204,9 @@ void main() {
         'park': true,
       },
       [
-        ('Leave', 'Yes'),
-        ('Hive Tips', '3'),
-        ('Hive Tips', '17'),
+        ('Leave Start Area', 'Yes'),
+        ('Auto Hive Tips', '3'),
+        ('Teleop Hive Tips', '17'),
         ('Can Score Flowers', 'Yes'),
         ('Can Descore Flowers', 'No'),
         ('Pollen Shooter', 'Yes'),

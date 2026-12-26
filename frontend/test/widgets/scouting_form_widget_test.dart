@@ -5,6 +5,8 @@ import 'package:frontend/presentation/theme/team_brand.dart';
 import 'package:frontend/presentation/widgets/match_timer.dart';
 import 'package:frontend/presentation/widgets/scouting_form_widget.dart';
 
+import '../support/games.dart';
+
 void main() {
   group('ScoutingWizardBottomSlot', () {
     // Unequal slots push the page dots off center. A label that is wider
@@ -158,6 +160,7 @@ void main() {
                 bottom: ScoutingFormBrandBand(
                   timerController: timerController,
                   onPhaseChanged: (c) => flashed = c,
+                  timing: frcGame.timing,
                 ),
               ),
               body: const SizedBox(),
@@ -194,7 +197,7 @@ void main() {
             body: RobotDiedTimeAndReason(
               diedAtSeconds: null,
               liveSecondsRemaining: liveSeconds,
-              timing: MatchTiming.ftc,
+              timing: ftcGame.timing,
               onDiedAtSecondsChanged: (s) => captured = s,
               reasonController: TextEditingController(),
             ),
@@ -218,7 +221,7 @@ void main() {
             body: RobotDiedTimeAndReason(
               diedAtSeconds: 65,
               liveSecondsRemaining: liveSeconds,
-              timing: MatchTiming.ftc,
+              timing: ftcGame.timing,
               onDiedAtSecondsChanged: (_) {},
               reasonController: TextEditingController(),
             ),
@@ -240,7 +243,7 @@ void main() {
             body: RobotDiedTimeAndReason(
               diedAtSeconds: null,
               liveSecondsRemaining: null,
-              timing: MatchTiming.frc,
+              timing: frcGame.timing,
               onDiedAtSecondsChanged: (value) => saved = value,
               reasonController: TextEditingController(),
             ),
@@ -265,7 +268,7 @@ void main() {
             body: RobotDiedTimeAndReason(
               diedAtSeconds: null,
               liveSecondsRemaining: null,
-              timing: MatchTiming.frc,
+              timing: frcGame.timing,
               onDiedAtSecondsChanged: (value) => saved = value,
               reasonController: TextEditingController(),
             ),
@@ -301,7 +304,7 @@ void main() {
               body: RobotDiedTimeAndReason(
                 diedAtSeconds: 65,
                 liveSecondsRemaining: ValueNotifier<int>(120),
-                timing: MatchTiming.ftc,
+                timing: ftcGame.timing,
                 onDiedAtSecondsChanged: (value) => saved = value,
                 reasonController: TextEditingController(),
               ),
@@ -334,7 +337,7 @@ void main() {
               body: RobotDiedTimeAndReason(
                 diedAtSeconds: null,
                 liveSecondsRemaining: null,
-                timing: MatchTiming.ftc,
+                timing: ftcGame.timing,
                 onDiedAtSecondsChanged: (value) => saved = value,
                 reasonController: TextEditingController(),
               ),

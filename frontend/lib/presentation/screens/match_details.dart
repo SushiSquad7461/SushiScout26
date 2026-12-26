@@ -1,14 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../data/games/game.dart';
 import '../../data/models/event.dart';
 import '../../data/models/match_report.dart';
 import '../../data/repositories/providers.dart';
-import '../factories/scouting_form_factory.dart';
 import '../theme/app_theme.dart';
 import '../theme/team_brand.dart';
 import '../widgets/color_bar.dart';
 import '../widgets/brand_mascot.dart';
 import '../widgets/scouting_form_widget.dart' show RobotDiedTimeAndReason;
+import 'game_form.dart';
 
 /// Material 3 styled match details screen with comprehensive data display.
 class MatchDetailsScreen extends ConsumerStatefulWidget {
@@ -61,6 +62,22 @@ class _MatchDetailsScreenState extends ConsumerState<MatchDetailsScreen> {
       return;
     }
 
+    // The game of the report, not of the event. The program of an event can
+    // change after the match. The wrong form would show zeros for the stored
+    // values, and then save its own keys.
+    final game = ref.read(gameCatalogProvider).ofReport(match);
+    if (!game.isKnown) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'This device does not have the form of this report yet. Connect to '
+            'the internet, then try again.',
+          ),
+        ),
+      );
+      return;
+    }
+
     final repo = ref.read(firestoreRepositoryProvider);
     Event? event;
     try {
@@ -84,6 +101,7 @@ class _MatchDetailsScreenState extends ConsumerState<MatchDetailsScreen> {
         tbaKey: rawCode,
         startDate: match.createdAt,
         teamId: match.teamId,
+        gameId: match.gameId,
       );
     }
 
@@ -106,7 +124,7 @@ class _MatchDetailsScreenState extends ConsumerState<MatchDetailsScreen> {
     final updated = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (context) =>
-            ScoutingFormFactory.create(event!, existingMatch: match),
+            GameForm(event: event!, game: game, existingMatch: match),
       ),
     );
 
@@ -122,9 +140,7 @@ class _MatchDetailsScreenState extends ConsumerState<MatchDetailsScreen> {
     final brand = BrandScope.of(context);
     final allianceColor = AppTheme.allianceColor(match.alliance);
 
-    // Program type: the top-level field first, then FTC gameData keys
-    // (BIOBUZZ, or a legacy DECODE report).
-    final isFtc = match.isFtc;
+    final game = ref.watch(gameCatalogProvider).ofReport(match);
 
     return Scaffold(
       body: CustomScrollView(
@@ -233,7 +249,7 @@ class _MatchDetailsScreenState extends ConsumerState<MatchDetailsScreen> {
                   // rules out, so no container fill here. No avatar: the
                   // design's FRC chip is the bare word in a box.
                   Chip(
-                    label: Text(isFtc ? "FTC" : "FRC"),
+                    label: Text(game.program),
                     padding: EdgeInsets.zero,
                     labelPadding: const EdgeInsets.symmetric(
                       horizontal: AppTheme.spacingSm,
@@ -276,14 +292,10 @@ class _MatchDetailsScreenState extends ConsumerState<MatchDetailsScreen> {
             padding: const EdgeInsets.all(AppTheme.spacingMd),
             sliver: SliverList(
               delegate: SliverChildListDelegate([
-                if (isFtc)
-                  ..._buildFtcSections(context, allianceColor)
-                else
-                  ..._buildFrcSections(context, allianceColor),
+                ..._buildSections(game, allianceColor),
 
                 // Comments section
                 if (match.comments.isNotEmpty) ...[
-                  const SizedBox(height: AppTheme.spacingMd),
                   _SectionCard(
                     title: "comments",
                     accentColor: allianceColor,
@@ -291,11 +303,11 @@ class _MatchDetailsScreenState extends ConsumerState<MatchDetailsScreen> {
                       Text(match.comments, style: theme.textTheme.bodyMedium),
                     ],
                   ),
+                  const SizedBox(height: AppTheme.spacingMd),
                 ],
 
                 // Robot died warning
                 if (match.robotDied) ...[
-                  const SizedBox(height: AppTheme.spacingMd),
                   Card(
                     color: colorScheme.surface,
                     shape: RoundedRectangleBorder(
@@ -351,156 +363,49 @@ class _MatchDetailsScreenState extends ConsumerState<MatchDetailsScreen> {
     );
   }
 
-  List<Widget> _buildFrcSections(BuildContext context, Color allianceColor) {
-    return [
-      _SectionCard(
-        title: "autonomous",
-        accentColor: allianceColor,
-        children: [
-          _DataRow(label: "Fuel Scored", value: "${match.autoFuel}"),
-          _DataRow(label: "L1 Hang", value: match.autoTowerL1 ? "Yes" : "No"),
-        ],
-      ),
-      const SizedBox(height: AppTheme.spacingMd),
-      _SectionCard(
-        title: "teleop",
-        accentColor: allianceColor,
-        children: [
-          _DataRow(label: "Fuel Scored", value: "${match.teleopFuel}"),
-          _DataRow(
-            label: "Climb Level",
-            value: "Level ${match.teleopTowerLevel}",
-          ),
-        ],
-      ),
-      const SizedBox(height: AppTheme.spacingMd),
-      _SectionCard(
-        title: "traversal",
-        accentColor: allianceColor,
-        children: [
-          _DataRow(
-            label: "Trench Traverse",
-            value: match.trenchTraverse ? "Yes" : "No",
-          ),
-          _DataRow(
-            label: "Bump Traverse",
-            value: match.bumpTraverse ? "Yes" : "No",
-          ),
-        ],
-      ),
-      const SizedBox(height: AppTheme.spacingMd),
-      _SectionCard(
-        title: "shooting range",
-        accentColor: allianceColor,
-        children: [
-          _DataRow(
-            label: "Close Range",
-            value: match.shootingRangeClose ? "Yes" : "No",
-          ),
-          _DataRow(
-            label: "Mid Range",
-            value: match.shootingRangeMid ? "Yes" : "No",
-          ),
-          _DataRow(
-            label: "Far Range",
-            value: match.shootingRangeFar ? "Yes" : "No",
-          ),
-        ],
-      ),
-      ..._buildPerformance(
-        allianceColor,
-        driverLabel: "Driver Skill",
-        driverKey: 'driver_skill',
-      ),
-    ];
-  }
-
-  /// The ratings, in the order of the form. Both programs record the same
-  /// ones, except for the driver. An older report can lack some: skip those,
-  /// because an empty rating looks like a zero that a scout gave.
-  List<Widget> _buildPerformance(
-    Color allianceColor, {
-    required String driverLabel,
-    required String driverKey,
-  }) {
+  /// One card for each page and each group of the game, then the ratings.
+  List<Widget> _buildSections(GameDefinition game, Color allianceColor) {
     final data = match.gameData;
-    // Same wording as the review page of the forms.
-    final cause = switch (match.defenseCause) {
-      'broke' => "Robot Broke",
-      'strategic' => "Strategic",
-      _ => null,
-    };
-    final rows = [
-      for (final (label, key) in [
-        ("Defense Rating", 'defense_rating'),
-        (driverLabel, driverKey),
-        ("Drivetrain Speed", 'drivetrain_speed'),
-        ("Intake Speed", 'intake_speed'),
-        ("Shooter Speed", 'shooter_speed'),
-      ]) ...[
-        if (data[key] case final num rating)
-          _RatingRow(label: label, value: rating.toInt()),
-        if (key == 'defense_rating' && cause != null)
-          _DataRow(label: "Defense Cause", value: cause),
-      ],
-    ];
-    if (rows.isEmpty) return const [];
-
-    return [
-      const SizedBox(height: AppTheme.spacingMd),
-      _SectionCard(
-        title: "performance",
-        accentColor: allianceColor,
-        children: rows,
-      ),
-    ];
-  }
-
-  List<Widget> _buildFtcSections(BuildContext context, Color allianceColor) {
-    String yesNo(bool v) => v ? "Yes" : "No";
-
-    return [
-      _SectionCard(
-        title: "autonomous",
-        accentColor: allianceColor,
-        children: [
-          _DataRow(label: "Leave", value: yesNo(match.leave)),
-          _DataRow(label: "Hive Tips", value: "${match.hiveTipsAuto}"),
-        ],
-      ),
-      const SizedBox(height: AppTheme.spacingMd),
-      _SectionCard(
-        title: "teleop",
-        accentColor: allianceColor,
-        children: [
-          _DataRow(label: "Hive Tips", value: "${match.hiveTipsTeleop}"),
-        ],
-      ),
-      const SizedBox(height: AppTheme.spacingMd),
-      _SectionCard(
-        title: "capabilities",
-        accentColor: allianceColor,
-        children: [
-          _DataRow(label: "Can Score Flowers", value: yesNo(match.flowerScore)),
-          _DataRow(
-            label: "Can Descore Flowers",
-            value: yesNo(match.flowerDescore),
+    final cards = <(String, List<Widget>)>[
+      for (final page in GamePage.values)
+        for (final (group, fields) in game.groupsOf(page))
+          (
+            (group ?? page.title).toLowerCase(),
+            [
+              for (final field in fields)
+                if (field.type != FieldType.rating)
+                  _DataRow(label: field.label, value: field.text(data)),
+            ],
           ),
-          _DataRow(label: "Pollen Shooter", value: yesNo(match.pollenShooter)),
-          _DataRow(label: "Nectar Shooter", value: yesNo(match.nectarShooter)),
+      (
+        "performance",
+        [
+          for (final field in game.fields)
+            // An older report can lack a rating. An empty one looks like a zero
+            // that a scout gave.
+            if (field.type == FieldType.rating && data[field.key] is num) ...[
+              _RatingRow(
+                label: field.label,
+                value: (data[field.key] as num).toInt(),
+              ),
+              if (field.key == defenseRatingKey)
+                if (defenseCauseLabels[match.defenseCause] case final cause?)
+                  _DataRow(label: "Defense Cause", value: cause),
+            ],
         ],
       ),
-      const SizedBox(height: AppTheme.spacingMd),
-      _SectionCard(
-        title: "endgame",
-        accentColor: allianceColor,
-        children: [_DataRow(label: "Park", value: yesNo(match.park))],
-      ),
-      ..._buildPerformance(
-        allianceColor,
-        driverLabel: "Driver Quality",
-        driverKey: 'driver_quality',
-      ),
+    ];
+
+    return [
+      for (final (title, rows) in cards)
+        if (rows.isNotEmpty) ...[
+          _SectionCard(
+            title: title,
+            accentColor: allianceColor,
+            children: rows,
+          ),
+          const SizedBox(height: AppTheme.spacingMd),
+        ],
     ];
   }
 }

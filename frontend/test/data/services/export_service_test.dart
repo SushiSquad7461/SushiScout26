@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:frontend/data/games/game.dart';
 import 'package:frontend/data/models/match_report.dart';
 import 'package:frontend/data/services/export_service.dart';
 
@@ -111,7 +112,9 @@ List<List<String>> _parseCsv(String csv) {
 
 /// The one exported row of [match], as header -> value. Keeps the column order.
 Map<String, String> _exported(MatchReport match) {
-  final rows = _parseCsv(ExportService.buildCsvString([match]));
+  final rows = _parseCsv(
+    ExportService.buildCsvString([match], GameCatalog.bundled),
+  );
   expect(rows, hasLength(2));
   expect(rows[1], hasLength(rows[0].length));
   return Map.fromIterables(rows[0], rows[1]);
@@ -130,10 +133,10 @@ void main() {
         'Alliance: Red',
         'Scouter: Alice',
         'Auto Fuel: 13',
-        'Auto Tower L1: true',
+        'Auto L1 Hang: true',
         'Teleop Fuel: 47',
-        'Teleop Tower: 2',
-        'Defense: 4',
+        'Climb Level: Level 2',
+        'Defense Rating: 4',
         'Driver Skill: 5',
         'Robot Died: true',
         'Trench Traverse: true',
@@ -182,7 +185,8 @@ void main() {
   group('ExportService.buildCsvString', () {
     test('throws ArgumentError for empty matches', () {
       expect(
-        () => ExportService.buildCsvString(<MatchReport>[]),
+        () =>
+            ExportService.buildCsvString(<MatchReport>[], GameCatalog.bundled),
         throwsArgumentError,
       );
     });
@@ -191,7 +195,7 @@ void main() {
       final rows = _parseCsv(
         ExportService.buildCsvString([
           for (final n in [2, 3, 1]) _frcMatch(matchNumber: n),
-        ]),
+        ], GameCatalog.bundled),
       );
       expect(rows.map((row) => row.first), ['Match', '2', '3', '1']);
     });
@@ -204,27 +208,37 @@ void main() {
         for (final n in [5, 6]) _frcMatch(matchNumber: n),
       ];
       final ftc = _ftcMatch();
-      final frcRows = _parseCsv(ExportService.buildCsvString(frc));
-      final ftcRows = _parseCsv(ExportService.buildCsvString([ftc]));
+      final frcRows = _parseCsv(
+        ExportService.buildCsvString(frc, GameCatalog.bundled),
+      );
+      final ftcRows = _parseCsv(
+        ExportService.buildCsvString([ftc], GameCatalog.bundled),
+      );
       const emptyLine = [''];
 
-      expect(_parseCsv(ExportService.buildCsvString([frc[0], ftc, frc[1]])), [
-        ...frcRows,
-        emptyLine,
-        ...ftcRows,
-      ]);
-      expect(_parseCsv(ExportService.buildCsvString([ftc, ...frc])), [
-        ...ftcRows,
-        emptyLine,
-        ...frcRows,
-      ]);
+      expect(
+        _parseCsv(
+          ExportService.buildCsvString([
+            frc[0],
+            ftc,
+            frc[1],
+          ], GameCatalog.bundled),
+        ),
+        [...frcRows, emptyLine, ...ftcRows],
+      );
+      expect(
+        _parseCsv(
+          ExportService.buildCsvString([ftc, ...frc], GameCatalog.bundled),
+        ),
+        [...ftcRows, emptyLine, ...frcRows],
+      );
     });
 
     test('a legacy DECODE match exports BIOBUZZ defaults', () {
       final legacy = _frcMatch().copyWith(
         gameData: const {'leave': true, 'artifacts_auto': 7},
       );
-      final csv = ExportService.buildCsvString([legacy]);
+      final csv = ExportService.buildCsvString([legacy], GameCatalog.bundled);
       final row = csv.split('\n')[1].split(',');
       expect(row.sublist(4, 12), [
         'true',
@@ -241,14 +255,14 @@ void main() {
     test('escapes comma in comments by wrapping in quotes', () {
       final csv = ExportService.buildCsvString([
         _frcMatch(comments: 'good auto, bad teleop'),
-      ]);
+      ], GameCatalog.bundled);
       expect(csv, contains('"good auto, bad teleop"'));
     });
 
     test('escapes double-quote in comments by doubling it', () {
       final csv = ExportService.buildCsvString([
         _frcMatch(comments: 'said "fast"'),
-      ]);
+      ], GameCatalog.bundled);
       expect(csv, contains('"said ""fast"""'));
     });
 
@@ -262,7 +276,7 @@ void main() {
     test('leaves plain comments unquoted', () {
       final csv = ExportService.buildCsvString([
         _frcMatch(comments: 'plain comment'),
-      ]);
+      ], GameCatalog.bundled);
       expect(csv, contains('plain comment'));
       expect(csv, isNot(contains('"plain comment"')));
     });
@@ -283,12 +297,7 @@ void main() {
               alliance: payload,
               scouterName: payload,
               comments: payload,
-              gameData: {
-                for (final key in match.gameData.keys)
-                  // The typed getters already refuse text for the rest.
-                  if (match.gameData[key] is! bool && !key.startsWith('hive_'))
-                    key: payload,
-              },
+              gameData: {for (final key in match.gameData.keys) key: payload},
             ),
           );
 
@@ -302,7 +311,8 @@ void main() {
           expect(row['Scouter'], "'$payload", reason: reason);
           expect(row['Died Reason'], "'$payload", reason: reason);
           expect(row['Comments'], "'$payload", reason: reason);
-          expect(row['Intake Speed'], "'$payload", reason: reason);
+          // Text in the place of a number is no number.
+          expect(row['Intake Speed'], '0', reason: reason);
         }
       }
     });
@@ -317,13 +327,15 @@ void main() {
     test('does not disturb a comment that merely contains = later on', () {
       final csv = ExportService.buildCsvString([
         _frcMatch(comments: 'score = 12'),
-      ]);
+      ], GameCatalog.bundled);
       expect(csv, contains('score = 12'));
       expect(csv, isNot(contains("'score")));
     });
 
     test('leaves an empty comment empty', () {
-      final csv = ExportService.buildCsvString([_frcMatch(comments: '')]);
+      final csv = ExportService.buildCsvString([
+        _frcMatch(comments: ''),
+      ], GameCatalog.bundled);
       expect(csv, isNot(contains("'")));
     });
 

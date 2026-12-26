@@ -113,19 +113,30 @@ def _is_team_member(auth_token: dict | None, team_id: str) -> bool:
     return team_id in (auth_token.get('teams') or {})
 
 
-def _resolve_event_program_type(event_id: str, report_data: dict | None = None) -> str:
-    """Resolve programType for an event. The event doc is authoritative
-    so the sheet schema doesn't get locked to FRC just because a match
-    was written without programType."""
-    event_doc = get_db().collection('events').document(event_id).get()
-    if event_doc.exists:
-        program_type = (event_doc.to_dict() or {}).get('programType')
-        if program_type:
-            return program_type
+def _load_games():
+    """The published games, or the ones that came with this deploy."""
+    from services import games
 
-    if report_data:
-        return report_data.get('programType') or 'FRC'
-    return 'FRC'
+    snap = get_db().collection('config').document('games').get()
+    if snap.exists:
+        try:
+            return games.published((snap.to_dict() or {}).get('json'))
+        except games.GameError as e:
+            # Only an edit by hand can cause this: scripts/games.py checks first.
+            logger.error(f"config/games is not usable, using the bundled games: {e}")
+            monitoring.report(e)
+    return games.bundled()
+
+
+def _resolve_game(event_id: str, report_data: dict | None = None):
+    """The game of an event, which decides the columns of its tab. The event doc
+    is authoritative, so the sheet doesn't get locked to FRC just because a
+    match was written without programType, and all rows have one layout."""
+    report = report_data or {}
+    event_doc = get_db().collection('events').document(event_id).get()
+    event = (event_doc.to_dict() or {}) if event_doc.exists else report
+    program_type = event.get('programType') or report.get('programType') or 'FRC'
+    return _load_games().resolve(program_type, event.get('gameId'))
 
 
 def _resolve_team_id(event_id: str, report_data: dict | None = None) -> str:
@@ -218,10 +229,7 @@ def _export_documents(spreadsheet_id: str, tab: str, event_id: str, team_id: str
         and (data.get('teamId') or team_id) == team_id
         and _event_tab_name(data.get('eventId') or '', team_id) == tab
     }
-    # The event doc is authoritative for programType — the match doc's field
-    # may be missing (legacy writes, external admin writes) which used to
-    # silently force the sheet to FRC columns on first sync of an FTC event.
-    program_type = _resolve_event_program_type(event_id, next(iter(live.values()), None))
+    game = _resolve_game(event_id, next(iter(live.values()), None))
     service = get_sheets_service()
 
     rows, unreadable = {}, set()
@@ -233,8 +241,7 @@ def _export_documents(spreadsheet_id: str, tab: str, event_id: str, team_id: str
         rows.setdefault(key, [])
         if report_id in live:
             try:
-                rows[key].append(service.report_row(
-                    report_id, {**data, 'programType': program_type}))
+                rows[key].append(service.report_row(report_id, data, game))
             except Exception as e:
                 logger.error(f"Failed to sync report {report_id}: {e}")
                 monitoring.report(e)
@@ -243,7 +250,7 @@ def _export_documents(spreadsheet_id: str, tab: str, event_id: str, team_id: str
     for key in unreadable:
         del rows[key]
 
-    removed = service.sync_rows(spreadsheet_id, tab, program_type, rows, check)
+    removed = service.sync_rows(spreadsheet_id, tab, game, rows, check)
     synced = sum(map(len, rows.values()))
     return {'synced': synced, 'failed': len(live) - synced, 'removed': removed}
 

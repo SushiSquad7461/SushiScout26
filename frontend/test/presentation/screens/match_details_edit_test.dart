@@ -10,12 +10,13 @@ import 'package:frontend/data/models/event.dart';
 import 'package:frontend/data/models/match_report.dart';
 import 'package:frontend/data/repositories/firestore_repository.dart';
 import 'package:frontend/data/repositories/providers.dart';
-import 'package:frontend/presentation/screens/frc_rebuilt_form.dart';
-import 'package:frontend/presentation/screens/ftc_biobuzz_form.dart';
+import 'package:frontend/presentation/screens/game_form.dart';
 import 'package:frontend/presentation/screens/match_details.dart';
 import 'package:frontend/presentation/theme/app_theme.dart';
 import 'package:frontend/presentation/theme/team_brand.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../support/games.dart';
 
 const _eventId = 'teamA_2026test';
 const _brand = TeamBrands.fallback;
@@ -78,6 +79,7 @@ void main() {
         overrides: [
           sharedPreferencesProvider.overrideWithValue(prefs),
           firestoreRepositoryProvider.overrideWithValue(repository ?? repo),
+          gameCatalogProvider.overrideWithValue(catalogWithStarter),
         ],
         child: MaterialApp(
           theme: AppTheme.light(_brand),
@@ -131,6 +133,37 @@ void main() {
     },
   );
 
+  // The program or the game of an event can change after the match. Another form
+  // would show zeros for the stored values, and then save its own keys.
+  for (final (gameId, gameData, expected) in [
+    ('', {'auto_fuel': 3}, 'frc-2026'),
+    ('', {'hive_tips_auto': 3}, 'ftc-2026'), // stored as FRC by an old build
+    ('', {'artifacts_auto': 3}, 'ftc-2026'), // a DECODE report
+    (starterId, {'auto_scored': 3}, starterId),
+    ('frc-2150', {'auto_x': 3}, null),
+  ]) {
+    testWidgets('an edit uses the form of the report ($gameId, $gameData)', (
+      tester,
+    ) async {
+      await openDetails(
+        tester,
+        _frcMatch().copyWith(gameId: gameId, gameData: gameData),
+      );
+      await tester.tap(find.byIcon(Icons.edit_outlined));
+      await tester.pumpAndSettle();
+
+      if (expected == null) {
+        expect(find.byType(GameForm), findsNothing);
+        expect(find.textContaining('does not have the form'), findsOneWidget);
+        // The value is still on the screen.
+        expect(find.text('auto_x'), findsOneWidget);
+        return;
+      }
+      final form = tester.widget<GameForm>(find.byType(GameForm));
+      expect(form.game.id, expected);
+    });
+  }
+
   testWidgets('leaving the wizard without a save returns to the details', (
     tester,
   ) async {
@@ -157,11 +190,11 @@ void main() {
     await tester.tap(find.byIcon(Icons.edit_outlined));
     answer.complete(null);
     await tester.pumpAndSettle();
-    expect(find.byType(FrcRebuiltForm), findsOneWidget);
+    expect(find.byType(GameForm), findsOneWidget);
 
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(find.byType(FrcRebuiltForm), findsNothing);
+    expect(find.byType(GameForm), findsNothing);
   });
 
   testWidgets('a slow read for one report does not block another report', (
@@ -191,8 +224,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Icons.edit_outlined));
     await tester.pumpAndSettle();
-    final form = find.byType(FrcRebuiltForm);
-    expect(tester.widget<FrcRebuiltForm>(form).existingMatch!.id, 'm2');
+    final form = find.byType(GameForm);
+    expect(tester.widget<GameForm>(form).existingMatch!.id, 'm2');
 
     // The late answer must not open the form of the first report.
     slow.complete(null);
@@ -221,7 +254,7 @@ void main() {
 
     answer.complete(null);
     await tester.pumpAndSettle();
-    expect(find.byType(FrcRebuiltForm), findsNothing);
+    expect(find.byType(GameForm), findsNothing);
     expect(find.text('open details'), findsOneWidget);
   });
 
@@ -230,10 +263,10 @@ void main() {
     for (var i = 0; i < 2; i++) {
       await tester.tap(find.byIcon(Icons.edit_outlined));
       await tester.pumpAndSettle();
-      expect(find.byType(FrcRebuiltForm), findsOneWidget);
+      expect(find.byType(GameForm), findsOneWidget);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      expect(find.byType(FrcRebuiltForm), findsNothing);
+      expect(find.byType(GameForm), findsNothing);
     }
   });
 
@@ -264,7 +297,8 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
 
-      final form = tester.widget<FtcBioBuzzForm>(find.byType(FtcBioBuzzForm));
+      final form = tester.widget<GameForm>(find.byType(GameForm));
+      expect(form.game.id, 'ftc-2026');
       expect(form.existingMatch!.id, 'm1');
       expect(form.eventId, _eventId);
       expect(form.event.tbaKey, '2026test');

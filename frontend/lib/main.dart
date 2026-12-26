@@ -17,6 +17,7 @@ import 'data/local/preferences.dart';
 import 'data/repositories/providers.dart';
 import 'data/repositories/rejected_writes.dart';
 import 'presentation/providers/auth_provider.dart';
+import 'presentation/providers/live_games_provider.dart';
 import 'presentation/widgets/auth_wrapper.dart';
 import 'presentation/widgets/rejected_write_banner.dart';
 import 'presentation/theme/app_theme.dart';
@@ -75,6 +76,9 @@ Future<void> _startApp() async {
       sharedPreferencesProvider.overrideWithValue(prefs),
       activeTeamIdProvider.overrideWith(
         (ref) => ref.watch(currentTeamIdProvider),
+      ),
+      gameCatalogProvider.overrideWith(
+        (ref) => ref.watch(liveGameCatalogProvider),
       ),
       firestoreRepositoryProvider.overrideWith((ref) {
         final teamId = ref.watch(activeTeamIdProvider);

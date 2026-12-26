@@ -6,153 +6,56 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:share_plus/share_plus.dart';
+import '../games/game.dart';
 import '../models/match_report.dart';
 
 class ExportService {
-  /// Detects an FTC match with the same rule as [MatchReport.isFtc]:
-  /// programType first, then the BIOBUZZ or legacy DECODE gameData keys.
-  static bool _isFtc(MatchReport m) => m.isFtc;
-
-  /// Label for a stored 'broke'/'strategic' defense_cause value, matching
-  /// the wording sheets_service.py uses for the same field on the backend
-  /// export. An unset or unrecognized cause renders as an empty string.
-  static const Map<String, String> _defenseCauseLabels = {
-    'broke': 'Robot Broke',
-    'strategic': 'Strategic',
-  };
-
   /// Formats a died_at_seconds value (seconds remaining on the match
   /// clock) as mm:ss, matching RobotDiedTimeAndReason.formatMmSs and the
   /// backend export's _format_died_at. Returns '' when the robot never
   /// died.
-  static String _formatDiedAt(dynamic secondsRemaining) {
-    if (secondsRemaining is! num) return '';
-    final total = secondsRemaining.toInt();
+  static String _formatDiedAt(int? total) {
+    if (total == null) return '';
     final minutes = total ~/ 60;
     final secs = (total % 60).toString().padLeft(2, '0');
     return '$minutes:$secs';
   }
 
-  /// Returns column headers appropriate for the program type.
-  static List<String> _headers(bool ftc) => ftc
-      ? [
-          'Match',
-          'Team',
-          'Alliance',
-          'Scouter',
-          'Leave',
-          'Auto Hive Tips',
-          'Teleop Hive Tips',
-          'Flower Score',
-          'Flower Descore',
-          'Pollen Shooter',
-          'Nectar Shooter',
-          'Park',
-          'Driver Quality',
-          'Robot Died',
-          'Defense Rating',
-          'Drivetrain Speed',
-          'Intake Speed',
-          'Shooter Speed',
-          'Defense Cause',
-          'Died At',
-          'Died Reason',
-          'Comments',
-        ]
-      : [
-          'Match',
-          'Team',
-          'Alliance',
-          'Scouter',
-          'Auto Fuel',
-          'Auto Tower L1',
-          'Teleop Fuel',
-          'Teleop Tower',
-          'Defense',
-          'Driver Skill',
-          'Robot Died',
-          // Named as in FRC_HEADERS (functions/services/sheets_service.py).
-          'Trench Traverse',
-          'Bump Traverse',
-          'Shooting Close',
-          'Shooting Mid',
-          'Shooting Far',
-          'Drivetrain Speed',
-          'Intake Speed',
-          'Shooter Speed',
-          'Defense Cause',
-          'Died At',
-          'Died Reason',
-          'Comments',
-        ];
+  /// The columns of a game: the same names and the same order as in the team's
+  /// Google Sheet (`functions/services/games.py`), without its first two.
+  static List<String> _headers(GameDefinition game) => [
+    'Match',
+    'Team',
+    'Alliance',
+    'Scouter',
+    for (final key in game.columnOrder)
+      key == 'robot_died' ? 'Robot Died' : game.field(key)!.column,
+    'Defense Cause',
+    'Died At',
+    'Died Reason',
+    'Comments',
+  ];
 
   /// Extracts a row of values from a match report. Numbers and yes/no values
   /// keep their type for the Excel cells. The CSV and the PDF write them as text.
-  static List<Object> _rowValues(MatchReport m, bool ftc) {
-    final gd = m.gameData;
-    if (ftc) {
-      return [
-        m.matchNumber,
-        m.teamNumber,
-        m.alliance,
-        m.scouterName,
-        gd['leave'] ?? false,
-        m.hiveTipsAuto,
-        m.hiveTipsTeleop,
-        m.flowerScore,
-        m.flowerDescore,
-        m.pollenShooter,
-        m.nectarShooter,
-        m.park,
-        gd['driver_quality'] ?? 0,
-        gd['robot_died'] ?? false,
-        gd['defense_rating'] ?? 0,
-        gd['drivetrain_speed'] ?? 0,
-        gd['intake_speed'] ?? 0,
-        gd['shooter_speed'] ?? 0,
-        _defenseCauseLabels[gd['defense_cause']] ?? '',
-        _formatDiedAt(gd['died_at_seconds']),
-        gd['died_reason'] ?? '',
-        m.comments,
-      ];
-    }
-    return [
-      m.matchNumber,
-      m.teamNumber,
-      m.alliance,
-      m.scouterName,
-      gd['auto_fuel'] ?? 0,
-      gd['auto_tower_l1'] ?? 0,
-      gd['teleop_fuel'] ?? 0,
-      gd['teleop_tower_level'] ?? 0,
-      gd['defense_rating'] ?? 0,
-      gd['driver_skill'] ?? 0,
-      gd['robot_died'] ?? false,
-      gd['trench_traverse'] ?? false,
-      gd['bump_traverse'] ?? false,
-      gd['shooting_range_close'] ?? false,
-      gd['shooting_range_mid'] ?? false,
-      gd['shooting_range_far'] ?? false,
-      gd['drivetrain_speed'] ?? 0,
-      gd['intake_speed'] ?? 0,
-      gd['shooter_speed'] ?? 0,
-      _defenseCauseLabels[gd['defense_cause']] ?? '',
-      _formatDiedAt(gd['died_at_seconds']),
-      gd['died_reason'] ?? '',
-      m.comments,
-    ];
-  }
+  static List<Object> _rowValues(MatchReport m, GameDefinition game) => [
+    m.matchNumber,
+    m.teamNumber,
+    m.alliance,
+    m.scouterName,
+    for (final key in game.columnOrder)
+      key == 'robot_died' ? m.robotDied : game.field(key)!.cell(m.gameData),
+    defenseCauseLabels[m.defenseCause] ?? '',
+    _formatDiedAt(m.diedAtSeconds),
+    m.diedReason,
+    m.comments,
+  ];
 
-  /// The reports of each program (true for FTC), in the order of first
-  /// appearance. The programs have different columns, so each one needs its
-  /// own table.
-  static Map<bool, List<MatchReport>> _byProgram(List<MatchReport> matches) {
-    final programs = <bool, List<MatchReport>>{};
-    for (final m in matches) {
-      (programs[_isFtc(m)] ??= []).add(m);
-    }
-    return programs;
-  }
+  /// The title of a table, if there is more than one.
+  static String _title(GameDefinition game, Iterable<GameDefinition> all) =>
+      all.where((other) => other.program == game.program).length == 1
+      ? game.program
+      : game.id;
 
   // ---------------------------------------------------------------------------
   // Sharing
@@ -192,25 +95,21 @@ class ExportService {
   // CSV
   // ---------------------------------------------------------------------------
 
-  /// Returns the column headers used for the given program type.
-  /// Exposed for tests.
-  static List<String> headers({required bool ftc}) => _headers(ftc);
-
   /// Builds the full CSV string for the given matches (pure, no IO). With two
-  /// programs, each has its own header row, and an empty line is between them.
+  /// games, each has its own header row, and an empty line is between them.
   ///
   /// Throws [ArgumentError] if [matches] is empty.
-  static String buildCsvString(List<MatchReport> matches) {
+  static String buildCsvString(List<MatchReport> matches, GameCatalog games) {
     if (matches.isEmpty) {
       throw ArgumentError('Cannot export an empty match list to CSV.');
     }
     final buffer = StringBuffer();
-    _byProgram(matches).forEach((ftc, reports) {
+    games.group(matches).forEach((game, reports) {
       if (buffer.isNotEmpty) buffer.writeln();
-      buffer.writeln(_headers(ftc).map(_escapeCsvField).join(','));
+      buffer.writeln(_headers(game).map(_escapeCsvField).join(','));
       for (final m in reports) {
         buffer.writeln(
-          _rowValues(m, ftc).map((v) => _escapeCsvField('$v')).join(','),
+          _rowValues(m, game).map((v) => _escapeCsvField('$v')).join(','),
         );
       }
     });
@@ -221,11 +120,14 @@ class ExportService {
   ///
   /// Throws [ArgumentError] if [matches] is empty.
   /// Throws [Exception] on sharing errors.
-  static Future<void> exportToCsv(List<MatchReport> matches) async {
+  static Future<void> exportToCsv(
+    List<MatchReport> matches,
+    GameCatalog games,
+  ) async {
     try {
       // The leading byte order mark tells Excel the file is UTF-8. Without
       // it, Excel shows an accented name such as "Zoë" as "ZoÃ«".
-      final bytes = utf8.encode('\uFEFF${buildCsvString(matches)}');
+      final bytes = utf8.encode('\uFEFF${buildCsvString(matches, games)}');
       await _shareFile(
         bytes,
         name: 'sushiscout_export.csv',
@@ -278,35 +180,38 @@ class ExportService {
   };
 
   /// Exports match reports to an Excel (.xlsx) file and opens the share dialog.
-  /// With two programs, each has its own sheet.
+  /// With two games, each has its own sheet.
   ///
   /// Throws [ArgumentError] if [matches] is empty.
   /// Throws [Exception] on sharing errors.
-  static Future<void> exportToExcel(List<MatchReport> matches) async {
+  static Future<void> exportToExcel(
+    List<MatchReport> matches,
+    GameCatalog games,
+  ) async {
     if (matches.isEmpty) {
       throw ArgumentError('Cannot export an empty match list to Excel.');
     }
 
     try {
-      final programs = _byProgram(matches);
-      String sheetName(bool ftc) => programs.length == 1
+      final tables = games.group(matches);
+      String sheetName(GameDefinition game) => tables.length == 1
           ? 'Matches'
-          : (ftc ? 'FTC Matches' : 'FRC Matches');
+          : '${_title(game, tables.keys)} Matches';
 
       final excel = Excel.createExcel();
       // Rename the default sheet. Adding a second one left an empty sheet in
       // front, and a phone preview shows the first sheet.
-      excel.rename(excel.getDefaultSheet()!, sheetName(programs.keys.first));
+      excel.rename(excel.getDefaultSheet()!, sheetName(tables.keys.first));
 
-      programs.forEach((ftc, reports) {
-        final Sheet sheet = excel[sheetName(ftc)];
+      tables.forEach((game, reports) {
+        final Sheet sheet = excel[sheetName(game)];
 
         // Header
-        sheet.appendRow(_headers(ftc).map((h) => TextCellValue(h)).toList());
+        sheet.appendRow(_headers(game).map((h) => TextCellValue(h)).toList());
 
         // Data rows
         for (final m in reports) {
-          sheet.appendRow(_rowValues(m, ftc).map(_excelCell).toList());
+          sheet.appendRow(_rowValues(m, game).map(_excelCell).toList());
         }
       });
 
@@ -333,7 +238,7 @@ class ExportService {
   // PDF
   // ---------------------------------------------------------------------------
 
-  /// Builds the PDF bytes for the given matches. With two programs, each has
+  /// Builds the PDF bytes for the given matches. With two games, each has
   /// its own table.
   ///
   /// This function does no file or share IO. It loads the bundled Roboto font
@@ -341,12 +246,15 @@ class ExportService {
   /// makes this function throw. Exposed for tests.
   ///
   /// Throws [ArgumentError] if [matches] is empty.
-  static Future<Uint8List> buildPdfBytes(List<MatchReport> matches) async {
+  static Future<Uint8List> buildPdfBytes(
+    List<MatchReport> matches,
+    GameCatalog games,
+  ) async {
     if (matches.isEmpty) {
       throw ArgumentError('Cannot export an empty match list to PDF.');
     }
 
-    final programs = _byProgram(matches);
+    final tables = games.group(matches);
 
     final fontData = await rootBundle.load('assets/fonts/Roboto-Regular.ttf');
     final ttf = pw.Font.ttf(fontData);
@@ -364,11 +272,11 @@ class ExportService {
         build: (pw.Context context) {
           return [
             pw.Header(level: 0, child: pw.Text('SushiScout Match Reports')),
-            for (final MapEntry(key: ftc, value: reports)
-                in programs.entries) ...[
-              if (programs.length > 1)
-                pw.Header(level: 1, child: pw.Text(ftc ? 'FTC' : 'FRC')),
-              _pdfTable(context, reports, ftc),
+            for (final MapEntry(key: game, value: reports)
+                in tables.entries) ...[
+              if (tables.length > 1)
+                pw.Header(level: 1, child: pw.Text(_title(game, tables.keys))),
+              _pdfTable(context, reports, game),
             ],
           ];
         },
@@ -381,9 +289,9 @@ class ExportService {
   static pw.Widget _pdfTable(
     pw.Context context,
     List<MatchReport> matches,
-    bool ftc,
+    GameDefinition game,
   ) {
-    final headers = _headers(ftc);
+    final headers = _headers(game);
     // The PDF table drops the free-text columns (Died Reason, Comments):
     // they are too wide for a fixed-width table row.
     const freeTextColumns = {'Died Reason', 'Comments'};
@@ -404,7 +312,7 @@ class ExportService {
       data: <List<String>>[
         pdfHeaders,
         ...matches.map((m) {
-          final row = _rowValues(m, ftc);
+          final row = _rowValues(m, game);
           // Keep only the columns that pdfHeaders kept.
           return [for (final i in keepIdx) '${row[i]}'];
         }),
@@ -416,14 +324,17 @@ class ExportService {
   ///
   /// Throws [ArgumentError] if [matches] is empty.
   /// Throws [Exception] on font-loading or sharing errors.
-  static Future<void> exportToPdf(List<MatchReport> matches) async {
+  static Future<void> exportToPdf(
+    List<MatchReport> matches,
+    GameCatalog games,
+  ) async {
     if (matches.isEmpty) {
       throw ArgumentError('Cannot export an empty match list to PDF.');
     }
 
     try {
       await _shareFile(
-        await buildPdfBytes(matches),
+        await buildPdfBytes(matches, games),
         name: 'sushiscout_export.pdf',
         mimeType: 'application/pdf',
       );

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:frontend/data/games/game.dart';
 import 'package:frontend/data/models/match_report.dart';
 import 'package:frontend/data/services/export_service.dart';
 
@@ -128,13 +129,15 @@ void main() {
       final bytes = await ExportService.buildPdfBytes([
         _frcMatch(matchNumber: 1),
         _frcMatch(matchNumber: 2),
-      ]);
+      ], GameCatalog.bundled);
 
       expect(_startsWithPdfMagic(bytes), isTrue);
     });
 
     test('builds a PDF for FTC matches with the bundled font', () async {
-      final bytes = await ExportService.buildPdfBytes([_ftcMatch()]);
+      final bytes = await ExportService.buildPdfBytes([
+        _ftcMatch(),
+      ], GameCatalog.bundled);
 
       expect(_startsWithPdfMagic(bytes), isTrue);
     });
@@ -142,7 +145,7 @@ void main() {
     test('builds a PDF when a scouter name has non-ASCII characters', () async {
       final bytes = await ExportService.buildPdfBytes([
         _frcMatch(scouter: 'José Ñandú'),
-      ]);
+      ], GameCatalog.bundled);
 
       expect(_startsWithPdfMagic(bytes), isTrue);
     });
@@ -153,7 +156,7 @@ void main() {
       Future<int> pagesFor(int matches) async => _pageCount(
         await ExportService.buildPdfBytes([
           for (var i = 1; i <= matches; i++) _frcMatch(matchNumber: i),
-        ]),
+        ], GameCatalog.bundled),
       );
 
       final short = await pagesFor(1);
@@ -169,6 +172,7 @@ void main() {
       for (final match in [_frcMatch(), _ftcMatch()]) {
         final bytes = await ExportService.buildPdfBytes(
           List.filled(25, match.copyWith(teamNumber: 10021)),
+          GameCatalog.bundled,
         );
         expect(_pageCount(bytes), 1, reason: match.programType);
       }
@@ -183,7 +187,7 @@ void main() {
         ([_frcMatch(), _ftcMatch()], [frcOnly, ftcOnly], <String>[]),
       ]) {
         final headers = _headerWords(
-          await ExportService.buildPdfBytes(matches),
+          await ExportService.buildPdfBytes(matches, GameCatalog.bundled),
         );
         expect(headers, containsAll(words));
         expect(headers.intersection(others.toSet()), isEmpty);
@@ -195,14 +199,14 @@ void main() {
     test('has no page limit that an event can reach', () async {
       final bytes = await ExportService.buildPdfBytes([
         for (var i = 1; i <= 800; i++) _frcMatch(matchNumber: i),
-      ]);
+      ], GameCatalog.bundled);
 
       expect(_pageCount(bytes), greaterThan(21));
     });
 
     test('throws ArgumentError for an empty match list', () async {
       await expectLater(
-        ExportService.buildPdfBytes(const []),
+        ExportService.buildPdfBytes(const [], GameCatalog.bundled),
         throwsArgumentError,
       );
     });

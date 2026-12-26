@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:frontend/data/games/game.dart';
 import 'package:frontend/data/local/preferences.dart';
 import 'package:frontend/data/models/event.dart';
 import 'package:frontend/data/models/match_report.dart';
@@ -17,13 +18,14 @@ import 'package:frontend/data/repositories/rejected_writes.dart';
 import 'package:frontend/presentation/providers/auth_provider.dart';
 import 'package:frontend/presentation/providers/event_providers.dart';
 import 'package:frontend/presentation/screens/dashboard.dart';
-import 'package:frontend/presentation/screens/frc_rebuilt_form.dart';
-import 'package:frontend/presentation/screens/ftc_biobuzz_form.dart';
+import 'package:frontend/presentation/screens/game_form.dart';
 import 'package:frontend/presentation/screens/match_details.dart';
 import 'package:frontend/presentation/widgets/color_bar.dart';
 import 'package:frontend/presentation/widgets/connection_status.dart';
 import 'package:frontend/presentation/widgets/rejected_write_banner.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../support/games.dart';
 
 /// A repository whose event read is whatever the test needs it to be. Offline
 /// with no cached document, Firestore throws instead of returning null.
@@ -111,6 +113,7 @@ void main() {
     AuthRepository? auth,
     String programType = 'FRC',
     TransitionBuilder? builder,
+    GameCatalog? games,
   }) async {
     SharedPreferences.setMockInitialValues({
       PrefKeys.eventCode: '2026casj',
@@ -126,6 +129,7 @@ void main() {
         currentTeamIdProvider.overrideWithValue('teamA'),
         if (matches != null)
           matchesViewProvider.overrideWith((ref) => Stream.value(matches)),
+        if (games != null) gameCatalogProvider.overrideWithValue(games),
         if (auth != null) authRepositoryProvider.overrideWithValue(auth),
       ],
     );
@@ -223,7 +227,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final form = tester.widget<FrcRebuiltForm>(find.byType(FrcRebuiltForm));
+      final form = tester.widget<GameForm>(find.byType(GameForm));
       expect(form.eventId, 'teamA_2026casj');
       expect(form.event.tbaKey, '2026casj');
       expect(form.event.teamId, 'teamA');
@@ -235,11 +239,11 @@ void main() {
       tester,
     ) async {
       await tapStart(tester, () => Completer<Event?>().future);
-      expect(find.byType(FrcRebuiltForm), findsNothing);
+      expect(find.byType(GameForm), findsNothing);
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
 
-      expect(find.byType(FrcRebuiltForm), findsOneWidget);
+      expect(find.byType(GameForm), findsOneWidget);
       expect(find.text(readFailed), findsOneWidget);
     });
 
@@ -252,15 +256,15 @@ void main() {
       await tester.pump();
       answer.complete(null);
       await tester.pumpAndSettle();
-      expect(find.byType(FrcRebuiltForm), findsOneWidget);
+      expect(find.byType(GameForm), findsOneWidget);
 
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      expect(find.byType(FrcRebuiltForm), findsNothing);
+      expect(find.byType(GameForm), findsNothing);
 
       await tester.tap(find.text('start scouting'));
       await tester.pumpAndSettle();
-      expect(find.byType(FrcRebuiltForm), findsOneWidget);
+      expect(find.byType(GameForm), findsOneWidget);
     });
 
     testWidgets('a change of the event during the read opens the new event', (
@@ -275,7 +279,7 @@ void main() {
       answer.complete(null);
       await tester.pumpAndSettle();
 
-      final form = tester.widget<FrcRebuiltForm>(find.byType(FrcRebuiltForm));
+      final form = tester.widget<GameForm>(find.byType(GameForm));
       expect(form.eventId, 'teamA_2026wasno');
     });
 
@@ -296,7 +300,7 @@ void main() {
       events.complete([]);
       await tester.pumpAndSettle();
 
-      final form = tester.widget<FrcRebuiltForm>(find.byType(FrcRebuiltForm));
+      final form = tester.widget<GameForm>(find.byType(GameForm));
       expect(form.eventId, 'teamA_2026wasno');
     });
 
@@ -311,7 +315,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byType(FtcBioBuzzForm), findsOneWidget);
+      expect(find.byType(GameForm), findsOneWidget);
+      expect(
+        tester.widget<GameForm>(find.byType(GameForm)).game.id,
+        GameCatalog.bundled.current('FTC').id,
+      );
     });
 
     // Without this, one scout with the wrong setting records an FRC report at
@@ -333,16 +341,59 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byType(FtcBioBuzzForm), findsOneWidget);
+      expect(find.byType(GameForm), findsOneWidget);
+      expect(
+        tester.widget<GameForm>(find.byType(GameForm)).game.id,
+        'ftc-2026',
+      );
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString(PrefKeys.programType), 'FTC');
     });
+
+    // Kickoff day: a new game is published, and no app was updated.
+    for (final (name, event, expected) in [
+      ('a new event gets the new game', null, starterId),
+      ('an event from before the game files keeps its game', '', 'frc-2026'),
+      ('an event of last season keeps its game', 'frc-2026', 'frc-2026'),
+      ('an event of an unknown game opens no form', 'frc-2150', null),
+    ]) {
+      testWidgets('after a publish, $name', (tester) async {
+        await pumpDashboard(
+          tester,
+          repo: _EventReadRepository(
+            () async => event == null
+                ? null
+                : Event(
+                    id: _eventId,
+                    name: '2026casj',
+                    programType: 'FRC',
+                    tbaKey: '2026casj',
+                    startDate: DateTime(2026),
+                    teamId: 'teamA',
+                    gameId: event,
+                  ),
+          ),
+          matches: noMatches,
+          games: catalogWithStarter,
+        );
+        await tester.tap(find.text('start scouting'));
+        await tester.pumpAndSettle();
+
+        if (expected == null) {
+          expect(find.byType(GameForm), findsNothing);
+          expect(find.textContaining('does not have the form'), findsOneWidget);
+          return;
+        }
+        final form = tester.widget<GameForm>(find.byType(GameForm));
+        expect(form.game.id, expected);
+      });
+    }
 
     testWidgets('says that a missing event is not set up yet', (tester) async {
       await tapStart(tester, () async => null);
       await tester.pumpAndSettle();
 
-      expect(find.byType(FrcRebuiltForm), findsOneWidget);
+      expect(find.byType(GameForm), findsOneWidget);
       expect(
         find.text(
           "Event 2026casj isn't set up yet. The next match you save sets it "

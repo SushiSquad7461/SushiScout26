@@ -162,7 +162,7 @@ void main() {
 
       final matches = await repo.getMatches('teamA_evt');
       expect(matches, hasLength(1));
-      expect(matches.single.autoFuel, 9);
+      expect(matches.single.gameData['auto_fuel'], 9);
     });
 
     // An edit does not say if the report is in the trash. A new document from

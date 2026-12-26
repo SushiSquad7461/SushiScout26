@@ -16,11 +16,26 @@ from services import sheet_style
 from services.sheet_style import (
     STATS_KEY, STATS_TAB_KEY, STYLE_KEY, event_tab_requests,
     stats_chart_requests, stats_tab_requests)
-from services.sheets_service import FRC_HEADERS, FTC_HEADERS
+from services import games
+from services.games import Game, header_of
 from tests.fakes import http_error
-from tests.test_sheets_export import EVENT, TAB, ExportTestCase
+from tests.test_games import starter
+from tests.test_sheets_export import EVENT, FRC, FRC_HEADERS, FTC, TAB, ExportTestCase
 
-PROGRAMS = {'FRC': FRC_HEADERS, 'FTC': FTC_HEADERS}
+
+def many_fields():
+    """A game with more fields that score than the stats tab first had room for."""
+    data = starter()
+    data['fields'] += [{'key': f'more_{i}', 'type': 'counter', 'page': 'teleop',
+                        'label': f'More {i}', 'points': i} for i in range(12)]
+    data['fields'] += [{'key': f'choice_{n}', 'type': 'select', 'page': 'auto', 'label': f'Choice {n}',
+                        'options': [{'value': i, 'label': f'C{n} {i}', 'points': i} for i in range(n)]}
+                       for n in range(2, 7)]
+    return Game(data)
+
+
+# Every game file, so that a new game gets these checks too.
+PROGRAMS = {**games.bundled().games, 'starter': Game(starter()), 'many fields': many_fields()}
 STATS = f'{TAB} Stats'
 _SCHEMAS = json.loads((Path(googleapiclient.__file__).parent / 'discovery_cache' / 'documents'
                        / 'sheets.v4.json').read_text(encoding='utf-8'))['schemas']
@@ -62,12 +77,12 @@ def formulas(value):
 class TestRequests(unittest.TestCase):
 
     def each_batch(self):
-        for program, headers in PROGRAMS.items():
-            for name, batch in (('event', event_tab_requests(7, headers)),
-                                ('stats', stats_tab_requests(8, "sam's", headers, 1)
-                                 + stats_chart_requests(8, "sam's", headers))):
+        for program, game in PROGRAMS.items():
+            for name, batch in (('event', event_tab_requests(7, game)),
+                                ('stats', stats_tab_requests(8, "sam's", game, 1)
+                                 + stats_chart_requests(8, "sam's", game))):
                 with self.subTest(program=program, tab=name):
-                    yield batch, headers
+                    yield batch, game
 
     def test_the_api_knows_every_field(self):
         for batch, _ in self.each_batch():
@@ -84,37 +99,54 @@ class TestRequests(unittest.TestCase):
                 self.assertEqual(code.count('('), code.count(')'), formula)
 
     def test_stats_reference_whole_columns_of_the_event_tab_only(self):
-        for batch, headers in self.each_batch():
+        for batch, _ in self.each_batch():
             for tab, cells in re.findall(r"('(?:[^']|'')*')!([A-Z:0-9]+)", ' '.join(formulas(batch))):
                 self.assertEqual(tab, "'sam''s'")
                 self.assertRegex(cells, r'^([A-Z]+):\1$')
 
     def test_the_team_list_is_not_longer_than_the_rows_with_formulas(self):
-        for headers in PROGRAMS.values():
-            teams = sheet_style._stats_columns('evt', headers)[2]
+        for game in PROGRAMS.values():
+            teams = sheet_style._stats_columns('evt', game)[2]
             self.assertIn('ARRAY_CONSTRAIN(SORT(', teams)
             self.assertTrue(teams.endswith(f';{sheet_style.TEAM_ROWS};1));"")'), teams)
 
+    def test_the_parts_of_the_stats_tab_do_not_overlap(self):
+        for name, game in PROGRAMS.items():
+            with self.subTest(name):
+                table, helpers, _, charts = sheet_style._stats_columns('evt', game)
+                first = sheet_style._first_helper(table)
+                self.assertGreater(first, len(table))  # the charts start in the gap
+                add = stats_tab_requests(8, 'evt', game)[0]['addSheet']['properties']['gridProperties']
+                self.assertGreaterEqual(add['columnCount'], first + len(helpers))
+                titles = [c[0] for c in table]
+                self.assertEqual(len(titles), len(set(titles)))
+                # Each chart column holds what its title says.
+                rows = [title for title, _ in helpers]
+                for _, _, series in charts[1:]:
+                    labels = [rows[column - first] for column, _ in series]
+                    self.assertIn(labels[::-1], [[o['label'] for o in f['options']]
+                                                 for f in game.fields if 'options' in f])
+
     def test_an_event_tab_gets_no_cell_values(self):
-        for headers in PROGRAMS.values():
-            for request in event_tab_requests(7, headers):
+        for game in PROGRAMS.values():
+            for request in event_tab_requests(7, game):
                 self.assertNotIn('updateCells', request)
                 self.assertNotIn('userEnteredValue', request.get('repeatCell', {}).get('cell', {}))
 
     def test_only_match_id_is_hidden(self):
-        for headers in PROGRAMS.values():
+        for game in PROGRAMS.values():
             hidden = [r['updateDimensionProperties']['range']['startIndex']
-                      for r in event_tab_requests(7, headers)
+                      for r in event_tab_requests(7, game)
                       if r.get('updateDimensionProperties', {}).get('properties', {}).get('hiddenByUser')]
-            self.assertEqual(hidden, [headers.index('Match ID')])
+            self.assertEqual(hidden, [game.headers.index('Match ID')])
 
 
 class TestEventColors(unittest.TestCase):
     """What color a cell gets. The first rule that matches wins."""
 
-    def color(self, headers, header, value, died='No'):
-        column = headers.index(header)
-        for request in event_tab_requests(7, headers):
+    def color(self, game, header, value, died='No'):
+        column = game.headers.index(header)
+        for request in event_tab_requests(7, game):
             rule = request.get('addConditionalFormatRule', {}).get('rule')
             if not rule or not any(r['startColumnIndex'] <= column < r['endColumnIndex']
                                    for r in rule['ranges']):
@@ -133,23 +165,32 @@ class TestEventColors(unittest.TestCase):
         return None
 
     def test_every_rating_column_is_a_heatmap_and_zero_is_grey(self):
-        for headers in PROGRAMS.values():
-            for header in (h for h in headers if '(/5)' in h):
-                self.assertEqual([self.color(headers, header, v) for v in range(6)],
+        for game in PROGRAMS.values():
+            for header in (h for h in game.headers if '(/5)' in h):
+                self.assertEqual([self.color(game, header, v) for v in range(6)],
                                  [f'rating {v}' for v in range(6)])
 
     def test_yes_is_good_except_for_a_dead_robot(self):
-        for headers, column in ((FRC_HEADERS, 'Auto L1 Hang'), (FTC_HEADERS, 'Park')):
-            self.assertEqual(self.color(headers, column, 'Yes'), 'yes')
-            self.assertEqual(self.color(headers, column, 'No'), 'no')
-            self.assertEqual(self.color(headers, 'Robot Died', 'Yes'), 'died')
-            self.assertEqual(self.color(headers, 'Robot Died', 'No'), 'alive')
+        for game, column in ((FRC, 'Auto L1 Hang'), (FTC, 'Park')):
+            self.assertEqual(self.color(game, column, 'Yes'), 'yes')
+            self.assertEqual(self.color(game, column, 'No'), 'no')
+            self.assertEqual(self.color(game, 'Robot Died', 'Yes'), 'died')
+            self.assertEqual(self.color(game, 'Robot Died', 'No'), 'alive')
 
     def test_a_dead_robot_colors_only_the_cells_without_a_color(self):
-        self.assertEqual(self.color(FRC_HEADERS, 'Comments', 'x', died='Yes'), 'dead row')
-        self.assertEqual(self.color(FRC_HEADERS, 'Comments', 'x'), None)
-        self.assertEqual(self.color(FRC_HEADERS, 'Driver Skill (/5)', 5, died='Yes'), 'rating 5')
-        self.assertEqual(self.color(FRC_HEADERS, 'Teleop Fuel', 9, died='Yes'), 'gradient')
+        self.assertEqual(self.color(FRC, 'Comments', 'x', died='Yes'), 'dead row')
+        self.assertEqual(self.color(FRC, 'Comments', 'x'), None)
+        self.assertEqual(self.color(FRC, 'Driver Skill (/5)', 5, died='Yes'), 'rating 5')
+        self.assertEqual(self.color(FRC, 'Teleop Fuel', 9, died='Yes'), 'gradient')
+
+    def test_each_option_has_its_own_color_from_worst_to_best(self):
+        for game in PROGRAMS.values():
+            for field in (f for f in game.fields if f['type'] == 'select'):
+                colors = [self.color(game, header_of(field), o['label']) for o in field['options']]
+                self.assertEqual(len(set(colors)), len(field['options']))
+                # By the look, because a rating or a yes/no can have the same one.
+                self.assertEqual([sheet_style._COLORS[c] for c in (colors[0], colors[-1])],
+                                 [sheet_style._COLORS[c] for c in ('option 0', 'option 5')])
 
     def test_every_fill_has_readable_text(self):
         def luminance(color):
@@ -217,7 +258,7 @@ class TestWhenATabIsFormatted(ExportTestCase):
 
         self.assertEqual(tab['rules'][:2], theirs)
         self.assertEqual(tab['rules'][2:], [
-            r['addConditionalFormatRule']['rule'] for r in event_tab_requests(5, FRC_HEADERS)
+            r['addConditionalFormatRule']['rule'] for r in event_tab_requests(5, FRC)
             if 'addConditionalFormatRule' in r])
         self.assertEqual((tab['banding'], tab['filter']), (['theirs'], {'range': 'theirs'}))
         self.assertIn(STATS, self.book.tabs)
@@ -262,6 +303,18 @@ class TestWhenATabIsFormatted(ExportTestCase):
         self.cold_export()
         self.assertEqual(stats['formulas'], wanted)
         self.assertEqual(len(stats['charts']), 2)
+
+    def test_a_stats_tab_from_before_a_new_field_is_not_touched(self):
+        """Its titles are in other columns, so new formulas would be wrong."""
+        self.export(self.save())
+        stats = self.book.tabs[STATS]
+        stats['rows'][0].remove('Teleop fuel')
+        before = dict(stats['formulas'])
+        stats['formulas'][1] = before[1] = '#REF!'
+        del self.book.tabs[TAB]
+        self.cold_export()
+        self.assertEqual(stats['formulas'], before)
+        self.assertIn(STATS_KEY, self.book.tabs[TAB]['markers'])
 
     def test_a_failure_never_drops_the_row_and_is_tried_again(self):
         # The batches: create the tab, color it, add the stats tab, add its charts.
@@ -335,7 +388,7 @@ class TestWhenATabIsFormatted(ExportTestCase):
         tab = self.book.tabs[TAB]
         rules = len(tab['rules'])
         with self.assertRaises(HttpError):
-            self.book.batchUpdate('x', {'requests': event_tab_requests(tab['id'], FRC_HEADERS)}).execute()
+            self.book.batchUpdate('x', {'requests': event_tab_requests(tab['id'], FRC)}).execute()
         self.assertEqual(len(self.book.tabs[TAB]['rules']), rules)
 
     def test_an_ftc_event_has_ftc_stats(self):

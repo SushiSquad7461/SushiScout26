@@ -1,5 +1,2 @@
-"""Services module for Firebase Functions."""
-
-from .sheets_service import SheetsService, get_sheets_service
-
-__all__ = ['SheetsService', 'get_sheets_service']
+"""Services of the Cloud Functions. Import a module from here, not a name:
+scripts/games.py loads `games` without the packages that the others need."""

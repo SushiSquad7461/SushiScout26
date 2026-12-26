@@ -8,9 +8,9 @@ import '../../data/repositories/providers.dart';
 import '../../data/repositories/rejected_writes.dart';
 import '../../data/models/match_report.dart';
 import '../../data/models/event.dart';
+import 'game_form.dart';
 import 'match_details.dart';
 import 'trash_screen.dart';
-import '../factories/scouting_form_factory.dart';
 import '../theme/app_theme.dart';
 import '../theme/team_brand.dart';
 import '../widgets/connection_status.dart';
@@ -172,7 +172,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     // formula triggers, letting a scout's comment run as a formula in whoever
     // opened the export.
     try {
-      await ExportService.exportToCsv(matches);
+      await ExportService.exportToCsv(matches, ref.read(gameCatalogProvider));
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -186,7 +186,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
   Future<void> _exportExcel(List<MatchReport> matches) async {
     try {
-      await ExportService.exportToExcel(matches);
+      await ExportService.exportToExcel(matches, ref.read(gameCatalogProvider));
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -203,7 +203,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
   Future<void> _exportPdf(List<MatchReport> matches) async {
     try {
-      await ExportService.exportToPdf(matches);
+      await ExportService.exportToPdf(matches, ref.read(gameCatalogProvider));
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -239,6 +239,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(settingsProvider);
+    // Keeps the published games loaded, also while the match list is empty.
+    ref.watch(gameCatalogProvider);
     final eventCode = settings[PrefKeys.eventCode] ?? "Unknown Event";
     final brand = BrandScope.of(context);
     final theme = Theme.of(context);
@@ -466,28 +468,19 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           tbaKey: eventCode, // raw code: schedule/TBA
           startDate: DateTime.now(),
           teamId: ref.read(currentTeamIdProvider) ?? '',
+          gameId: ref.read(gameCatalogProvider).current(programType).id,
         );
 
-        Navigator.of(context).push(
-          MaterialPageRoute(
-            builder: (context) => ScoutingFormFactory.create(dummyEvent),
-          ),
-        );
+        _pushForm(dummyEvent);
         return;
       }
 
       // Firestore-wins: sync local preference to match event
       if (event.programType != programType) {
-        ref
-            .read(settingsProvider.notifier)
-            .setProgramType(event.programType);
+        ref.read(settingsProvider.notifier).setProgramType(event.programType);
       }
 
-      Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (context) => ScoutingFormFactory.create(event!),
-        ),
-      );
+      _pushForm(event);
     } catch (e, stackTrace) {
       debugPrint('Scout Match error: $e\n$stackTrace');
       if (mounted) {
@@ -501,6 +494,26 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         );
       }
     }
+  }
+
+  void _pushForm(Event event) {
+    final game = ref.read(gameCatalogProvider).ofEvent(event);
+    if (game == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'This device does not have the form of this event yet. Connect to '
+            'the internet, then try again.',
+          ),
+        ),
+      );
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => GameForm(event: event, game: game),
+      ),
+    );
   }
 
   Widget _buildLoadError(BuildContext context, Object error) {
@@ -616,16 +629,10 @@ class _MatchCard extends ConsumerWidget {
     final brand = BrandScope.of(context);
 
     // Build summary from game data
-    String summary = "";
-    if (match.gameData.containsKey('auto_fuel')) {
-      summary =
-          "auto ${match.gameData['auto_fuel']} · tele ${match.gameData['teleop_fuel']}";
-    } else if (match.isFtc) {
-      summary =
-          "hive tips: auto ${match.hiveTipsAuto} · tele ${match.hiveTipsTeleop}";
-    } else {
-      summary = "no data recorded";
-    }
+    final summary = ref
+        .watch(gameCatalogProvider)
+        .ofReport(match)
+        .summaryOf(match.gameData);
 
     final allianceColor = AppTheme.allianceColor(match.alliance);
 
