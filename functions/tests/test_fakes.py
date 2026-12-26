@@ -4,6 +4,7 @@ The same steps run on the in-memory fake here, and on the real client library in
 test_membership_emulator.py. So the fake cannot be more lenient than Firestore
 without a test that says so."""
 
+import time
 import unittest
 import uuid
 
@@ -112,6 +113,7 @@ class FirestoreContract:
         seen = self.ref.get()
         self.ref.update({'ownerSince': SERVER_TIMESTAMP})
         first = self.stored()['ownerSince']
+        time.sleep(0.002)  # the emulator counts in whole milliseconds
         self.ref.update({'ownerSince': SERVER_TIMESTAMP})
         self.assertGreater(self.stored()['ownerSince'], first)
         with self.assertRaises(FailedPrecondition):
