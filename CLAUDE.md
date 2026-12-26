@@ -476,48 +476,32 @@ or fewer.
   `flutter build web --release` for every deploy, so never point
   `public` at a hand-built directory — that would bring back the
   stale-build failure mode.
-- **Android and Windows releases come from
+- **All releases and web deploys come from
   `.github/workflows/release.yml`.** The repository is public, and many people
-  can push to it. So do not add a checkout or a build step to the `sign` job
-  or the `sign-windows` job: only they can read a signing key. Do not remove
-  the `master` limit of the `release` environment.
-- **One approval starts everything that reads a secret.** The `approval`
-  environment has the required reviewer, accepts only `master`, and holds no
-  secret. `release` and `web` hold the secrets, and have no reviewer. Keep these
-  rules:
-  - Each job that uses `release` or `web` must need `approve`, the tests, and the
-    builds. Do not use `always()` or `!cancelled()` in its `if`.
-  - Do not add `needs` to `approve`. A person can then approve only after the
-    builds.
-  - Do not remove the check in `approve.yml`. GitHub creates a missing environment
-    with no reviewer, and the job then starts at once.
-  - Any workflow on `master` can now read the secrets with no approval. The review
-    of each pull request by the code owner (`.github/CODEOWNERS`) is the only
-    protection. Do not remove that rule of the branch.
-  - A full release deploys the web app, and then a person publishes the draft. A
-    pre-release tag (with a `-`) does not deploy the web app.
+  can push to it. Keep these rules:
+  - Do not remove the approval or the `master` limit of the `release` environment.
+    It holds all the secrets. The user's approval is for one run only, and no other
+    person can approve. Never move a secret to a place with no required reviewer.
+  - Do not add a checkout or a build step to `sign`, `sign-windows`, or
+    `deploy-web`. Only they can read a secret.
+  - Do not add `needs` to these three jobs. They ask for the approval at the start
+    of the run, so one approval is enough. Their first step, `wait_for_builds`,
+    stops the job if a test or a build did not succeed. Keep it first.
+  - Put a new test or build job in the `NEEDED` list of that step.
 - **The Windows certificate is self-signed.** Its name is "Sushi Squad 7461".
   No computer trusts it, so Windows still shows a warning for the app. The user
   plans MSIX and the Microsoft Store for 2.0.0.
 - **The web app does NOT deploy automatically.** A push or merge to
-  `master` does not update the live site. A person starts `release.yml`, or
-  `deploy-web.yml` for the web app only, and approves the run. Both call
-  `web-build.yml` and `web-deploy.yml`. Keep these rules:
+  `master` does not update the live site. A person starts `release.yml` by hand,
+  selects "all apps" or "web app only", and approves the run. A pre-release tag does
+  not deploy the web app. Keep these rules:
   - Do not add a `push` trigger. Each merge then waits for an approval.
   - Do not add a Google key. The job uses Workload Identity Federation. Its
-    condition names `release.yml`, `deploy-web.yml`, `web-deploy.yml`, `master`,
-    and `web` (`scripts/deploy/setup_web_deploy.sh`). A new name for one of them
-    stops the deploy. `workflow_ref` names the calling file, and
-    `job_workflow_ref` names the called file.
-  - Keep `secrets: inherit` where a workflow calls `web-deploy.yml`. Without it,
-    the secret of the `web` environment is empty.
-  - Do not add a checkout or a build step to the `deploy` job. It is the only
-    job that can get a credential, and the repository is public.
-  - Do not remove the `master` limit of the `web` environment.
-  - Both workflows use one concurrency group. A newer run cancels an older one, so
-    an old run cannot put an old web app back.
-  - The job does not run the predeploy hook. The build job calls
-    `build_web.sh --keep-source-maps`. The `deploy` job sends the source maps
+    condition names the workflow file path, `master`, and `release`
+    (`scripts/deploy/setup_web_deploy.sh`). A new name for one of them stops
+    the deploy.
+  - The job does not run the predeploy hook. The `web` job calls
+    `build_web.sh --keep-source-maps`. The `deploy-web` job sends the source maps
     to Sentry, and deletes them. It takes the headers from `firebase.json`.
 
   To deploy by hand:
@@ -711,10 +695,9 @@ Keep these rules for the build time:
   each build extracts the whole Firebase C++ SDK (7 GB). If a new Firebase
   plugin fails to link on Windows, add its library to that script.
 - The Windows jobs do not cache Flutter. The restore is slower than a clone.
-- Do not add a cache to `release.yml`, `deploy-web.yml`, or the files that they
-  call. A changed cache could then change an app that people install.
-- In those two workflows, the tests run in a separate `test` job. Keep `test`
-  in the `needs` of `sign`, `sign-windows`, and the web deploy.
+- Do not add a cache to `release.yml`. A changed cache
+  could then change an app that people install.
+- In `release.yml`, the tests run in a separate `test` job.
 
 ### Code review before a merge
 
@@ -738,7 +721,7 @@ Use `high` if one of these is true:
 
 - The change touches sign-in, team membership, or `firestore.rules`.
 - The change touches secrets, signing, or a workflow that reads a secret or
-  deploys (`release.yml`, `deploy-web.yml`, `web-deploy.yml`, `approve.yml`).
+  deploys (`release.yml`).
 - The change can delete, move, or export data.
 - The change has more than 500 changed lines, or more than 15 files. Do not
   count tests or generated files.

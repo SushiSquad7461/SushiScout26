@@ -101,7 +101,7 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
-  # Only a check that the web app compiles. deploy-web.yml builds the live site.
+  # Only a check that the web app compiles. release.yml builds the live site.
   web:
     runs-on: ubuntu-24.04
     defaults:

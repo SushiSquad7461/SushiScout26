@@ -1,6 +1,6 @@
 # Handoff: one approval for a release
 
-- **Status:** The code is built. The steps in "Rollout" need the user.
+- **Status:** The code is built, with a different design. See "Final design".
 - **Decided by the user:** option A below, on 2026-12-26. Build it after 1.2.0.
 
 ## Goal
@@ -71,27 +71,26 @@ tests and builds end, about 5 minutes after the start.
 3. Make a test fail on purpose, for example in a copy of the workflow with no secret.
    The sign and deploy jobs must not start.
 
-## Decisions
+## Final design
 
-- The web app goes live before the user publishes the draft release.
-- A pre-release tag does not deploy the web app.
-- `workflow_ref` names the calling file, and `job_workflow_ref` names the called
-  file. So the Google condition must also accept `release.yml`.
-- `CODEOWNERS` covers all files. The protection of `master` requires that review from
-  each person, also from an admin. Only the user can skip it.
-- `approve.yml` looks for the approval in the GitHub API, because GitHub creates a
-  missing environment with no reviewer.
+The user rejected step 3 of "The design to start from". The approval must stay on the
+environment that holds the secrets, for one run of one workflow.
+
+- `release.yml` does everything. An input selects "all apps" or "web app only".
+  `deploy-web.yml` is gone.
+- `sign`, `sign-windows`, and `deploy-web` use the `release` environment and have no
+  `needs`. So they ask at the start of the run, and one approval covers all three.
+- After the approval, their first step waits for the tests and the builds. It fails if
+  one of them did not succeed.
+- A re-run of one of these jobs asks for a new approval.
+- The web app goes live before the user publishes the draft. A pre-release tag does not
+  deploy the web app.
 
 ## Rollout
 
-Do these steps in this order, after the merge. Until step 2 ends, a run asks for more
-approvals, but no job loses its protection.
-
-1. Run `bash scripts/deploy/setup_web_deploy.sh google`. Before this step, a full
-   release cannot deploy the web app. **deploy-web** still can.
-2. Run `bash scripts/deploy/setup_web_deploy.sh github`.
-3. Run **deploy-web**, and approve it before the build ends.
+1. Merge the pull request.
+2. Run `bash scripts/deploy/setup_web_deploy.sh google`. Before this step, no run can
+   deploy the web app.
+3. Run **release** with **web app only**, and approve it before the build ends.
 4. Run **release** with a pre-release tag, and approve it before the builds end.
-
-A pre-release does not test the web deploy of `release.yml`. The first full release
-tests it. If it fails, run **deploy-web**.
+5. Delete the `web` environment. Nothing uses it.

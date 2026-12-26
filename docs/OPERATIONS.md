@@ -8,20 +8,21 @@ Follow [NEW_GAME.md](NEW_GAME.md). It needs no release.
 
 1. Set the new version in `frontend/pubspec.yaml`, and merge it into `master`.
 2. Open **Actions**, select **release**, and select **Run workflow**.
-3. Enter the tag, for example `v1.0.1`. It must match the version.
-4. Open the run, select **Review deployments**, and approve `approval`. You can
-   do this as soon as the run starts, also from a phone. Approve only a run that
-   you started or understand.
+3. Keep **all apps**. Enter the tag, for example `v1.0.1`. It must match the version.
+4. Open the run, and select **Review deployments**. Approve `release`. You can do
+   this as soon as the run starts. Approve only a run that you started or
+   understand.
 5. Wait for the run to end. It deploys the web app, and drafts the release.
 6. Examine the draft release, and publish it.
 
-The run needs one approval. If a test or a build fails, no job signs or deploys.
+The approval is for this run only. If a test or a build fails, no job signs or
+deploys. You can then select **Re-run failed jobs**. The jobs that read a secret ask
+for a new approval.
 
-The web app goes live before you publish the draft release. A pre-release tag, for
-example `v1.3.0-rc.1`, does not change the live web app.
+The web app goes live before you publish the draft. A pre-release tag, for example
+`v1.3.0-rc.1`, does not change the live web app.
 
-A newer run of **release** or **deploy-web** cancels an older run of both. Do not
-start one while a release runs.
+A newer run cancels an older run. Do not start one while a release runs.
 
 For a local build on Windows:
 
@@ -39,8 +40,8 @@ to scouts.
 
 ## Signing keys
 
-The `release` environment holds the secrets. It accepts only `master`. The approval
-is in the `approval` environment, and each job that signs needs it.
+The `release` environment holds the secrets. It accepts only `master`, and it
+waits for an approval.
 
 Keep a backup of the keystore and its passwords in a password manager. GitHub
 does not show a secret again. If you lose the Android key, each person must
@@ -70,14 +71,12 @@ variable `SENTRY_DSN`.
 
 ## Deploy the web app only
 
-A release deploys the web app too. A push to `master` does not update the live app.
+A push to `master` does not update the live app.
 
-1. Open **Actions**, select **deploy-web**, and select **Run workflow** on
-   `master`.
-2. Open the run, and examine the commit.
-3. Select **Review deployments**, and approve `approval`.
-
-A newer run cancels an older run that waits for approval.
+1. Open **Actions**, select **release**, and select **Run workflow** on `master`.
+2. Select **web app only**. Leave the tag empty.
+3. Open the run, and examine the commit.
+4. Select **Review deployments**, and approve `release`.
 
 To deploy from your computer, run `flutter analyze` and `flutter test` first.
 Then run `firebase deploy --only hosting`.
@@ -85,17 +84,15 @@ Then run `firebase deploy --only hosting`.
 ### One-time setup
 
 The workflow uses Workload Identity Federation, so it needs no Google key. Do
-these steps once, after the workflows are on `master`:
+these steps once, after the workflow is on `master`:
 
 1. In Google Cloud Shell, clone this repository.
 2. Run `bash scripts/deploy/setup_web_deploy.sh google` in Cloud Shell.
 3. Run `bash scripts/deploy/setup_web_deploy.sh github` on your computer. It
-   creates the `approval` environment with its reviewer. It then removes the
-   reviewer from `release` and `web`, and enables the workflow. If the Sentry auth
-   token is missing, it asks for it.
+   protects the `release` environment, and asks for a Sentry auth token.
 
-If the `approval` environment is missing, GitHub creates it with no reviewer. The
-`approve` job then fails, and no job signs or deploys.
+Do not start the workflow before step 3. GitHub creates a missing environment with no
+approval.
 
 ## Deploy the backend
 

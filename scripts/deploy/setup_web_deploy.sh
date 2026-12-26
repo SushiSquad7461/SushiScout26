@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# The one-time setup of the approval and of the web deploy, for release.yml and
-# deploy-web.yml in .github/workflows. Read it before you run it. You can run each
-# part again.
+# The one-time setup of the web deploy in .github/workflows/release.yml. Read it
+# before you run it. You can run each part again.
 #
 # Usage:
 #   setup_web_deploy.sh google   Google Cloud. It needs `gcloud`, signed in as
@@ -19,9 +18,9 @@ repo=SushiSquad7461/SushiScout
 # The ids stay the same after a rename. Nobody else can get them.
 repo_id=1160455664
 owner_id=40851216
-# The person who approves each release and each deploy: originalhawk242.
+# The only person who can approve a run: originalhawk242.
 reviewer_id=182174033
-# Keep the next three names in step with web-deploy.yml.
+# Keep the next three names in step with release.yml.
 pool=github-web-deploy
 provider=github
 account="github-web-deploy@$project.iam.gserviceaccount.com"
@@ -52,14 +51,9 @@ google() {
   # Google accepts a GitHub token only if all of these are true.
   local condition="assertion.repository_id == '$repo_id'"
   condition+=" && assertion.repository_owner_id == '$owner_id'"
-  condition+=" && assertion.environment == 'web'"
+  condition+=" && assertion.environment == 'release'"
   condition+=" && assertion.ref == 'refs/heads/master'"
-  # `workflow_ref` names the file that a person started. `job_workflow_ref` names
-  # the called file, which holds the deploy job.
-  local files="$repo/.github/workflows"
-  condition+=" && (assertion.workflow_ref == '$files/deploy-web.yml@refs/heads/master'"
-  condition+=" || assertion.workflow_ref == '$files/release.yml@refs/heads/master')"
-  condition+=" && assertion.job_workflow_ref == '$files/web-deploy.yml@refs/heads/master'"
+  condition+=" && assertion.workflow_ref == '$repo/.github/workflows/release.yml@refs/heads/master'"
 
   local verb=create-oidc
   if gcloud iam workload-identity-pools providers describe "$provider" \
@@ -80,70 +74,46 @@ google() {
   echo "Google Cloud is ready."
 }
 
-# Usage: protect <environment> <reviewers as JSON>
-# It replaces the rules of the environment, and keeps its secrets.
-protect() {
-  gh api --method PUT "repos/$repo/environments/$1" --input - >/dev/null <<EOF
+github() {
+  # Without the next two calls, any branch could use the environment, and no
+  # person would approve.
+  gh api --method PUT "repos/$repo/environments/release" --input - >/dev/null <<EOF
 {
-  "reviewers": $2,
+  "reviewers": [{ "type": "User", "id": $reviewer_id }],
   "prevent_self_review": false,
   "can_admins_bypass": false,
   "deployment_branch_policy": { "protected_branches": false, "custom_branch_policies": true }
 }
 EOF
-  if ! allowed_branches "$1" | grep -qx master; then
-    gh api --method POST "repos/$repo/environments/$1/deployment-branch-policies" \
+  local branches
+  branches="$(gh api "repos/$repo/environments/release/deployment-branch-policies" \
+    --jq '.branch_policies[].name')"
+  if ! grep -qx master <<<"$branches"; then
+    gh api --method POST "repos/$repo/environments/release/deployment-branch-policies" \
       -f name=master -f type=branch >/dev/null
   fi
-  if [ "$(allowed_branches "$1")" != master ]; then
-    echo "The $1 environment must accept only master. Correct it on GitHub." >&2
-    exit 1
-  fi
-  if [ "$(gh api "repos/$repo/environments/$1" --jq .can_admins_bypass)" != false ]; then
-    echo "Open https://github.com/$repo/settings/environments, select $1, and clear"
+
+  # `gh` asks for the value, so it does not go into your shell history.
+  echo "Paste the Sentry auth token."
+  gh secret set SENTRY_AUTH_TOKEN --env release --repo "$repo"
+
+  echo
+  echo "Branches that can use the environment:"
+  gh api "repos/$repo/environments/release/deployment-branch-policies" --jq '.branch_policies[].name'
+  if [ "$(gh api "repos/$repo/environments/release" --jq .can_admins_bypass)" != false ]; then
+    echo "Open https://github.com/$repo/settings/environments, select release, and clear"
     echo "'Allow administrators to bypass configured protection rules'."
   fi
-}
-
-allowed_branches() {
-  gh api "repos/$repo/environments/$1/deployment-branch-policies" --jq '.branch_policies[].name'
-}
-
-# Succeeds if the workflow on master needs the approval.
-needs_approval() {
-  gh api -H 'Accept: application/vnd.github.raw+json' \
-    "repos/$repo/contents/.github/workflows/$1?ref=master" |
-    grep -F 'uses: ./.github/workflows/approve.yml' >/dev/null
-}
-
-github() {
-  # The one approval of a run. It holds no secret.
-  protect approval "[{ \"type\": \"User\", \"id\": $reviewer_id }]"
-  local reviewers
-  reviewers="$(gh api "repos/$repo/environments/approval" --jq \
+  local reviewers allowed
+  reviewers="$(gh api "repos/$repo/environments/release" --jq \
     '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer.id] | join(" ")')"
-  if [ "$reviewers" != "$reviewer_id" ]; then
-    echo "The approval environment has no reviewer. Nothing else changed." >&2
+  allowed="$(gh api "repos/$repo/environments/release/deployment-branch-policies" \
+    --jq '[.branch_policies[].name] | join(" ")')"
+  if [ "$reviewers" != "$reviewer_id" ] || [ "$allowed" != master ]; then
+    echo "The release environment is not protected. Do not start the workflow." >&2
     exit 1
   fi
-
-  # These two hold the secrets. They lose their own reviewer, so do this only
-  # after both workflows on master need the approval.
-  if ! needs_approval release.yml || ! needs_approval deploy-web.yml; then
-    echo "The new workflows are not on master. Merge them, then run this part again."
-    exit 1
-  fi
-  protect release '[]'
-  protect web '[]'
-
-  if ! gh secret list --env web --repo "$repo" | grep '^SENTRY_AUTH_TOKEN' >/dev/null; then
-    # `gh` asks for the value, so it does not go into your shell history.
-    echo "Paste the Sentry auth token."
-    gh secret set SENTRY_AUTH_TOKEN --env web --repo "$repo"
-  fi
-
-  gh workflow enable deploy-web.yml --repo "$repo"
-  echo "GitHub is ready. One approval starts the sign jobs and the web deploy."
+  echo "GitHub is ready."
 }
 
 case "${1:-}" in
