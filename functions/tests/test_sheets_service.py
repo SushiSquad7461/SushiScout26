@@ -1,5 +1,6 @@
-"""Tests for services/sheets_service.py: the cells of a report, the write probe,
-and the styling. How rows get into a tab is in test_sheets_export.py."""
+"""Tests for services/sheets_service.py: the cells of a report and the write probe.
+How rows get into a tab is in test_sheets_export.py, and the colors and the stats
+tab are in test_sheet_style.py."""
 
 import json
 import re
@@ -14,7 +15,8 @@ from googleapiclient.errors import HttpError
 import services.sheets_service as sheets_service
 from services.sheets_service import (
     SheetsCredentialsError, SheetsService, get_sheets_service, FRC_HEADERS, FTC_HEADERS,
-    ids_with_same_key, report_key, _a1, _cell, _col_letter, _rating, _row_keys)
+    ids_with_same_key, report_key, _a1, _cell, _rating, _row_keys)
+from services.sheet_style import col_letter
 from tests.fakes import http_error
 
 
@@ -28,13 +30,13 @@ def _service():
 class TestRanges(unittest.TestCase):
 
     def test_single_letters(self):
-        self.assertEqual(_col_letter(1), 'A')
-        self.assertEqual(_col_letter(19), 'S')
-        self.assertEqual(_col_letter(26), 'Z')
+        self.assertEqual(col_letter(1), 'A')
+        self.assertEqual(col_letter(19), 'S')
+        self.assertEqual(col_letter(26), 'Z')
 
     def test_double_letters(self):
-        self.assertEqual(_col_letter(27), 'AA')
-        self.assertEqual(_col_letter(28), 'AB')
+        self.assertEqual(col_letter(27), 'AA')
+        self.assertEqual(col_letter(28), 'AB')
 
     def test_a_quote_in_a_tab_name_is_doubled(self):
         self.assertEqual(_a1("sam's", 'A:D'), "'sam''s'!A:D")
@@ -291,124 +293,6 @@ class TestRating(unittest.TestCase):
         for v in (None, '', 'x', float('nan'), float('inf')):
             self.assertEqual(_rating(v), '')
         self.assertEqual(_rating(0), 0)
-
-
-class TestSheetStyling(unittest.TestCase):
-    """_style_sheet is formatting only and must never break a sync."""
-
-    def _requests(self, svc):
-        return svc.service.spreadsheets().batchUpdate.call_args.kwargs['body']['requests']
-
-    def test_freezes_header_filters_and_bands_in_one_batch(self):
-        svc = _service()
-        svc._style_sheet('sid', 7, 'FRC')
-        self.assertEqual(svc.service.spreadsheets().batchUpdate.call_count, 1)
-        kinds = [next(iter(r)) for r in self._requests(svc)]
-        for kind in ('updateSheetProperties', 'setBasicFilter', 'addBanding'):
-            self.assertIn(kind, kinds)
-
-    def test_never_writes_cell_values(self):
-        svc = _service()
-        svc._style_sheet('sid', 7, 'FTC')
-        self.assertFalse(svc.service.spreadsheets().values.called)
-        for r in self._requests(svc):
-            self.assertNotIn('updateCells', r)
-
-    def test_sets_a_width_for_every_column(self):
-        for program, headers in (('FRC', FRC_HEADERS), ('FTC', FTC_HEADERS)):
-            svc = _service()
-            svc._style_sheet('sid', 7, program)
-            widths = [r for r in self._requests(svc)
-                      if r.get('updateDimensionProperties', {}).get('range', {}).get('dimension') == 'COLUMNS']
-            self.assertEqual(len(widths), len(headers))
-
-    def test_highlight_rules_point_at_the_right_columns(self):
-        svc = _service()
-        svc._style_sheet('sid', 7, 'FRC')
-        rules = [r['addConditionalFormatRule']['rule'] for r in self._requests(svc)
-                 if 'addConditionalFormatRule' in r]
-        died_col = _col_letter(FRC_HEADERS.index('Robot Died') + 1)
-        alliance_col = _col_letter(FRC_HEADERS.index('Alliance') + 1)
-        formulas = [r['booleanRule']['condition']['values'][0]['userEnteredValue'] for r in rules]
-        self.assertIn(f'=${died_col}2="Yes"', formulas)
-        self.assertIn(f'=LOWER(${alliance_col}2)="red"', formulas)
-
-    def test_styling_failure_is_swallowed(self):
-        svc = _service()
-        svc.service.spreadsheets().batchUpdate().execute.side_effect = Exception('boom')
-        svc._style_sheet('sid', 7, 'FRC')  # must not raise
-
-    def test_existing_unstyled_tab_gets_styled_once(self):
-        svc = _service()
-        svc._style_existing_sheet = Mock()
-        get = svc.service.spreadsheets().get
-        get().execute.return_value = {'sheets': [{'properties': {
-            'title': 'evt', 'sheetId': 3, 'gridProperties': {'columnCount': 25}}}]}
-        svc.get_or_create_sheet('sid', 'evt', 'FRC')
-        svc._style_existing_sheet.assert_called_once_with('sid', 'evt', 3, 'FRC', [])
-
-        svc._style_existing_sheet.reset_mock()
-        get().execute.return_value = {'sheets': [{'properties': {
-            'title': 'evt', 'sheetId': 3,
-            'gridProperties': {'columnCount': 25, 'frozenRowCount': 1}}}]}
-        svc.get_or_create_sheet('sid', 'evt', 'FRC')
-        svc._style_existing_sheet.assert_not_called()
-
-    def test_highlights_need_the_current_layout(self):
-        """They address columns by letter. test_sheets_export.py checks what
-        happens to the headers of such a tab."""
-        for row1, highlight in ((FRC_HEADERS, True), (['Timestamp', 'Match ID', 'Match #'], False)):
-            svc = _service()
-            svc._style_sheet = Mock()
-            svc.service.spreadsheets().values().get().execute.return_value = {'values': [row1]}
-            svc._style_existing_sheet('sid', 'evt', 3, 'FRC', [11])
-            svc._style_sheet.assert_called_once_with('sid', 3, 'FRC', [11], highlight=highlight)
-
-    def test_existing_banding_is_deleted_before_adding(self):
-        svc = _service()
-        svc._style_sheet('sid', 3, 'FRC', existing_banding_ids=[11])
-        kinds = [next(iter(r)) for r in self._requests(svc)]
-        self.assertLess(kinds.index('deleteBanding'), kinds.index('addBanding'))
-
-    def test_match_id_is_hidden_not_removed(self):
-        for program, headers in (('FRC', FRC_HEADERS), ('FTC', FTC_HEADERS)):
-            svc = _service()
-            svc._style_sheet('sid', 7, program)
-            col = headers.index('Match ID')
-            self.assertEqual(col, 1)  # _row_keys reads column B
-            hidden = [r['updateDimensionProperties'] for r in self._requests(svc)
-                      if r.get('updateDimensionProperties', {}).get('properties', {}).get('hiddenByUser')]
-            self.assertEqual([h['range']['startIndex'] for h in hidden], [col])
-
-    def test_unfrozen_tab_with_our_color_is_not_restyled(self):
-        svc = _service()
-        svc._style_existing_sheet = Mock()
-        svc.service.spreadsheets().get().execute.return_value = {'sheets': [{'properties': {
-            'title': 'evt', 'sheetId': 3,
-            'gridProperties': {'columnCount': 25},  # user unfroze the header
-            'tabColorStyle': {'rgbColor': {'red': 0.122, 'green': 0.161, 'blue': 0.216}},
-        }}]}
-        svc.get_or_create_sheet('sid', 'evt', 'FRC')
-        svc._style_existing_sheet.assert_not_called()
-
-    def test_a_foreign_tab_color_does_not_count_as_styled(self):
-        svc = _service()
-        svc._style_existing_sheet = Mock()
-        svc.service.spreadsheets().get().execute.return_value = {'sheets': [{'properties': {
-            'title': 'evt', 'sheetId': 3,
-            'gridProperties': {'columnCount': 25},
-            'tabColorStyle': {'rgbColor': {'red': 1.0}},
-        }}]}
-        svc.get_or_create_sheet('sid', 'evt', 'FRC')
-        svc._style_existing_sheet.assert_called_once()
-
-    def test_styling_sets_the_tab_color_marker(self):
-        svc = _service()
-        svc._style_sheet('sid', 7, 'FRC')
-        props = [r['updateSheetProperties'] for r in self._requests(svc)
-                 if 'updateSheetProperties' in r][0]
-        self.assertIn('tabColorStyle', props['properties'])
-        self.assertIn('tabColorStyle', props['fields'])
 
 
 if __name__ == '__main__':

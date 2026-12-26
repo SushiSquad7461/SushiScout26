@@ -168,11 +168,10 @@ class ExportTestCase(unittest.TestCase):
 
 class TestExportBasics(ExportTestCase):
 
-    def test_first_report_creates_a_styled_tab_with_its_row(self):
+    def test_first_report_creates_the_tab_with_its_row(self):
         self.export(self.save(comments='hi'))
 
         self.assertEqual(self.summary(), [(1, 254, 'hi')])
-        self.assertEqual(self.book.tabs[TAB]['frozen'], 1)
 
     def test_edit_updates_the_row_in_place(self):
         self.export(self.save(comments='old'))
@@ -206,18 +205,6 @@ class TestExportBasics(ExportTestCase):
 
         self.assertEqual(self.book.calls, [])
         self.assertEqual(self.db.ids('sheet_leases'), [])
-
-    def test_a_styling_failure_never_drops_the_row(self):
-        style = SheetsService._style_sheet
-
-        def broken(svc, *args, **kwargs):
-            self.once(self.book.before, 'batchUpdate', Mock(side_effect=http_error(500)))
-            return style(svc, *args, **kwargs)
-
-        with patch.object(SheetsService, '_style_sheet', broken):
-            self.export(self.save())
-
-        self.assertEqual(self.summary(), [(1, 254, '')])
 
     def test_event_program_type_decides_the_columns(self):
         self.db.collection('events').document(EVENT).set(
@@ -377,7 +364,6 @@ class TestQuotaCost(ExportTestCase):
                     [f'{EVENT}_qm1', 1, 254], [f'{EVENT}_qm2', 2, 118]])
                 # The rows of the current layout did not fit in the old grid.
                 self.assertEqual(self.book.tabs[TAB]['columns'], len(FRC_HEADERS))
-                self.assertEqual(self.book.tabs[TAB]['frozen'], 1)
 
     NEW = ('Trench Traverse', 'Defense Cause', 'Died At')
 
@@ -571,7 +557,8 @@ class TestLease(ExportTestCase):
         self.assertEqual(len(set(self.summary())), 31)
         # The first report also creates the tab. Its lookups, then the batch's.
         self.assertLessEqual(self.book.count(reads=True), 4)
-        self.assertLessEqual(self.book.count(reads=False), 4)
+        # Once per event: create the tab, color it, add the stats tab.
+        self.assertLessEqual(self.book.count(reads=False), 3 + 2)
 
     def test_a_firestore_blip_does_not_stop_the_wait(self):
         self.seed()
@@ -818,7 +805,7 @@ class TestBackfill(ExportTestCase):
                     for team in (254, 118, 1678, 7461, 4198, 1323)}
 
         for comment, reads, writes in (
-                ('first', 2, 4),     # makes and styles the tab, then two appends
+                ('first', 2, 5),     # makes and colors the tab, adds its stats, then two appends
                 ('edited', 1, 2)):   # two updates
             with self.subTest(comment=comment):
                 for match, team, _ in reports(comment):

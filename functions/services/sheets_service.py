@@ -12,6 +12,8 @@ from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
+from services import sheet_style
+
 SCOPES = ['https://www.googleapis.com/auth/spreadsheets']
 
 
@@ -25,7 +27,7 @@ class SheetsCredentialsError(Exception):
 
 # Put a new column in front of "Comments", in both lists. After it, a column that
 # a team added on the right looks the same as a renamed one (_missing_columns),
-# and our values would replace theirs.
+# and our values would replace theirs. Add the column to sheet_style._COLUMNS too.
 
 # Column headers for FRC match reports
 FRC_HEADERS = [
@@ -84,28 +86,6 @@ FTC_HEADERS = [
     "Comments"
 ]
 
-# Pixel width per column, by header. Anything not listed gets the default.
-_COLUMN_WIDTHS = {
-    "Timestamp": 150, "Match #": 70, "Team #": 75,
-    "Alliance": 80, "Scouter": 110, "Climb Level": 100,
-    "Defense Cause": 120, "Died At": 80,
-    "Died Reason": 200, "Comments": 300,
-}
-_DEFAULT_COLUMN_WIDTH = 95
-# Free-text columns: left-aligned and wrapped. Every other column is a short
-# value (number, Yes/No, 1-5 rating), so it is centered and clipped.
-_TEXT_COLUMNS = {"Timestamp", "Scouter", "Died Reason", "Comments"}
-# Kept for row identity, not for reading.
-_HIDDEN_COLUMNS = {"Match ID"}
-_WRAP_COLUMNS = {"Died Reason", "Comments"}
-
-_HEADER_BG = {'red': 0.122, 'green': 0.161, 'blue': 0.216}
-_HEADER_FG = {'red': 1.0, 'green': 1.0, 'blue': 1.0}
-_BAND_ALT = {'red': 0.953, 'green': 0.957, 'blue': 0.965}
-_BAND_WHITE = {'red': 1.0, 'green': 1.0, 'blue': 1.0}
-_RED_TINT = {'red': 0.957, 'green': 0.780, 'blue': 0.765}
-_BLUE_TINT = {'red': 0.788, 'green': 0.855, 'blue': 0.973}
-
 DEFENSE_CAUSE_LABELS = {'broke': 'Robot Broke', 'strategic': 'Strategic'}
 
 # Google recommends a payload of 2 MB at most.
@@ -114,15 +94,6 @@ _ROWS_PER_CALL = 500
 _MAX_CELL_CHARS = 50_000
 # The app accepts a team number of up to 5 digits.
 _MAX_TEAM_DIGITS = 5
-
-
-def _col_letter(n: int) -> str:
-    """Convert 1-based column number to letter (1='A', 26='Z', 27='AA')."""
-    result = ''
-    while n > 0:
-        n, remainder = divmod(n - 1, 26)
-        result = chr(65 + remainder) + result
-    return result
 
 
 def report_key(report_id: str) -> str:
@@ -174,6 +145,19 @@ def _cell(value: Any) -> Any:
     return str(value)[:_MAX_CELL_CHARS]
 
 
+def _plain(header: Any) -> str:
+    """A header without its rating label, which old tabs do not have."""
+    return str(header).replace(' (/5)', '')
+
+
+def _new_sheet_id() -> int:
+    return secrets.randbelow(2 ** 31 - 1) + 1
+
+
+def _markers(sheet: Optional[Dict[str, Any]]) -> Set[str]:
+    return {m.get('metadataKey') for m in (sheet or {}).get('developerMetadata', [])}
+
+
 def _missing_columns(current: List[Any], headers: List[str]) -> List[tuple]:
     """The (index, header, move) of each column that a tab from before a new
     release does not have. Empty if the tab is up to date. `move` is False at the
@@ -182,8 +166,8 @@ def _missing_columns(current: List[Any], headers: List[str]) -> List[tuple]:
 
     Also empty if a person renamed or moved our columns. Such a column still
     holds our data, so a new one beside it would move the data away from it."""
-    plain = [str(h).replace(' (/5)', '') for h in current]
-    wanted = [h.replace(' (/5)', '') for h in headers]
+    plain = [_plain(h) for h in current]
+    wanted = [_plain(h) for h in headers]
     if plain[:4] != wanted[:4]:
         return []  # not our table
     missing, at = [], 0
@@ -199,8 +183,7 @@ def _missing_columns(current: List[Any], headers: List[str]) -> List[tuple]:
 
 def _a1(sheet_name: str, cells: str) -> str:
     """An A1 range inside a tab. A quote in the tab name must be doubled."""
-    escaped = sheet_name.replace("'", "''")
-    return f"'{escaped}'!{cells}"
+    return f"{sheet_style.quoted(sheet_name)}!{cells}"
 
 
 def _chunks(items: List[Any]) -> List[List[Any]]:
@@ -311,63 +294,128 @@ class SheetsService:
         """Get column headers based on program type."""
         return FTC_HEADERS if program_type == 'FTC' else FRC_HEADERS
     
-    def _find_sheet(self, spreadsheet_id: str, sheet_name: str) -> Optional[Dict[str, Any]]:
-        """The tab's properties and banding, or None if there is no such tab."""
-        spreadsheet = self.service.spreadsheets().get(
+    def _sheets(self, spreadsheet_id: str) -> List[Dict[str, Any]]:
+        """What we need to know about every tab, in one read."""
+        return self.service.spreadsheets().get(
             spreadsheetId=spreadsheet_id,
-            fields='sheets(properties(sheetId,title,tabColor,tabColorStyle,'
-                   'gridProperties(columnCount,frozenRowCount)),'
-                   'bandedRanges(bandedRangeId))',
-        ).execute()
-        for sheet in spreadsheet.get('sheets', []):
-            if sheet['properties']['title'] == sheet_name:
-                return sheet
-        return None
+            fields='sheets(properties(sheetId,title,index,gridProperties(columnCount)),'
+                   'bandedRanges(bandedRangeId),basicFilter(range),conditionalFormats,'
+                   'developerMetadata(metadataKey))',
+        ).execute().get('sheets', [])
 
-    def get_or_create_sheet(self, spreadsheet_id: str, sheet_name: str, program_type: str = 'FRC') -> int:
+    @staticmethod
+    def _tab(sheets: List[Dict[str, Any]], title: str) -> Optional[Dict[str, Any]]:
+        return next((s for s in sheets if s['properties']['title'] == title), None)
+
+    def get_or_create_sheet(self, spreadsheet_id: str, sheet_name: str, program_type: str = 'FRC',
+                            before_write: Callable[[], None] = lambda: None) -> int:
         """Get sheet ID by name, create if doesn't exist. Returns sheet ID."""
         headers = self.get_headers(program_type)
-        sheet = self._find_sheet(spreadsheet_id, sheet_name)
+        sheets = self._sheets(spreadsheet_id)
+        sheet = self._tab(sheets, sheet_name)
 
         if sheet is not None:
-            properties = sheet['properties']
-            sheet_id = properties['sheetId']
-            columns = properties.get('gridProperties', {}).get('columnCount', 0)
+            sheet_id = sheet['properties']['sheetId']
+            columns = sheet['properties'].get('gridProperties', {}).get('columnCount', 0)
             if columns < len(headers):
                 self._set_column_count(spreadsheet_id, sheet_id, len(headers))
-            # A tab we have styled carries a frozen header row and our tab
-            # color. Either one counts as the marker, so a user who unfreezes
-            # the header does not make us restyle the tab (and stack up
-            # duplicate highlight rules).
-            if not self._is_styled(properties):
-                banding = [b['bandedRangeId'] for b in sheet.get('bandedRanges', [])]
-                self._style_existing_sheet(
-                    spreadsheet_id, sheet_name, sheet_id, program_type, banding
-                )
-            return sheet_id
-
-        # One batch, so the tab never exists without its headers. A separate
-        # header write could land on top of a row that arrived in between.
-        sheet_id = secrets.randbelow(2 ** 31 - 1) + 1
-        self.service.spreadsheets().batchUpdate(
-            spreadsheetId=spreadsheet_id,
-            body={'requests': [
-                {'addSheet': {'properties': {
-                    'sheetId': sheet_id,
-                    'title': sheet_name,
-                    'gridProperties': {'rowCount': 1000, 'columnCount': len(headers)},
-                }}},
-                {'updateCells': {
-                    'start': {'sheetId': sheet_id, 'rowIndex': 0, 'columnIndex': 0},
-                    'rows': [{'values': [
-                        {'userEnteredValue': {'stringValue': h}} for h in headers]}],
-                    'fields': 'userEnteredValue',
-                }},
-            ]},
-        ).execute()
-        # Separate, because a styling failure must not undo the tab.
-        self._style_sheet(spreadsheet_id, sheet_id, program_type)
+        else:
+            # One batch, so the tab never exists without its headers. A separate
+            # header write could land on top of a row that arrived in between.
+            sheet_id = _new_sheet_id()
+            self.service.spreadsheets().batchUpdate(
+                spreadsheetId=spreadsheet_id,
+                body={'requests': [
+                    {'addSheet': {'properties': {
+                        'sheetId': sheet_id,
+                        'title': sheet_name,
+                        'gridProperties': {'rowCount': 1000, 'columnCount': len(headers)},
+                    }}},
+                    {'updateCells': {
+                        'start': {'sheetId': sheet_id, 'rowIndex': 0, 'columnIndex': 0},
+                        'rows': [{'values': [
+                            {'userEnteredValue': {'stringValue': h}} for h in headers]}],
+                        'fields': 'userEnteredValue',
+                    }},
+                ]},
+            ).execute()
+        # Separate calls, because a failure here must not undo the tab.
+        self._decorate(spreadsheet_id, sheet_name, sheet_id, program_type, sheets, before_write)
         return sheet_id
+
+    def _decorate(self, spreadsheet_id: str, sheet_name: str, sheet_id: int, program_type: str,
+                  sheets: List[Dict[str, Any]], before_write: Callable[[], None]):
+        """Give an event tab its colors and its stats tab, once.
+
+        `sheets` is the workbook before this export. A step that fails leaves no
+        marker, so a later export tries it again. A stats tab that the team
+        deleted does not come back, because its marker is on the event tab."""
+        sheet = self._tab(sheets, sheet_name)
+        done = _markers(sheet)
+        if {sheet_style.STYLE_KEY, sheet_style.STATS_KEY} <= done:
+            return
+        if sheet is not None and not self._has_our_layout(spreadsheet_id, sheet_name, program_type):
+            return
+
+        headers = self.get_headers(program_type)
+        if sheet_style.STYLE_KEY not in done:
+            before_write()
+            if not self._format(spreadsheet_id, sheet_name, sheet_style.event_tab_requests(
+                    sheet_id, headers, sheet)):
+                return
+
+        if sheet_style.STATS_KEY not in done:
+            stats = self._tab(sheets, sheet_style.stats_title(sheet_name))
+            if stats is None:
+                index = sheet['properties'].get('index', 0) + 1 if sheet else None
+                requests = sheet_style.stats_tab_requests(
+                    _new_sheet_id(), sheet_name, headers, index)
+            elif sheet_style.STATS_TAB_KEY in _markers(stats):
+                # The team deleted or renamed the event tab, and this is a new one.
+                requests = sheet_style.stats_formula_requests(
+                    stats['properties']['sheetId'], sheet_name, headers)
+            else:
+                requests = []  # the team's own tab has this name
+            before_write()
+            self._format(spreadsheet_id, sheet_name, [
+                *requests, sheet_style.marker(sheet_id, sheet_style.STATS_KEY)])
+
+    def _has_our_layout(self, spreadsheet_id: str, sheet_name: str, program_type: str) -> bool:
+        """True if the columns of a tab are the ones that we format. The colors and
+        the formulas would be wrong on other columns.
+
+        Rewrites the header row if it differs only in the "(/5)" labels."""
+        headers = self.get_headers(program_type)
+        try:
+            result = self.service.spreadsheets().values().get(
+                spreadsheetId=spreadsheet_id, range=_a1(sheet_name, '1:1')
+            ).execute()
+            current = (result.get('values') or [[]])[0]
+            if not current:
+                return True  # an empty tab: the export writes the headers
+            # The columns of the team stand to the right of ours.
+            ours = current[:len(headers)]
+            if [_plain(h) for h in ours] != [_plain(h) for h in headers]:
+                return False
+            if ours != headers:
+                self._write_headers(spreadsheet_id, sheet_name, program_type)
+            return True
+        except Exception as e:
+            import logging
+            logging.warning(f"Could not check headers of {sheet_name!r}: {e}")
+            return False
+
+    def _format(self, spreadsheet_id: str, sheet_name: str, requests: List[Dict[str, Any]]) -> bool:
+        """Send formatting requests in one batch. A failure is logged, not raised:
+        a cosmetic problem must never drop a scout's match row."""
+        try:
+            self.service.spreadsheets().batchUpdate(
+                spreadsheetId=spreadsheet_id, body={'requests': requests}).execute()
+            return True
+        except Exception as e:
+            import logging
+            logging.warning(f"Could not format {sheet_name!r}: {e}")
+            return False
 
     def _set_column_count(self, spreadsheet_id: str, sheet_id: int, columns: int):
         """Widen a tab that has fewer columns than the current layout."""
@@ -419,155 +467,6 @@ class SheetsService:
         ).execute()
         
 
-    @staticmethod
-    def _is_styled(sheet_properties: Dict[str, Any]) -> bool:
-        """True if a tab already went through _style_sheet."""
-        if sheet_properties.get('gridProperties', {}).get('frozenRowCount', 0) >= 1:
-            return True
-        color = (sheet_properties.get('tabColorStyle') or {}).get('rgbColor') or \
-            sheet_properties.get('tabColor') or {}
-        # The API omits zero-valued channels, so default each to 0.
-        return all(
-            abs(color.get(c, 0.0) - _HEADER_BG[c]) < 0.01
-            for c in ('red', 'green', 'blue')
-        ) and bool(color)
-
-    def _style_existing_sheet(self, spreadsheet_id: str, sheet_name: str, sheet_id: int,
-                              program_type: str, banding_ids: List[int]):
-        """Style a tab that predates the styling pass.
-
-        Its header row is rewritten only when it is the same column layout
-        as today's, differing at most in the "(/5)" rating labels. A tab
-        with a different layout keeps its headers (relabeling would put the
-        wrong names over its data) and skips the highlight rules, which
-        address columns by the current layout."""
-        headers = self.get_headers(program_type)
-        same_layout = False
-        try:
-            result = self.service.spreadsheets().values().get(
-                spreadsheetId=spreadsheet_id, range=_a1(sheet_name, '1:1')
-            ).execute()
-            current = (result.get('values') or [[]])[0]
-            strip = lambda hs: [h.replace(' (/5)', '') for h in hs]
-            same_layout = strip(current) == strip(headers)
-            if same_layout and current != headers:
-                self._write_headers(spreadsheet_id, sheet_name, program_type)
-        except Exception as e:
-            import logging
-            logging.warning(f"Could not check headers of {sheet_name!r}: {e}")
-        self._style_sheet(spreadsheet_id, sheet_id, program_type, banding_ids, highlight=same_layout)
-
-    def _style_sheet(self, spreadsheet_id: str, sheet_id: int, program_type: str = 'FRC',
-                     existing_banding_ids: Optional[List[int]] = None,
-                     highlight: bool = True):
-        """Make a tab readable: styled and frozen header, filter, row banding,
-        per-column width and alignment, and highlights for dead robots and
-        alliance color.
-
-        Formatting only — it never writes cell values. All requests go out in
-        one batchUpdate, so the frozen header row (which get_or_create_sheet
-        uses as the "already styled" marker) lands atomically with the rest.
-        A failure is logged, not raised: a cosmetic problem must never drop
-        a scout's match row."""
-        headers = self.get_headers(program_type)
-        n = len(headers)
-
-        def cols(start=0, end=n):
-            return {'sheetId': sheet_id, 'startColumnIndex': start, 'endColumnIndex': end}
-
-        requests = [
-            # A banded range cannot overlap another, so clear any first. This
-            # keeps the pass re-runnable on a tab someone already banded.
-            *({'deleteBanding': {'bandedRangeId': i}} for i in (existing_banding_ids or [])),
-            # Header row.
-            {'repeatCell': {
-                'range': {**cols(), 'startRowIndex': 0, 'endRowIndex': 1},
-                'cell': {'userEnteredFormat': {
-                    'backgroundColor': _HEADER_BG,
-                    'textFormat': {'bold': True, 'foregroundColor': _HEADER_FG},
-                    'horizontalAlignment': 'CENTER',
-                    'verticalAlignment': 'MIDDLE',
-                    'wrapStrategy': 'WRAP',
-                }},
-                'fields': 'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment,wrapStrategy)',
-            }},
-            {'updateDimensionProperties': {
-                'range': {'sheetId': sheet_id, 'dimension': 'ROWS', 'startIndex': 0, 'endIndex': 1},
-                'properties': {'pixelSize': 44},
-                'fields': 'pixelSize',
-            }},
-            {'updateSheetProperties': {
-                'properties': {
-                    'sheetId': sheet_id,
-                    'gridProperties': {'frozenRowCount': 1},
-                    # Second "already styled" marker; see _is_styled.
-                    'tabColorStyle': {'rgbColor': _HEADER_BG},
-                },
-                'fields': 'gridProperties.frozenRowCount,tabColorStyle',
-            }},
-            {'setBasicFilter': {'filter': {'range': {**cols(), 'startRowIndex': 0}}}},
-            # Alternating row shading, open-ended so appended rows inherit it.
-            {'addBanding': {'bandedRange': {
-                'range': {**cols(), 'startRowIndex': 1},
-                'rowProperties': {
-                    'firstBandColor': _BAND_WHITE,
-                    'secondBandColor': _BAND_ALT,
-                },
-            }}},
-        ]
-
-        # Column widths, plus alignment/wrapping for the body of each column.
-        for idx, name in enumerate(headers):
-            requests.append({'updateDimensionProperties': {
-                'range': {'sheetId': sheet_id, 'dimension': 'COLUMNS', 'startIndex': idx, 'endIndex': idx + 1},
-                'properties': {
-                    'pixelSize': _COLUMN_WIDTHS.get(name, _DEFAULT_COLUMN_WIDTH),
-                    # Match ID is hidden, not removed: _row_keys reads it
-                    # (column B) to find a report's row, so deleting it
-                    # would turn every update into a duplicate append.
-                    'hiddenByUser': name in _HIDDEN_COLUMNS,
-                },
-                'fields': 'pixelSize,hiddenByUser',
-            }})
-            requests.append({'repeatCell': {
-                'range': {**cols(idx, idx + 1), 'startRowIndex': 1},
-                'cell': {'userEnteredFormat': {
-                    'horizontalAlignment': 'LEFT' if name in _TEXT_COLUMNS else 'CENTER',
-                    'verticalAlignment': 'MIDDLE',
-                    'wrapStrategy': 'WRAP' if name in _WRAP_COLUMNS else 'CLIP',
-                }},
-                'fields': 'userEnteredFormat(horizontalAlignment,verticalAlignment,wrapStrategy)',
-            }})
-
-        # Highlights. Row 2 is the first data row; the formula is relative.
-        died_idx = headers.index("Robot Died")
-        alliance_idx = headers.index("Alliance")
-        died, alliance = _col_letter(died_idx + 1), _col_letter(alliance_idx + 1)
-        for col_idx, formula, color in () if not highlight else (
-            (died_idx, f'=${died}2="Yes"', _RED_TINT),
-            (alliance_idx, f'=LOWER(${alliance}2)="red"', _RED_TINT),
-            (alliance_idx, f'=LOWER(${alliance}2)="blue"', _BLUE_TINT),
-        ):
-            requests.append({'addConditionalFormatRule': {
-                'index': 0,
-                'rule': {
-                    'ranges': [{**cols(col_idx, col_idx + 1), 'startRowIndex': 1}],
-                    'booleanRule': {
-                        'condition': {'type': 'CUSTOM_FORMULA', 'values': [{'userEnteredValue': formula}]},
-                        'format': {'backgroundColor': color},
-                    },
-                },
-            }})
-
-        try:
-            self.service.spreadsheets().batchUpdate(
-                spreadsheetId=spreadsheet_id,
-                body={'requests': requests},
-            ).execute()
-        except Exception as e:
-            import logging
-            logging.warning(f"Could not style sheet {sheet_id}: {e}")
-
     def sync_rows(self, spreadsheet_id: str, sheet_name: str, program_type: str,
                   rows_by_key: Dict[str, List[List[Any]]],
                   before_write: Callable[[], None] = lambda: None) -> int:
@@ -598,11 +497,12 @@ class SheetsService:
         tab = (spreadsheet_id, sheet_name)
         sheet_id = self._known_tabs.get(tab)
         if sheet_id is None and any(rows_by_key.values()):
-            sheet_id = self.get_or_create_sheet(spreadsheet_id, sheet_name, program_type)
+            sheet_id = self.get_or_create_sheet(
+                spreadsheet_id, sheet_name, program_type, before_write)
             self._known_tabs[tab] = sheet_id
         elif sheet_id is None:
             # Nothing to write, so do not create a tab just to look inside it.
-            sheet = self._find_sheet(spreadsheet_id, sheet_name)
+            sheet = self._tab(self._sheets(spreadsheet_id), sheet_name)
             if sheet is None:
                 return 0
             sheet_id = sheet['properties']['sheetId']
@@ -635,6 +535,8 @@ class SheetsService:
             before_write()
             try:
                 self._insert_columns(spreadsheet_id, sheet_id, missing)
+                # Now it has our layout, so the next export can format it.
+                self._known_tabs.pop(tab, None)
             except HttpError as e:
                 if e.resp.status != 400 or not last_try:
                     raise
@@ -643,7 +545,7 @@ class SheetsService:
                 import logging
                 logging.warning(f"Could not add columns to {sheet_name!r}: {e}")
 
-        last_col = _col_letter(len(self.get_headers(program_type)))
+        last_col = sheet_style.col_letter(len(self.get_headers(program_type)))
         values = self.service.spreadsheets().values()
 
         for chunk in _chunks(updates):

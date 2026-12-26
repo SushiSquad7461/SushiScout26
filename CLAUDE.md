@@ -283,7 +283,25 @@ match list and the connection-status widgets share this subscription.
 - **Put a new sheet column in front of "Comments".** `sync_rows` inserts the
   missing columns into a tab that already exists. After "Comments", it cannot
   tell a new column from a column that the team added. Run a backfill after a
-  release that adds a column.
+  release that adds a column. Add the column to `_COLUMNS` in
+  `sheet_style.py` too.
+- `functions/services/sheet_style.py` — the colors of an event tab, and its
+  stats tab (`<event> Stats`). Keep these rules:
+  - It builds requests only. `SheetsService._decorate` sends them once per
+    event tab, and marks the tab with developer metadata. After that, formulas
+    do the work, and a report costs no extra call.
+  - The colors and the stats tab are two batches. A failure is logged, and a
+    later export tries again. It must never drop a report row.
+  - Do not touch the rules, the columns, or the tabs of a team. A stats tab
+    that the team deleted does not come back.
+  - A rating of 0 means "not rated". It is grey, and no average counts it.
+  - In formulas, reference whole columns, and use `;` between arguments. The
+    top of the file gives the reasons.
+  - The point values are in `_stats_columns`. Check them for each new game.
+  - A change of the colors does not reach a tab that has the marker. It needs a
+    new marker, and code that deletes our old rules.
+  - `docs/superpowers/specs/2026-12-25-sheet-stats-ideas.md` describes two more
+    stats tabs that are not built.
 
 ## Commit Convention
 
@@ -529,7 +547,7 @@ or fewer.
   `frontend/`: `dart run test:test -p chrome
   test/core/web_error_text_web_test.dart`.
 - Run `./venv/bin/python -m pytest tests/` from `functions/` to run the
-  Python suite (currently 298 tests). Twenty-four of these tests need the
+  Python suite (currently 305 tests). Twenty-four of these tests need the
   Firestore emulator, and pytest skips them without it. They make calls
   overlap, which the in-memory fakes cannot do. CI runs them in the
   `firestore-rules-test` job. After you change a membership callable or the
