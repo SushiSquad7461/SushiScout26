@@ -1,11 +1,14 @@
 name: release
 
 # Builds the Android and Windows apps, signs them, and drafts a GitHub
-# release. Start it by hand: Actions > release > Run workflow.
+# release. It also deploys the web app, except for a pre-release tag such as
+# v1.3.0-rc.1. Start it by hand: Actions > release > Run workflow. A person must
+# approve the run one time, and can do that as soon as it starts.
 #
 # This repository is public. Keep these rules when you change this file:
 # - The signing key and the Sentry token are secrets of the `release`
-#   environment. It accepts only `master`, and waits for a person to approve.
+#   environment. It accepts only `master`. It does not ask for an approval, so
+#   each job that uses it must need `approve`.
 # - Only the `sign` and `sign-windows` jobs use that environment. They do not
 #   check out the repository and run no build code, so no package or Gradle
 #   plugin can read a key.
@@ -22,14 +25,24 @@ on:
 permissions:
   contents: read
 
-concurrency: release
+# deploy-web.yml uses the same group. A newer run replaces an older one, also one
+# that waits for approval.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   FLUTTER_VERSION: 3.41.4 # Keep in step with test.yml.
   SENTRY_ENVIRONMENT: production
 
 jobs:
-  # Runs next to the builds. No app is signed if it fails.
+  approve:
+    if: github.ref == 'refs/heads/master'
+    permissions:
+      actions: read
+    uses: ./.github/workflows/approve.yml
+
+  # Runs next to the builds. No app is signed or deployed if it fails.
   test:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
@@ -47,6 +60,7 @@ jobs:
           git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
       - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
       - run: flutter test --concurrency="$(nproc)"
 
   android:
@@ -90,10 +104,22 @@ jobs:
         env:
           SENTRY_DSN: ${{ vars.SENTRY_DSN }}
           SUSHISCOUT_UNSIGNED_RELEASE: 'true'
-        run: >
-          flutter build apk --release
-          --dart-define=SENTRY_DSN="$SENTRY_DSN"
-          --dart-define=SENTRY_ENVIRONMENT="$SENTRY_ENVIRONMENT"
+        # Maven Central sometimes refuses a download, for example with the error
+        # 429. Only then, wait and try again. Gradle keeps what it has.
+        run: |
+          log="$RUNNER_TEMP/build.log"
+          for wait in 60 180 0; do
+            if flutter build apk --release \
+              --dart-define=SENTRY_DSN="$SENTRY_DSN" \
+              --dart-define=SENTRY_ENVIRONMENT="$SENTRY_ENVIRONMENT" 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if [ "$wait" = 0 ] || ! grep -qE "Could not (GET|HEAD|download)|status code (429|5[0-9][0-9])" "$log"; then
+              exit 1
+            fi
+            echo "::warning::A download failed. The build starts again in $wait seconds."
+            sleep "$wait"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-unsigned
@@ -158,10 +184,14 @@ jobs:
           retention-days: 30
           overwrite: true
 
+  web-build:
+    if: github.ref == 'refs/heads/master'
+    uses: ./.github/workflows/web-build.yml
+
   # This job and `sign-windows` can read a secret. Do not add a checkout or a
   # build step to them.
   sign:
-    needs: [test, android, windows]
+    needs: [approve, test, android, windows, web-build]
     runs-on: ubuntu-24.04
     environment: release
     steps:
@@ -233,7 +263,7 @@ jobs:
   # It does not cover the other files. `data/app.so` holds the Dart code of the
   # app, and Windows cannot sign that format.
   sign-windows:
-    needs: [test, android, windows]
+    needs: [approve, test, android, windows, web-build]
     runs-on: windows-2022
     environment: release
     steps:
@@ -292,6 +322,18 @@ jobs:
           retention-days: 7
           overwrite: true
           if-no-files-found: error
+
+  # The web app goes live before a person publishes the draft release. A
+  # pre-release does not change the live web app.
+  deploy-web:
+    if: ${{ !contains(inputs.tag, '-') }}
+    needs: [approve, test, android, windows, web-build]
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/web-deploy.yml
+    # The secret of the `web` environment is empty in a called file without this.
+    secrets: inherit
 
   # Writes the release. It reads no secret of the `release` environment.
   publish:

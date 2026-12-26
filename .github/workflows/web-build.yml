@@ -1,0 +1,50 @@
+name: web-build
+
+# Builds the web app. release.yml and deploy-web.yml call it. It reads no secret.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: 3.41.4 # Keep in step with test.yml.
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Flutter
+        working-directory: ${{ runner.temp }}
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - run: flutter pub get
+      - name: Build
+        env:
+          SENTRY_DSN: ${{ vars.SENTRY_DSN }}
+        run: |
+          if [ -z "$SENTRY_DSN" ]; then
+            echo "::error::Set the repository variable SENTRY_DSN. Without it, the app sends no crash reports."
+            exit 1
+          fi
+          bash scripts/build_web.sh --keep-source-maps
+      # `lib` goes too, so that Sentry can show the lines of a crash. The
+      # artifact must last while the run waits for approval.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-build
+          path: |
+            frontend/build/web
+            frontend/lib
+          retention-days: 30
+          overwrite: true
+          if-no-files-found: error

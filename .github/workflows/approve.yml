@@ -1,0 +1,35 @@
+name: approve
+
+# Waits for a person to approve the run. release.yml and deploy-web.yml call it.
+#
+# The `approval` environment has the required reviewer, accepts only `master`,
+# and holds no secret. This job has no `needs`, so a person can approve as soon
+# as the run starts. The jobs that read a secret need this job, and also the
+# tests and the builds.
+
+on:
+  workflow_call:
+
+permissions:
+  actions: read
+
+jobs:
+  approve:
+    runs-on: ubuntu-24.04
+    environment: approval
+    steps:
+      # GitHub creates a missing environment with no reviewer, and then this job
+      # starts at once. So look for the approval, and do not trust the start.
+      - name: Check that a person approved this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          person="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" --jq '
+            [.[] | select(.state == "approved" and any(.environments[]; .name == "approval"))
+              | .user.login] | first // empty')"
+          if [ -z "$person" ]; then
+            echo "::error::Nobody approved this run. Run scripts/deploy/setup_web_deploy.sh github."
+            exit 1
+          fi
+          echo "Approved by $person."
