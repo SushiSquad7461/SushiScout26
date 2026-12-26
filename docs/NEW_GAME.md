@@ -10,7 +10,14 @@ Do these steps one time, some days before kickoff:
 
 1. Release the app from version 1.2.0 or later on every platform, and deploy the
    web app. See [OPERATIONS.md](OPERATIONS.md).
-2. Run `firebase deploy --only functions`.
+2. Deploy the two functions that write to the sheets. Do not deploy all functions.
+   That also deploys `fetch_event_schedule` and `fetch_ftc_schedule`, which the app
+   does not use:
+
+   ```bash
+   firebase deploy --only functions:on_match_written,functions:backfill_event_to_sheets
+   ```
+
 3. Install the [Google Cloud CLI](https://cloud.google.com/sdk/docs/install).
    Run `gcloud auth login` with an account that can edit the Firebase project.
 4. Run `python scripts/games.py publish`. This sends the 2026 games, and it shows
