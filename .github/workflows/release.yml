@@ -29,6 +29,26 @@ env:
   SENTRY_ENVIRONMENT: production
 
 jobs:
+  # Runs next to the builds. No app is signed if it fails.
+  test:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Flutter
+        working-directory: ${{ runner.temp }}
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - run: flutter pub get
+      - run: flutter test --concurrency="$(nproc)"
+
   android:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
@@ -66,7 +86,6 @@ jobs:
             echo "::warning::SENTRY_DSN is empty. These apps do not report crashes."
           fi
       - run: flutter pub get
-      - run: flutter test
       - name: Build an unsigned APK
         env:
           SENTRY_DSN: ${{ vars.SENTRY_DSN }}
@@ -106,8 +125,15 @@ jobs:
           git clone --depth 1 --branch $env:FLUTTER_VERSION https://github.com/flutter/flutter.git
           "$env:RUNNER_TEMP\flutter\bin" >> $env:GITHUB_PATH
       - run: flutter pub get
+      # firebase_core otherwise extracts the whole SDK, which is 7 GB.
+      - name: Get the Firebase C++ SDK
+        run: |
+          $sdk = ./scripts/get_firebase_sdk.ps1 -Configuration Release -Destination "$env:RUNNER_TEMP/firebase"
+          "FIREBASE_CPP_SDK_DIR=$sdk" >> $env:GITHUB_ENV
       - name: Build
         env:
+          # The compiler otherwise uses one processor for each plugin.
+          CL: /MP
           SENTRY_DSN: ${{ vars.SENTRY_DSN }}
         run: >
           flutter build windows --release
@@ -135,7 +161,7 @@ jobs:
   # This job and `sign-windows` can read a secret. Do not add a checkout or a
   # build step to them.
   sign:
-    needs: [android, windows]
+    needs: [test, android, windows]
     runs-on: ubuntu-24.04
     environment: release
     steps:
@@ -207,7 +233,7 @@ jobs:
   # It does not cover the other files. `data/app.so` holds the Dart code of the
   # app, and Windows cannot sign that format.
   sign-windows:
-    needs: [android, windows]
+    needs: [test, android, windows]
     runs-on: windows-2022
     environment: release
     steps:
