@@ -238,6 +238,10 @@ class SheetsService:
         self._known_tabs: Dict[tuple, int] = {}
         # The tabs that still need a stats tab, with the workbook as we found it.
         self._stats_to_add: Dict[tuple, List[Dict[str, Any]]] = {}
+        # The tabs with a formatting step that failed for a moment (the quota, an
+        # outage). The next export looks at such a tab again. Without this, an
+        # instance that stays warm all day would never repeat the step.
+        self._look_again: Set[tuple] = set()
 
     @property
     def service_account_email(self) -> str:
@@ -359,9 +363,10 @@ class SheetsService:
             return
         if sheet_style.STYLE_KEY not in done:
             before_write()
-            if not self._format(spreadsheet_id, sheet_name, sheet_style.event_tab_requests(
-                    sheet_id, self.get_headers(program_type), sheet)):
-                return
+            # The stats tab does not need the colors. If the team protected the
+            # header row, Google refuses the colors each time.
+            self._format(spreadsheet_id, sheet_name, sheet_style.event_tab_requests(
+                sheet_id, self.get_headers(program_type), sheet))
         if sheet_style.STATS_KEY not in done:
             self._stats_to_add[(spreadsheet_id, sheet_name)] = sheets
 
@@ -421,6 +426,7 @@ class SheetsService:
         except Exception as e:
             import logging
             logging.warning(f"Could not check headers of {sheet_name!r}: {e}")
+            self._try_later(spreadsheet_id, sheet_name, e)
             return False
 
     def _format(self, spreadsheet_id: str, sheet_name: str, requests: List[Dict[str, Any]]) -> bool:
@@ -433,7 +439,16 @@ class SheetsService:
         except Exception as e:
             import logging
             logging.warning(f"Could not format {sheet_name!r}: {e}")
+            self._try_later(spreadsheet_id, sheet_name, e)
             return False
+
+    def _try_later(self, spreadsheet_id: str, sheet_name: str, error: Exception):
+        """Let the next export repeat a formatting step, unless Google refused the
+        request itself. It would refuse it each time, and each try costs quota."""
+        refused = (isinstance(error, HttpError) and error.resp.status < 500
+                   and not is_rate_limit(error))
+        if not refused:
+            self._look_again.add((spreadsheet_id, sheet_name))
 
     def _set_column_count(self, spreadsheet_id: str, sheet_id: int, columns: int):
         """Widen a tab that has fewer columns than the current layout."""
@@ -513,6 +528,9 @@ class SheetsService:
     def _sync_rows(self, spreadsheet_id, sheet_name, program_type, rows_by_key, before_write,
                    last_try=False) -> int:
         tab = (spreadsheet_id, sheet_name)
+        if tab in self._look_again:
+            self._look_again.discard(tab)
+            self._known_tabs.pop(tab, None)
         sheet_id = self._known_tabs.get(tab)
         if sheet_id is None and any(rows_by_key.values()):
             sheet_id = self.get_or_create_sheet(

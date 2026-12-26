@@ -89,6 +89,12 @@ class TestRequests(unittest.TestCase):
                 self.assertEqual(tab, "'sam''s'")
                 self.assertRegex(cells, r'^([A-Z]+):\1$')
 
+    def test_the_team_list_is_not_longer_than_the_rows_with_formulas(self):
+        for headers in PROGRAMS.values():
+            teams = sheet_style._stats_columns('evt', headers)[2]
+            self.assertIn('ARRAY_CONSTRAIN(SORT(', teams)
+            self.assertTrue(teams.endswith(f';{sheet_style.TEAM_ROWS};1));"")'), teams)
+
     def test_an_event_tab_gets_no_cell_values(self):
         for headers in PROGRAMS.values():
             for request in event_tab_requests(7, headers):
@@ -259,7 +265,7 @@ class TestWhenATabIsFormatted(ExportTestCase):
 
     def test_a_failure_never_drops_the_row_and_is_tried_again(self):
         # The batches: create the tab, color it, add the stats tab, add its charts.
-        for failing, colored, has_stats in ((2, False, False), (3, True, False), (4, True, True)):
+        for failing, colored, has_stats in ((2, False, True), (3, True, False), (4, True, True)):
             with self.subTest(failing=failing):
                 self.book.tabs.clear()
                 calls = []
@@ -280,6 +286,49 @@ class TestWhenATabIsFormatted(ExportTestCase):
                 self.assertEqual(len(self.book.rows(TAB)), 3)
                 self.assertEqual(set(self.book.tabs[TAB]['markers']), {STYLE_KEY, STATS_KEY})
                 self.assertEqual(len(self.book.tabs[STATS]['charts']), 2)
+
+    def test_a_warm_instance_tries_a_failed_step_again(self):
+        for failing in (2, 3, 4):  # color the tab, add the stats tab, add its charts
+            with self.subTest(failing=failing):
+                self.book.tabs.clear()
+                self.instance = type(self.instance)()
+                calls = []
+
+                def fail():
+                    calls.append(1)
+                    if len(calls) == failing:
+                        raise http_error(429)
+
+                self.book.before['batchUpdate'] = fail
+                self.export(self.save())
+                del self.book.before['batchUpdate']
+                self.assertEqual(len(self.book.tabs[TAB]['markers']), 1)
+
+                self.export(self.save(2))
+                self.assertEqual(len(self.book.rows(TAB)), 3)
+                self.assertEqual(set(self.book.tabs[TAB]['markers']), {STYLE_KEY, STATS_KEY})
+                self.assertEqual(len(self.book.tabs[STATS]['charts']), 2)
+
+                self.book.calls.clear()
+                self.export(self.save(3))
+                self.assertEqual(self.book.calls, ['values.get', 'values.append'])
+
+    def test_a_warm_instance_does_not_repeat_a_step_that_google_refuses(self):
+        calls = []
+
+        def fail():
+            calls.append(1)
+            if len(calls) == 2:
+                raise http_error(400)
+
+        self.book.before['batchUpdate'] = fail
+        self.export(self.save())
+        # The stats tab does not depend on the colors.
+        self.assertEqual(set(self.book.tabs[TAB]['markers']), {STATS_KEY})
+        self.assertEqual(len(self.book.tabs[STATS]['charts']), 2)
+        self.book.calls.clear()
+        self.export(self.save(2))
+        self.assertEqual(self.book.calls, ['values.get', 'values.append'])
 
     def test_two_instances_cannot_both_add_the_colors(self):
         self.export(self.save())

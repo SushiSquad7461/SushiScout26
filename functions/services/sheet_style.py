@@ -402,7 +402,10 @@ def _stats_columns(tab: str, headers: List[str]):
          row(f'TEXTJOIN(" · ";TRUE;{can_do})'), None, None, 236),
     ]
     teams = (f'=IFERROR(LET(t;UNIQUE(FILTER({team};ISNUMBER({team})));'
-             f'SORT(t;MAP(t;LAMBDA(x;({points})/COUNTIF({team};x)));FALSE));"")')
+             # Only TEAM_ROWS rows have formulas, and a list that is longer than
+             # the tab is an error instead of a list.
+             f'ARRAY_CONSTRAIN(SORT(t;MAP(t;LAMBDA(x;({points})/COUNTIF({team};x)));FALSE)'
+             f';{TEAM_ROWS};1));"")')
     charts = [(f'Estimated points per match (top {CHART_TEAMS})', 'points',
                [(first_part + i, color) for i, (_, _, color) in enumerate(parts)])]
     if climbs:
